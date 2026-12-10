@@ -1,0 +1,273 @@
+// Package api serves the versioned Integration API (/v1).
+//
+// Each request passes, in order: bearer authentication (resolving the
+// Integration), the Idempotency-Key check on POSTs, validation against the
+// OpenAPI document, and the generated router.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/getkin/kin-openapi/routers/legacy"
+	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	oaapi "github.com/homelab-0/open-approval/api"
+	"github.com/homelab-0/open-approval/internal/api/gen"
+	"github.com/homelab-0/open-approval/internal/approval"
+	"github.com/homelab-0/open-approval/internal/clock"
+	"github.com/homelab-0/open-approval/internal/httpx"
+	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/store/db"
+)
+
+// Deps are what the Integration API needs.
+type Deps struct {
+	Service   *approval.Service
+	Policies  *policy.Set
+	Queries   *db.Queries
+	Clock     clock.Clock
+	PublicURL *url.URL
+	Log       *slog.Logger
+}
+
+// NewHandler returns the Integration API's handler.
+func NewHandler(d Deps) (http.Handler, error) {
+	loader := openapi3.NewLoader()
+	doc, err := loader.LoadFromData(oaapi.OpenAPI)
+	if err != nil {
+		return nil, fmt.Errorf("load OpenAPI document: %w", err)
+	}
+	if err := doc.Validate(loader.Context); err != nil {
+		return nil, fmt.Errorf("invalid OpenAPI document: %w", err)
+	}
+	router, err := legacy.NewRouter(doc)
+	if err != nil {
+		return nil, err
+	}
+	s := &server{Deps: d}
+	mux := http.NewServeMux()
+	gen.HandlerWithOptions(s, gen.StdHTTPServerOptions{
+		BaseRouter: mux,
+		Middlewares: []gen.MiddlewareFunc{func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				httpx.RecordRoute(r)
+				next.ServeHTTP(w, r)
+			})
+		}},
+		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", err.Error(), nil)
+		},
+	})
+	var h http.Handler = mux
+	h = validate(router, h)
+	h = s.idempotent(h)
+	h = s.authenticate(h)
+	return h, nil
+}
+
+type server struct{ Deps }
+
+type integrationKey struct{}
+
+func integrationFrom(ctx context.Context) *policy.Integration {
+	i, _ := ctx.Value(integrationKey{}).(*policy.Integration)
+	return i
+}
+
+func (s *server) authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := bearerToken(r.Header.Get("Authorization"))
+		integ, found := s.Policies.IntegrationByToken(token)
+		if !ok || !found {
+			s.Log.Info("integration authentication failed", "request_id", httpx.RequestID(r.Context()), "addr", r.RemoteAddr)
+			w.Header().Set("WWW-Authenticate", `Bearer realm="open-approval"`)
+			httpx.WriteProblem(w, http.StatusUnauthorized, "unauthorized", "A valid Integration bearer token is required.", nil)
+			return
+		}
+		httpx.AddLogAttrs(r.Context(), "integration", integ.ID, "tenant", integ.Tenant.Slug)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), integrationKey{}, integ)))
+	})
+}
+
+func bearerToken(header string) (string, bool) {
+	scheme, token, ok := strings.Cut(header, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	token = strings.TrimSpace(token)
+	return token, token != ""
+}
+
+func validate(router routers.Router, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route, params, err := router.FindRoute(r)
+		switch {
+		case errors.Is(err, routers.ErrMethodNotAllowed):
+			httpx.WriteProblem(w, http.StatusMethodNotAllowed, "invalid_request", "Method not allowed.", nil)
+			return
+		case err != nil:
+			httpx.WriteProblem(w, http.StatusNotFound, "not_found", "No such endpoint.", nil)
+			return
+		}
+		err = openapi3filter.ValidateRequest(r.Context(), &openapi3filter.RequestValidationInput{
+			Request: r, PathParams: params, Route: route,
+			Options: &openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
+		})
+		if err != nil {
+			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", validationDetail(err), nil)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// validationDetail describes what failed without echoing request values.
+func validationDetail(err error) string {
+	var re *openapi3filter.RequestError
+	if errors.As(err, &re) {
+		var se *openapi3.SchemaError
+		if errors.As(re.Err, &se) {
+			field := strings.Join(se.JSONPointer(), ".")
+			if field == "" {
+				field = "body"
+			}
+			return fmt.Sprintf("%s: %s", field, se.Reason)
+		}
+		if re.Parameter != nil {
+			return fmt.Sprintf("parameter %q is invalid", re.Parameter.Name)
+		}
+		return re.Reason
+	}
+	return "The request does not match the API contract."
+}
+
+func (s *server) Authorize(w http.ResponseWriter, r *http.Request, _ gen.AuthorizeParams) {
+	var body gen.AuthorizeRequest
+	if !decode(w, r, &body) {
+		return
+	}
+	err := s.Service.Authorize(r.Context(), integrationFrom(r.Context()), toInvocation(body.Invocation))
+	s.writeError(w, r, err)
+}
+
+func (s *server) CreateApprovalRequest(w http.ResponseWriter, r *http.Request, _ gen.CreateApprovalRequestParams) {
+	var body gen.CreateApprovalRequestRequest
+	if !decode(w, r, &body) {
+		return
+	}
+	req, created, err := s.Service.OpenRequest(r.Context(), integrationFrom(r.Context()), toInvocation(body.Invocation))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	httpx.WriteJSON(w, status, s.approvalRequest(req))
+}
+
+func (s *server) GetApprovalRequest(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, _ gen.GetApprovalRequestParams) {
+	req, err := s.Service.Request(r.Context(), integrationFrom(r.Context()), id)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, s.approvalRequest(req))
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", "The body is not a valid request.", nil)
+		return false
+	}
+	return true
+}
+
+var refusalStatus = map[approval.Code]int{
+	approval.CodeTooManyPending: http.StatusTooManyRequests,
+}
+
+func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	var refusal *approval.Refusal
+	switch {
+	case errors.As(err, &refusal):
+		status, ok := refusalStatus[refusal.Code]
+		if !ok {
+			status = http.StatusForbidden
+		}
+		var extra map[string]any
+		if refusal.Request != nil {
+			extra = map[string]any{"approval_request": gen.ApprovalRequestRef{
+				Id:        refusal.Request.ID,
+				State:     gen.ApprovalRequestState(refusal.Request.State),
+				Url:       s.requestURL(refusal.Request),
+				ExpiresAt: refusal.Request.ExpiresAt,
+			}}
+		}
+		httpx.AddLogAttrs(r.Context(), "code", string(refusal.Code))
+		httpx.WriteProblem(w, status, string(refusal.Code), refusal.Detail, extra)
+	case errors.Is(err, approval.ErrNotFound):
+		httpx.WriteProblem(w, http.StatusNotFound, "not_found", "No such Approval Request.", nil)
+	default:
+		s.Log.Error("integration API request failed", "request_id", httpx.RequestID(r.Context()), "error", err.Error())
+		httpx.WriteProblem(w, http.StatusServiceUnavailable, "unavailable", "The service could not decide.", nil)
+	}
+}
+
+func (s *server) approvalRequest(req approval.Request) gen.ApprovalRequest {
+	return gen.ApprovalRequest{
+		Id:                req.ID,
+		State:             gen.ApprovalRequestState(req.State),
+		UnmetRequirements: req.UnmetRequirements,
+		ExpiresAt:         req.ExpiresAt,
+		Url:               s.requestURL(&req),
+	}
+}
+
+func (s *server) requestURL(req *approval.Request) string {
+	return s.PublicURL.JoinPath("requests", req.ID.String()).String() //nolint:gosec // a UUID has no path separators
+}
+
+func toInvocation(in gen.Invocation) approval.Invocation {
+	inv := approval.Invocation{
+		RuntimeID: in.RuntimeId,
+		Digest:    approval.Digest{Version: int(in.Digest.Version), Value: in.Digest.Value},
+		Connection: approval.Connection{
+			ID:      in.Connection.Id,
+			Label:   in.Connection.Label,
+			Account: approval.Account{ID: in.Connection.Account.Id, Verified: in.Connection.Account.Verified},
+		},
+		Action: approval.Action{
+			ID:          in.Action.Id,
+			Title:       in.Action.Title,
+			Description: in.Action.Description,
+		},
+		Resource: in.Resource,
+	}
+	if in.Action.DeclaredPermission != nil {
+		p := approval.Permission(*in.Action.DeclaredPermission)
+		inv.Action.DeclaredPermission = &p
+	}
+	if in.Action.DeclaredScopes != nil {
+		inv.Action.DeclaredScopes = *in.Action.DeclaredScopes
+	}
+	if in.Preview != nil {
+		for _, e := range *in.Preview {
+			inv.Preview = append(inv.Preview, approval.PreviewEntry{Label: e.Label, Value: e.Value})
+		}
+	}
+	return inv
+}

@@ -1,0 +1,339 @@
+openapi: 3.0.3
+info:
+  title: open-approval Integration API
+  version: "1"
+  description: |
+    The API an Integration (such as a Tool Gateway) uses to ask open-approval
+    whether an Invocation is authorized, to open Approval Requests, and to
+    follow them. Changes within v1 are additive only.
+
+    Every operation authenticates the Integration with its bearer token.
+    An Integration sees only its own objects; anything else is 404.
+    Every POST requires an `Idempotency-Key`.
+
+    Errors are RFC 9457 `application/problem+json` documents with a stable
+    `code` from a closed enum.
+  license:
+    name: Apache-2.0
+servers:
+  - url: /
+security:
+  - bearer: []
+paths:
+  /v1/authorizations:
+    post:
+      operationId: authorize
+      summary: Authorize an Invocation immediately before dispatch
+      description: |
+        When no Grant covers the Invocation, this opens an Approval Request
+        (or returns the pending one for the same Runtime and digest) and
+        answers 403 `approval_pending` with the request in the
+        `approval_request` extension.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/Wait"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthorizeRequest"
+      responses:
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/approval-requests:
+    post:
+      operationId: createApprovalRequest
+      summary: Open an Approval Request in advance
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateApprovalRequestRequest"
+      responses:
+        "200":
+          description: An existing pending request for the same Runtime and digest.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalRequest"
+        "201":
+          description: A new Approval Request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalRequest"
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/approval-requests/{id}:
+    get:
+      operationId: getApprovalRequest
+      summary: Get an Approval Request's status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Wait"
+      responses:
+        "200":
+          description: The Approval Request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalRequest"
+        "401": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Scoped to the Integration and kept for 24 hours. The same key and body
+        replays the original response; the same key with a different body is
+        rejected with 409.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+    Wait:
+      name: wait
+      in: query
+      required: false
+      description: Seconds to long-poll for a change, from 0 to 50.
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 50
+        default: 0
+  responses:
+    Problem:
+      description: An RFC 9457 problem.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    AuthorizeRequest:
+      type: object
+      additionalProperties: false
+      required: [invocation]
+      properties:
+        invocation:
+          $ref: "#/components/schemas/Invocation"
+    CreateApprovalRequestRequest:
+      type: object
+      additionalProperties: false
+      required: [invocation]
+      properties:
+        invocation:
+          $ref: "#/components/schemas/Invocation"
+    Invocation:
+      type: object
+      additionalProperties: false
+      description: The one concrete call the Integration is about to dispatch.
+      required: [digest, runtime_id, connection, action]
+      properties:
+        digest:
+          $ref: "#/components/schemas/Digest"
+        runtime_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: The Runtime, derived by the Integration from the credential that made the call.
+        connection:
+          $ref: "#/components/schemas/Connection"
+        action:
+          $ref: "#/components/schemas/Action"
+        resource:
+          type: string
+          minLength: 1
+          maxLength: 512
+        preview:
+          type: array
+          maxItems: 20
+          description: Allowlisted input fields, shown to Reviewers as reported by the gateway.
+          items:
+            $ref: "#/components/schemas/PreviewEntry"
+    Digest:
+      type: object
+      additionalProperties: false
+      description: SHA-256 over the JCS form of the canonical Invocation, computed by the gateway.
+      required: [version, value]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        value:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+    Connection:
+      type: object
+      additionalProperties: false
+      required: [id, label, account]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        label:
+          type: string
+          minLength: 1
+          maxLength: 200
+        account:
+          $ref: "#/components/schemas/Account"
+    Account:
+      type: object
+      additionalProperties: false
+      required: [id, verified]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        verified:
+          type: boolean
+    Action:
+      type: object
+      additionalProperties: false
+      required: [id, title]
+      properties:
+        id:
+          type: string
+          pattern: "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+$"
+          maxLength: 256
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 2000
+        declared_permission:
+          $ref: "#/components/schemas/Permission"
+        declared_scopes:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+    Permission:
+      type: string
+      enum: [read, write, destructive]
+    PreviewEntry:
+      type: object
+      additionalProperties: false
+      required: [label, value]
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 100
+        value:
+          type: string
+          maxLength: 200
+    ApprovalRequestState:
+      type: string
+      enum: [pending, approved, denied, expired, cancelled]
+    ApprovalRequest:
+      type: object
+      required: [id, state, unmet_requirements, expires_at, url]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          $ref: "#/components/schemas/ApprovalRequestState"
+        unmet_requirements:
+          type: integer
+          minimum: 0
+          description: How many Review Requirements still need an approving Decision.
+        expires_at:
+          type: string
+          format: date-time
+        url:
+          type: string
+          description: The authenticated request page in the inbox.
+        reason:
+          type: string
+          description: Why the request was cancelled.
+    ApprovalRequestRef:
+      type: object
+      required: [id, state, url, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          $ref: "#/components/schemas/ApprovalRequestState"
+        url:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+    ProblemCode:
+      type: string
+      description: |
+        The closed set of problem codes. The first ten are the decisions and
+        refusals an Integration acts on; the rest describe malformed calls.
+      enum:
+        - approval_pending
+        - approval_denied
+        - outcome_unsettled
+        - no_matching_rule
+        - denied_by_rule
+        - no_eligible_reviewer
+        - unknown_runtime
+        - runtime_disabled
+        - too_many_pending
+        - unavailable
+        - unauthorized
+        - invalid_request
+        - not_found
+        - idempotency_conflict
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          $ref: "#/components/schemas/ProblemCode"
+        detail:
+          type: string
+        approval_request:
+          $ref: "#/components/schemas/ApprovalRequestRef"
+        retry_after:
+          type: integer
+          description: Seconds before asking again is useful.
+        denied_until:
+          type: string
+          format: date-time

@@ -1,0 +1,164 @@
+// Package config reads open-approval's deployment configuration from OA_*
+// environment variables. Secrets also accept OA_<NAME>_FILE, naming a file
+// that holds the value. There is no config file.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// Config is the deployment configuration.
+type Config struct {
+	DatabaseURL          string
+	PublicURL            *url.URL
+	InsecureDev          bool
+	PolicyDir            string
+	InboxAddr            string
+	APIAddr              string
+	MetricsAddr          string
+	AutoMigrate          bool
+	MaxPendingPerRuntime int
+	LogLevel             slog.Level
+}
+
+// Defaults for settings that have one.
+const (
+	DefaultPolicyDir            = "/etc/open-approval/policy"
+	DefaultInboxAddr            = ":8080"
+	DefaultAPIAddr              = ":8081"
+	DefaultMetricsAddr          = ":9090"
+	DefaultMaxPendingPerRuntime = 20
+)
+
+// Load reads the configuration through getenv. Every problem is reported at
+// once.
+func Load(getenv func(string) string) (Config, error) {
+	r := reader{getenv: getenv}
+	c := Config{
+		DatabaseURL:          r.secret("OA_DATABASE_URL", true),
+		InsecureDev:          r.boolean("OA_INSECURE_DEV", false),
+		PolicyDir:            r.str("OA_POLICY_DIR", DefaultPolicyDir),
+		InboxAddr:            r.str("OA_INBOX_ADDR", DefaultInboxAddr),
+		APIAddr:              r.str("OA_API_ADDR", DefaultAPIAddr),
+		MetricsAddr:          r.str("OA_METRICS_ADDR", DefaultMetricsAddr),
+		AutoMigrate:          r.boolean("OA_AUTO_MIGRATE", true),
+		MaxPendingPerRuntime: r.positiveInt("OA_MAX_PENDING_PER_RUNTIME", DefaultMaxPendingPerRuntime),
+		LogLevel:             r.level("OA_LOG_LEVEL"),
+	}
+	c.PublicURL = r.publicURL("OA_PUBLIC_URL", c.InsecureDev)
+	if len(r.errs) > 0 {
+		return Config{}, errors.Join(r.errs...)
+	}
+	return c, nil
+}
+
+// LoadDatabaseURL reads only the database URL, for commands that need
+// nothing else.
+func LoadDatabaseURL(getenv func(string) string) (string, error) {
+	r := reader{getenv: getenv}
+	v := r.secret("OA_DATABASE_URL", true)
+	return v, errors.Join(r.errs...)
+}
+
+type reader struct {
+	getenv func(string) string
+	errs   []error
+}
+
+func (r *reader) fail(format string, args ...any) {
+	r.errs = append(r.errs, fmt.Errorf(format, args...))
+}
+
+func (r *reader) str(key, def string) string {
+	if v := strings.TrimSpace(r.getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func (r *reader) secret(key string, required bool) string {
+	direct, file := r.getenv(key), r.getenv(key+"_FILE")
+	switch {
+	case direct != "" && file != "":
+		r.fail("set only one of %s and %s_FILE", key, key)
+		return ""
+	case file != "":
+		b, err := os.ReadFile(file) //nolint:gosec // the operator names the secret file
+		if err != nil {
+			r.fail("%s_FILE: %v", key, err)
+			return ""
+		}
+		v := strings.TrimSpace(string(b))
+		if v == "" {
+			r.fail("%s_FILE names an empty file", key)
+		}
+		return v
+	case direct == "" && required:
+		r.fail("%s (or %s_FILE) is required", key, key)
+	}
+	return direct
+}
+
+func (r *reader) boolean(key string, def bool) bool {
+	v := strings.TrimSpace(r.getenv(key))
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		r.fail("%s must be true or false, got %q", key, v)
+	}
+	return b
+}
+
+func (r *reader) positiveInt(key string, def int) int {
+	v := strings.TrimSpace(r.getenv(key))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		r.fail("%s must be a positive integer, got %q", key, v)
+	}
+	return n
+}
+
+func (r *reader) level(key string) slog.Level {
+	v := strings.TrimSpace(r.getenv(key))
+	if v == "" {
+		return slog.LevelInfo
+	}
+	var l slog.Level
+	if err := l.UnmarshalText([]byte(v)); err != nil {
+		r.fail("%s must be debug, info, warn or error, got %q", key, v)
+	}
+	return l
+}
+
+func (r *reader) publicURL(key string, insecure bool) *url.URL {
+	v := strings.TrimSpace(r.getenv(key))
+	if v == "" {
+		r.fail("%s is required", key)
+		return nil
+	}
+	u, err := url.Parse(strings.TrimRight(v, "/"))
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		r.fail("%s must be an absolute http(s) URL, got %q", key, v)
+		return nil
+	}
+	if u.Scheme != "https" && !insecure {
+		r.fail("%s must use https; set OA_INSECURE_DEV=true only for local development", key)
+		return nil
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		r.fail("%s must not have a query or fragment", key)
+		return nil
+	}
+	return u
+}
