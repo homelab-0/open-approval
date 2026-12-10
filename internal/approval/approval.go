@@ -17,6 +17,7 @@ import (
 
 	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
@@ -167,10 +168,11 @@ func (s *Service) OpenRequest(ctx context.Context, integ *policy.Integration, in
 	}
 
 	err = s.inTx(ctx, func(q *db.Queries) error {
-		now := s.clock.Now()
 		if err := q.LockRuntime(ctx, db.LockRuntimeParams{Integration: integ.ID, RuntimeID: rt.ID}); err != nil {
 			return err
 		}
+		// Read the time only once the lock is held: waiting for it can take a while.
+		now := s.clock.Now()
 		if err := q.ExpireDuePending(ctx, db.ExpireDuePendingParams{Integration: integ.ID, RuntimeID: rt.ID, Now: now}); err != nil {
 			return err
 		}
@@ -214,8 +216,10 @@ func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uui
 	return toRequest(row, s.clock.Now()), nil
 }
 
+// inTx runs fn in a transaction, or in a savepoint of the request's
+// transaction when the caller supplied one (see store.WithTx).
 func (s *Service) inTx(ctx context.Context, fn func(*db.Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(db.New(tx)) })
+	return store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(db.New(tx)) })
 }
 
 // EffectivePermission is the declared level, or destructive when the

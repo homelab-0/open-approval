@@ -10,25 +10,38 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/homelab-0/open-approval/internal/httpx"
+	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
 const (
 	idempotencyTTL = 24 * time.Hour
-	// abandonedAfter exceeds the longest a request can run (the listener's
-	// write timeout), so an in-progress claim this old was abandoned.
-	abandonedAfter = 2 * time.Minute
-	maxBodyBytes   = 64 << 10
-	maxKeyLength   = 255
+	// maxBodyBytes comfortably exceeds the largest Invocation the contract
+	// allows, even with every character JSON-escaped.
+	maxBodyBytes = 1 << 20
+	maxKeyLength = 255
+	// duplicateWait bounds how long a duplicate waits for the first request
+	// with its key (which may long-poll for up to 50 s) before giving up.
+	duplicateWait = "90s"
+	storeTimeout  = 5 * time.Second
 )
 
-// idempotent requires an Idempotency-Key on every POST. The first request
-// with a key claims it; the response is stored and replayed for the same key
-// and body; the same key with a different request is a 409. A 5xx is never
-// stored, so a retry after an outage runs again, and a claim abandoned in
-// flight becomes reclaimable after abandonedAfter.
+// idempotent requires an Idempotency-Key on every POST and makes the first
+// request with a key the only one that runs.
+//
+// The key's claim is a row inserted in a transaction held open for the whole
+// request, and the operation itself runs inside that transaction (see
+// store.WithTx). Its effects, the claim and the stored response therefore
+// commit together, on one connection. A concurrent duplicate blocks on the
+// claim row, then replays the committed response. If the request fails with a
+// 5xx, the process dies or the commit fails, everything rolls back and the
+// key is free again: a retry runs anew, with nothing to repeat.
+//
+// The same key with a different endpoint or body is a 409. The query (only
+// wait) is not part of a request's identity.
 func (s *server) idempotent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -42,7 +55,7 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 		if err != nil {
-			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", "The body is too large or unreadable.", nil)
+			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", "The body is larger than 1 MiB or unreadable.", nil)
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
@@ -50,58 +63,60 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 		integ := integrationFrom(r.Context()).ID
 		ctx := r.Context()
 
-		stored, claimed, err := s.claimKey(ctx, integ, key, hash)
+		tx, err := s.Pool.Begin(ctx)
 		if err != nil {
 			s.unavailable(w, r, "idempotency store failed", err)
 			return
 		}
-		if !claimed {
-			switch {
-			case !bytes.Equal(stored.RequestHash, hash):
-				httpx.WriteProblem(w, http.StatusConflict, "idempotency_conflict", "This Idempotency-Key was already used for a different request.", nil)
-			case stored.Status == nil:
-				httpx.WriteProblem(w, http.StatusConflict, "idempotency_conflict", "A request with this Idempotency-Key is still in progress.", nil)
-			default:
-				if stored.ContentType != nil {
-					w.Header().Set("Content-Type", *stored.ContentType)
-				}
-				w.Header().Set("Idempotent-Replayed", "true")
-				w.WriteHeader(int(*stored.Status))
-				_, _ = w.Write(stored.Body)
+		defer func() {
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+			defer cancel()
+			_ = tx.Rollback(rbCtx) // a no-op after Commit
+		}()
+		q := db.New(tx)
+
+		stored, claimed, err := s.claimKey(ctx, tx, q, integ, key, hash)
+		var pgErr *pgconn.PgError
+		switch {
+		case errors.As(err, &pgErr) && pgErr.Code == "55P03": // lock_not_available
+			httpx.WriteProblem(w, http.StatusConflict, "idempotency_conflict", "A request with this Idempotency-Key is still in progress.", nil)
+			return
+		case err != nil:
+			s.unavailable(w, r, "idempotency store failed", err)
+			return
+		case !claimed && !bytes.Equal(stored.RequestHash, hash):
+			httpx.WriteProblem(w, http.StatusConflict, "idempotency_conflict", "This Idempotency-Key was already used for a different request.", nil)
+			return
+		case !claimed:
+			if stored.ContentType != nil {
+				w.Header().Set("Content-Type", *stored.ContentType)
 			}
+			w.Header().Set("Idempotent-Replayed", "true")
+			w.WriteHeader(int(*stored.Status))
+			_, _ = w.Write(stored.Body)
 			return
 		}
 
-		// Store or release with a context that survives the client going away.
-		storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		q := s.Queries
-		release := func() error {
-			return q.ReleaseIdempotencyKey(storeCtx, db.ReleaseIdempotencyKeyParams{Integration: integ, Key: key})
-		}
-
 		rec := &recorder{header: http.Header{}, status: http.StatusOK}
-		func() {
-			defer func() {
-				if p := recover(); p != nil {
-					_ = release()
-					panic(p)
-				}
-			}()
-			next.ServeHTTP(rec, r)
-		}()
-		if rec.status >= 500 {
-			err = release()
-		} else {
+		next.ServeHTTP(rec, r.WithContext(store.WithTx(ctx, tx)))
+
+		if rec.status < 500 {
+			// Give storage its own deadline, however long the request took,
+			// and let it finish even if the client has gone away.
+			storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 			status := int32(rec.status) //nolint:gosec // an HTTP status code
 			ct := rec.header.Get("Content-Type")
-			err = q.CompleteIdempotencyKey(storeCtx, db.CompleteIdempotencyKeyParams{
+			err := q.CompleteIdempotencyKey(storeCtx, db.CompleteIdempotencyKeyParams{
 				Integration: integ, Key: key, Status: &status, ContentType: &ct, Body: rec.body.Bytes(),
 			})
-		}
-		if err != nil {
-			s.Log.Error("idempotency store failed", "request_id", httpx.RequestID(ctx), "error", err.Error())
-			_ = release()
+			if err == nil {
+				err = tx.Commit(storeCtx)
+			}
+			cancel()
+			if err != nil {
+				// The response still goes out; a retry runs again.
+				s.Log.Error("idempotency store failed", "request_id", httpx.RequestID(ctx), "error", err.Error())
+			}
 		}
 		for k, v := range rec.header {
 			w.Header()[k] = v
@@ -111,33 +126,28 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 	})
 }
 
-func (s *server) claimKey(ctx context.Context, integ, key string, hash []byte) (db.IdempotencyKey, bool, error) {
+// claimKey inserts the key's claim in tx, waiting for any in-flight request
+// with the same key. claimed is false when a completed request already holds
+// the key; stored is then that request's record.
+func (s *server) claimKey(ctx context.Context, tx pgx.Tx, q *db.Queries, integ, key string, hash []byte) (stored db.IdempotencyKey, claimed bool, err error) {
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+duplicateWait+"'"); err != nil {
+		return stored, false, err
+	}
 	now := s.Clock.Now()
-	q := s.Queries
-	if err := q.DeleteReclaimableIdempotencyKey(ctx, db.DeleteReclaimableIdempotencyKeyParams{
-		Integration: integ, Key: key, Now: now, AbandonedBefore: now.Add(-abandonedAfter),
-	}); err != nil {
-		return db.IdempotencyKey{}, false, err
+	if err := q.DeleteExpiredIdempotencyKey(ctx, db.DeleteExpiredIdempotencyKeyParams{Integration: integ, Key: key, Now: now}); err != nil {
+		return stored, false, err
 	}
 	n, err := q.ClaimIdempotencyKey(ctx, db.ClaimIdempotencyKeyParams{
 		Integration: integ, Key: key, RequestHash: hash, CreatedAt: now, ExpiresAt: now.Add(idempotencyTTL),
 	})
-	if err != nil {
-		return db.IdempotencyKey{}, false, err
+	if err != nil || n == 1 {
+		return stored, n == 1, err
 	}
-	if n == 1 {
-		return db.IdempotencyKey{}, true, nil
-	}
-	stored, err := q.GetIdempotencyKey(ctx, db.GetIdempotencyKeyParams{Integration: integ, Key: key})
-	if errors.Is(err, pgx.ErrNoRows) {
-		// Released between our claim and read; the Integration may retry.
-		return db.IdempotencyKey{RequestHash: hash}, false, nil
-	}
+	stored, err = q.GetIdempotencyKey(ctx, db.GetIdempotencyKeyParams{Integration: integ, Key: key})
 	return stored, false, err
 }
 
 // requestHash binds a key to the endpoint and body it was first used with.
-// The query (only wait) is left out: a retry may wait differently.
 func requestHash(r *http.Request, body []byte) []byte {
 	h := sha256.New()
 	h.Write([]byte(r.Method))

@@ -1,15 +1,12 @@
 package app_test
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
@@ -373,27 +370,65 @@ func TestApprovalRequests_ExpireAfterTheirPendingLifetime(t *testing.T) {
 	}
 }
 
-func TestIdempotencyKey_AbandonedClaimIsReclaimed(t *testing.T) {
+func TestIdempotencyKey_ConcurrentSameKeyRunsOnce(t *testing.T) {
 	oa := oatest.Start(t, household)
 	gw := oa.Integration(gatewayToken)
+	body := map[string]any{"invocation": invocation("alice-assistant", "call")}
 
-	// A replica crashed after claiming this key and before answering.
-	conn, err := pgx.Connect(context.Background(), oa.DatabaseURL)
-	if err != nil {
-		t.Fatal(err)
+	const n = 10
+	results := make(chan *oatest.Response, n)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- gw.Post("/v1/approval-requests", body, "one-key")
+		}()
 	}
-	defer conn.Close(context.Background())
-	if _, err := conn.Exec(context.Background(),
-		`INSERT INTO idempotency_keys (integration, key, request_hash, created_at, expires_at) VALUES ('gateway', 'crashed', '\x00', $1, $2)`,
-		oatest.Epoch, oatest.Epoch.Add(24*time.Hour)); err != nil {
-		t.Fatal(err)
+	wg.Wait()
+	close(results)
+	var first string
+	originals := 0
+	for res := range results {
+		if res.Status != http.StatusCreated {
+			t.Fatalf("a duplicate got %d: %s", res.Status, res.Body)
+		}
+		if first == "" {
+			first = string(res.Body)
+		} else if string(res.Body) != first {
+			t.Fatalf("duplicates disagree:\n%s\n%s", first, res.Body)
+		}
+		if res.Header.Get("Idempotent-Replayed") == "" {
+			originals++
+		}
 	}
+	if originals != 1 {
+		t.Fatalf("%d requests ran, want exactly 1 (the rest replayed)", originals)
+	}
+}
 
-	if res := authorize(gw, "alice-assistant", "call", "crashed"); res.Status != http.StatusConflict {
-		t.Fatalf("while the claim may still be live: %d: %s", res.Status, res.Body)
+func TestIntegrationAPI_AcceptsTheLargestValidInvocation(t *testing.T) {
+	oa := oatest.Start(t, household)
+	inv := invocation("alice-assistant", "big")
+	scopes := make([]string, 50)
+	for i := range scopes {
+		scopes[i] = strings.Repeat("\U0001D11E", 256) // 4 bytes each in UTF-8
 	}
-	oa.Clock.Advance(2 * time.Minute)
-	pendingRef(t, authorize(gw, "alice-assistant", "call", "crashed"))
+	action := inv["action"].(map[string]any)
+	action["declared_scopes"] = scopes
+	action["description"] = strings.Repeat("\U0001D11E", 2000)
+	previews := make([]map[string]any, 20)
+	for i := range previews {
+		previews[i] = map[string]any{"label": strings.Repeat("\U0001D11E", 100), "value": strings.Repeat("\U0001D11E", 200)}
+	}
+	inv["preview"] = previews
+	pendingRef(t, oa.Integration(gatewayToken).Post("/v1/authorizations", map[string]any{"invocation": inv}, "k1"))
+}
+
+func TestPolicy_AcceptsRuntimeIDsAsLongAsTheAPI(t *testing.T) {
+	long := strings.Repeat("r", 256)
+	oa := oatest.Start(t, strings.Replace(household, "    alice-assistant:\n", "    "+long+":\n", 1))
+	pendingRef(t, authorize(oa.Integration(gatewayToken), long, "x", "k1"))
 }
 
 func TestIdempotencyKey_RetryWithDifferentWaitReplays(t *testing.T) {

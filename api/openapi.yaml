@@ -112,9 +112,11 @@ components:
       in: header
       required: true
       description: |
-        Scoped to the Integration and kept for 24 hours. The same key and body
-        replays the original response; the same key with a different body is
-        rejected with 409.
+        Scoped to the Integration and kept for 24 hours. The same key on the
+        same endpoint with the same body replays the original response, even
+        if `wait` differs; a concurrent duplicate waits for the original. The
+        same key with a different endpoint or body is rejected with 409.
+        Request bodies are limited to 1 MiB.
       schema:
         type: string
         minLength: 1

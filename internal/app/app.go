@@ -25,7 +25,6 @@ import (
 	"github.com/homelab-0/open-approval/internal/logging"
 	"github.com/homelab-0/open-approval/internal/policy"
 	"github.com/homelab-0/open-approval/internal/store"
-	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
 // Options are what Start needs from its environment.
@@ -86,7 +85,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 
 	svc := approval.New(pool, opts.Clock, approval.Options{MaxPendingPerRuntime: cfg.MaxPendingPerRuntime})
 	apiHandler, err := api.NewHandler(api.Deps{
-		Service: svc, Policies: policies, Queries: db.New(pool),
+		Service: svc, Policies: policies, Pool: pool,
 		Clock: opts.Clock, PublicURL: cfg.PublicURL, Log: log,
 	})
 	if err != nil {
@@ -137,11 +136,16 @@ func (s *Server) APIAddr() string { return s.listeners["api"].Addr().String() }
 // MetricsAddr is the metrics listener's address.
 func (s *Server) MetricsAddr() string { return s.listeners["metrics"].Addr().String() }
 
-// Shutdown stops the listeners gracefully, then closes the database pool.
+// Shutdown stops the listeners gracefully, then closes the database pool. If
+// requests are still running when ctx ends, their connections are closed,
+// which cancels their contexts and so returns their database connections
+// before the pool closes.
 func (s *Server) Shutdown(ctx context.Context) error {
 	var errs []error
 	for _, srv := range s.servers {
-		errs = append(errs, srv.Shutdown(ctx))
+		if err := srv.Shutdown(ctx); err != nil {
+			errs = append(errs, err, srv.Close())
+		}
 	}
 	s.pool.Close()
 	return errors.Join(errs...)

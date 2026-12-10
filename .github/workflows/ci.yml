@@ -26,6 +26,7 @@ jobs:
         run: |
           go generate ./...
           git diff --exit-code
+          test -z "$(git status --porcelain --untracked-files=all)" || { git status --short; exit 1; }
       # The repo allows only GitHub-owned and verified Actions, so the
       # linter runs from its pinned module version instead of its Action.
       - name: golangci-lint

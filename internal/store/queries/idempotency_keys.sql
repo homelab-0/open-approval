@@ -1,12 +1,12 @@
--- name: DeleteReclaimableIdempotencyKey :exec
--- A key is reclaimable once it has expired, or when its first request was
--- abandoned in flight (a crash, or a release that failed) long enough ago
--- that no live request can still hold it.
+-- Claims are inserted in a transaction held open for the whole request, so a
+-- row is only ever visible to others together with its stored response.
+
+-- name: DeleteExpiredIdempotencyKey :exec
 DELETE FROM idempotency_keys
-WHERE integration = @integration AND key = @key
-  AND (expires_at <= @now OR (status IS NULL AND created_at <= @abandoned_before));
+WHERE integration = @integration AND key = @key AND expires_at <= @now;
 
 -- name: ClaimIdempotencyKey :execrows
+-- Waits for an in-flight claim of the same key, then inserts nothing if it committed.
 INSERT INTO idempotency_keys (integration, key, request_hash, created_at, expires_at)
 VALUES (@integration, @key, @request_hash, @created_at, @expires_at)
 ON CONFLICT (integration, key) DO NOTHING;
@@ -19,7 +19,3 @@ WHERE integration = @integration AND key = @key;
 UPDATE idempotency_keys
 SET status = @status, content_type = @content_type, body = @body
 WHERE integration = @integration AND key = @key;
-
--- name: ReleaseIdempotencyKey :exec
-DELETE FROM idempotency_keys
-WHERE integration = @integration AND key = @key AND status IS NULL;

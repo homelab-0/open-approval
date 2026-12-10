@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -157,7 +158,7 @@ type matchDoc struct {
 var (
 	slugRe      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
 	handleRe    = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$`)
-	idRe        = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._:-]{0,254})$`)
+	idRe        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
 	hashRe      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	actionPatRe = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*(\.\*|(\.[A-Za-z0-9_-]+))$`)
 )
@@ -227,6 +228,9 @@ func loadFile(path string) (*Tenant, []error) {
 	var doc document
 	if err := dec.Decode(&doc); err != nil {
 		return nil, []error{fail("%v", err)}
+	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, []error{fail("a Policy file must hold exactly one YAML document")}
 	}
 
 	var errs []error

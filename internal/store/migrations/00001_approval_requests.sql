@@ -34,7 +34,7 @@ CREATE TABLE idempotency_keys (
     integration  text        NOT NULL,
     key          text        NOT NULL,
     request_hash bytea       NOT NULL,
-    -- status, content_type and body stay NULL while the first request is in flight.
+    -- status, content_type and body are set before the claim's transaction commits.
     status       integer,
     content_type text,
     body         bytea,

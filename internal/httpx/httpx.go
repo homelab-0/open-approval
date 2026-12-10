@@ -86,10 +86,14 @@ func Wrap(next http.Handler, listener string, log *slog.Logger, m *Metrics) http
 }
 
 // RecordRoute notes the matched route pattern for logs and metrics. Call it
-// from inside the router, where r.Pattern is set.
-func RecordRoute(r *http.Request) {
-	if p, ok := r.Context().Value(routeKey).(*string); ok {
-		*p = r.Pattern
+// from inside a ServeMux handler, where r.Pattern is set.
+func RecordRoute(r *http.Request) { SetRoute(r.Context(), r.Pattern) }
+
+// SetRoute notes a route template, such as "GET /v1/approval-requests/{id}",
+// for logs and metrics. Never pass a raw path.
+func SetRoute(ctx context.Context, pattern string) {
+	if p, ok := ctx.Value(routeKey).(*string); ok {
+		*p = pattern
 	}
 }
 

@@ -83,7 +83,10 @@ func generateToken(stdout, stderr io.Writer) int {
 	}
 	token := TokenPrefix + base64.RawURLEncoding.EncodeToString(b)
 	sum := sha256.Sum256([]byte(token))
-	fmt.Fprintf(stdout, "token:  %s\nsha256: %s\n", token, hex.EncodeToString(sum[:]))
+	if _, err := fmt.Fprintf(stdout, "token:  %s\nsha256: %s\n", token, hex.EncodeToString(sum[:])); err != nil {
+		fmt.Fprintf(stderr, "open-approval: writing the token failed: %v\n", err)
+		return 1
+	}
 	fmt.Fprintln(stderr, "Store the token in the Integration's secret store and put the sha256 hash in Policy. It is not shown again.")
 	return 0
 }

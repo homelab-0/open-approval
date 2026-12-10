@@ -24,6 +24,7 @@ type ClaimIdempotencyKeyParams struct {
 	ExpiresAt   time.Time
 }
 
+// Waits for an in-flight claim of the same key, then inserts nothing if it committed.
 func (q *Queries) ClaimIdempotencyKey(ctx context.Context, arg ClaimIdempotencyKeyParams) (int64, error) {
 	result, err := q.db.Exec(ctx, claimIdempotencyKey,
 		arg.Integration,
@@ -63,29 +64,22 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 	return err
 }
 
-const deleteReclaimableIdempotencyKey = `-- name: DeleteReclaimableIdempotencyKey :exec
+const deleteExpiredIdempotencyKey = `-- name: DeleteExpiredIdempotencyKey :exec
+
 DELETE FROM idempotency_keys
-WHERE integration = $1 AND key = $2
-  AND (expires_at <= $3 OR (status IS NULL AND created_at <= $4))
+WHERE integration = $1 AND key = $2 AND expires_at <= $3
 `
 
-type DeleteReclaimableIdempotencyKeyParams struct {
-	Integration     string
-	Key             string
-	Now             time.Time
-	AbandonedBefore time.Time
+type DeleteExpiredIdempotencyKeyParams struct {
+	Integration string
+	Key         string
+	Now         time.Time
 }
 
-// A key is reclaimable once it has expired, or when its first request was
-// abandoned in flight (a crash, or a release that failed) long enough ago
-// that no live request can still hold it.
-func (q *Queries) DeleteReclaimableIdempotencyKey(ctx context.Context, arg DeleteReclaimableIdempotencyKeyParams) error {
-	_, err := q.db.Exec(ctx, deleteReclaimableIdempotencyKey,
-		arg.Integration,
-		arg.Key,
-		arg.Now,
-		arg.AbandonedBefore,
-	)
+// Claims are inserted in a transaction held open for the whole request, so a
+// row is only ever visible to others together with its stored response.
+func (q *Queries) DeleteExpiredIdempotencyKey(ctx context.Context, arg DeleteExpiredIdempotencyKeyParams) error {
+	_, err := q.db.Exec(ctx, deleteExpiredIdempotencyKey, arg.Integration, arg.Key, arg.Now)
 	return err
 }
 
@@ -113,19 +107,4 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 		&i.ExpiresAt,
 	)
 	return i, err
-}
-
-const releaseIdempotencyKey = `-- name: ReleaseIdempotencyKey :exec
-DELETE FROM idempotency_keys
-WHERE integration = $1 AND key = $2 AND status IS NULL
-`
-
-type ReleaseIdempotencyKeyParams struct {
-	Integration string
-	Key         string
-}
-
-func (q *Queries) ReleaseIdempotencyKey(ctx context.Context, arg ReleaseIdempotencyKeyParams) error {
-	_, err := q.db.Exec(ctx, releaseIdempotencyKey, arg.Integration, arg.Key)
-	return err
 }

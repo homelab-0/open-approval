@@ -121,6 +121,10 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 				clash := strings.ReplaceAll(neighbours, "other-gateway", "gateway")
 				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"a.yaml": household, "b.yaml": clash})
 			}, `integration "gateway" is already defined by tenant "household"`},
+		"second YAML document": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": household + "\n---\nunrecognized: true\n"})
+			}, "exactly one YAML document"},
 		"no policy files": {
 			func(t *testing.T, env map[string]string) { env["OA_POLICY_DIR"] = t.TempDir() },
 			"no *.yaml files"},
@@ -176,6 +180,18 @@ func TestMigrate_AppliesMigrationsAndExits(t *testing.T) {
 	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "x", "k1"))
 }
 
+func TestTokenGenerate_FailsWhenTheTokenCannotBeWritten(t *testing.T) {
+	var errOut bytes.Buffer
+	code := app.Run(context.Background(), []string{"token", "generate"}, func(string) string { return "" }, failingWriter{}, &errOut)
+	if code != 1 || strings.Contains(errOut.String(), "Store the token") {
+		t.Fatalf("exit %d, stderr:\n%s", code, errOut.String())
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, io.ErrShortWrite }
+
 func TestUnknownCommand_PrintsUsage(t *testing.T) {
 	code, _, stderr := run(t, nil, "frobnicate")
 	if code != 2 || !strings.Contains(stderr, "Usage: open-approval") {
@@ -186,6 +202,7 @@ func TestUnknownCommand_PrintsUsage(t *testing.T) {
 func TestMetrics_CountRequestsByRoute(t *testing.T) {
 	oa := oatest.Start(t, household)
 	authorize(oa.Integration(gatewayToken), "alice-assistant", "x", "k1")
+	authorize(oa.Integration(gatewayToken), "alice-assistant", "x", "k1") // a replay
 
 	res, err := http.Get(oa.MetricsURL + "/metrics")
 	if err != nil {
@@ -193,7 +210,7 @@ func TestMetrics_CountRequestsByRoute(t *testing.T) {
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(res.Body)
-	want := `open_approval_http_requests_total{listener="api",route="POST /v1/authorizations",status="403"} 1`
+	want := `open_approval_http_requests_total{listener="api",route="POST /v1/authorizations",status="403"} 2`
 	if !strings.Contains(string(body), want) {
 		t.Fatalf("metrics lack %s", want)
 	}

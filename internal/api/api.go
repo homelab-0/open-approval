@@ -1,8 +1,9 @@
 // Package api serves the versioned Integration API (/v1).
 //
 // Each request passes, in order: bearer authentication (resolving the
-// Integration), the Idempotency-Key check on POSTs, validation against the
-// OpenAPI document, and the generated router.
+// Integration), route matching against the OpenAPI document, the
+// Idempotency-Key check on POSTs, validation against the document, and the
+// generated router.
 package api
 
 import (
@@ -19,6 +20,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/legacy"
+	"github.com/jackc/pgx/v5/pgxpool"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	oaapi "github.com/homelab-0/open-approval/api"
@@ -27,14 +29,13 @@ import (
 	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/httpx"
 	"github.com/homelab-0/open-approval/internal/policy"
-	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
 // Deps are what the Integration API needs.
 type Deps struct {
 	Service   *approval.Service
 	Policies  *policy.Set
-	Queries   *db.Queries
+	Pool      *pgxpool.Pool
 	Clock     clock.Clock
 	PublicURL *url.URL
 	Log       *slog.Logger
@@ -58,19 +59,14 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux := http.NewServeMux()
 	gen.HandlerWithOptions(s, gen.StdHTTPServerOptions{
 		BaseRouter: mux,
-		Middlewares: []gen.MiddlewareFunc{func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				httpx.RecordRoute(r)
-				next.ServeHTTP(w, r)
-			})
-		}},
 		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", err.Error(), nil)
 		},
 	})
 	var h http.Handler = mux
-	h = validate(router, h)
+	h = validate(h)
 	h = s.idempotent(h)
+	h = matchRoute(router, h)
 	h = s.authenticate(h)
 	return h, nil
 }
@@ -108,15 +104,33 @@ func bearerToken(header string) (string, bool) {
 	return token, token != ""
 }
 
-func validate(router routers.Router, next http.Handler) http.Handler {
+type routeKey struct{}
+
+type matchedRoute struct {
+	route  *routers.Route
+	params map[string]string
+}
+
+// matchRoute finds the request's operation in the OpenAPI document and
+// records its template for logs and metrics, before anything (such as an
+// idempotent replay) can answer the request.
+func matchRoute(router routers.Router, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route, params, err := router.FindRoute(r)
 		if err != nil {
 			httpx.WriteProblem(w, http.StatusNotFound, "not_found", "No such endpoint.", nil)
 			return
 		}
-		err = openapi3filter.ValidateRequest(r.Context(), &openapi3filter.RequestValidationInput{
-			Request: r, PathParams: params, Route: route,
+		httpx.SetRoute(r.Context(), route.Method+" "+route.Path)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), routeKey{}, matchedRoute{route, params})))
+	})
+}
+
+func validate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m := r.Context().Value(routeKey{}).(matchedRoute)
+		err := openapi3filter.ValidateRequest(r.Context(), &openapi3filter.RequestValidationInput{
+			Request: r, PathParams: m.params, Route: m.route,
 			Options: &openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
 		})
 		if err != nil {

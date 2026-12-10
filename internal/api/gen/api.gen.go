@@ -256,9 +256,11 @@ type Wait = int
 
 // CreateApprovalRequestParams defines parameters for CreateApprovalRequest.
 type CreateApprovalRequestParams struct {
-	// IdempotencyKey Scoped to the Integration and kept for 24 hours. The same key and body
-	// replays the original response; the same key with a different body is
-	// rejected with 409.
+	// IdempotencyKey Scoped to the Integration and kept for 24 hours. The same key on the
+	// same endpoint with the same body replays the original response, even
+	// if `wait` differs; a concurrent duplicate waits for the original. The
+	// same key with a different endpoint or body is rejected with 409.
+	// Request bodies are limited to 1 MiB.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
@@ -273,9 +275,11 @@ type AuthorizeParams struct {
 	// Wait Seconds to long-poll for a change, from 0 to 50.
 	Wait *Wait `form:"wait,omitempty" json:"wait,omitempty"`
 
-	// IdempotencyKey Scoped to the Integration and kept for 24 hours. The same key and body
-	// replays the original response; the same key with a different body is
-	// rejected with 409.
+	// IdempotencyKey Scoped to the Integration and kept for 24 hours. The same key on the
+	// same endpoint with the same body replays the original response, even
+	// if `wait` differs; a concurrent duplicate waits for the original. The
+	// same key with a different endpoint or body is rejected with 409.
+	// Request bodies are limited to 1 MiB.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
