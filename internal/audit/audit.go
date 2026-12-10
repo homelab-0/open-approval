@@ -30,20 +30,28 @@ import (
 // SchemaVersion is the version of the event envelope.
 const SchemaVersion = 1
 
+// EventType is an event's type from the spec's closed list.
+type EventType string
+
 // Event types recorded so far. Later work adds its own through Append.
 const (
-	ApprovalRequestCreated = "approval_request.created"
-	ApprovalRequestRefused = "approval_request.refused"
-	AuthorizationDenied    = "authorization.denied"
+	ApprovalRequestCreated EventType = "approval_request.created"
+	ApprovalRequestRefused EventType = "approval_request.refused"
+	ApprovalRequestExpired EventType = "approval_request.expired"
+	AuthorizationDenied    EventType = "authorization.denied"
 )
+
+// ActorKind is what kind of party caused an event.
+type ActorKind string
 
 // Actor kinds.
 const (
-	ActorPerson         = "person"
-	ActorIntegration    = "integration"
-	ActorRuntime        = "runtime"
-	ActorChannelAccount = "channel_account"
-	ActorSystem         = "system"
+	ActorPerson        ActorKind = "person"
+	ActorIntegration   ActorKind = "integration"
+	ActorRuntime       ActorKind = "runtime"
+	ActorLinkedAccount ActorKind = "linked_account"
+	// ActorSystem is open-approval itself, for example expiring a request.
+	ActorSystem ActorKind = "system"
 )
 
 // Event is the one envelope every audit event uses. Requester, Represented
@@ -52,7 +60,7 @@ type Event struct {
 	ID            uuid.UUID `json:"id"`
 	Tenant        string    `json:"tenant"`
 	Seq           int64     `json:"seq"`
-	Type          string    `json:"type"`
+	Type          EventType `json:"type"`
 	OccurredAt    time.Time `json:"occurred_at"`
 	SchemaVersion int       `json:"schema_version"`
 
@@ -75,14 +83,12 @@ type Event struct {
 	Reason string  `json:"reason,omitempty"`
 
 	Provenance *Provenance `json:"provenance,omitempty"`
-	// Data holds the fields particular to the event type.
-	Data map[string]any `json:"data,omitempty"`
 }
 
 // Actor is who caused the event.
 type Actor struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
+	Kind ActorKind `json:"kind"`
+	ID   string    `json:"id"`
 }
 
 // Scope is what the event concerns. Connection and Account are the provider
@@ -133,7 +139,8 @@ func Append(ctx context.Context, q *db.Queries, ev Event) error {
 	ev.ID = uuid.Must(uuid.NewV7())
 	ev.Seq = seq
 	ev.SchemaVersion = SchemaVersion
-	ev.OccurredAt = ev.OccurredAt.UTC()
+	// Postgres keeps microseconds; the event must match its column exactly.
+	ev.OccurredAt = ev.OccurredAt.UTC().Truncate(time.Microsecond)
 
 	raw, err := json.Marshal(ev)
 	if err != nil {
@@ -144,7 +151,7 @@ func Append(ctx context.Context, q *db.Queries, ev Event) error {
 		return err
 	}
 	if err := q.InsertAuditEvent(ctx, db.InsertAuditEventParams{
-		ID: ev.ID, Tenant: ev.Tenant, Seq: ev.Seq, Type: ev.Type, OccurredAt: ev.OccurredAt,
+		ID: ev.ID, Tenant: ev.Tenant, Seq: ev.Seq, Type: string(ev.Type), OccurredAt: ev.OccurredAt,
 		ApprovalRequestID: ev.ApprovalRequestID, Event: raw, PrevHash: prev, Hash: hash,
 	}); err != nil {
 		return fmt.Errorf("audit: append: %w", err)
@@ -209,12 +216,8 @@ func Verify(ctx context.Context, q *db.Queries) (Report, error) {
 				if !bytes.Equal(row.PrevHash, prev) {
 					return rep, broken("prev_hash does not match the previous event's hash")
 				}
-				var stored struct {
-					Seq    int64  `json:"seq"`
-					Tenant string `json:"tenant"`
-				}
-				if err := json.Unmarshal(row.Event, &stored); err != nil || stored.Seq != row.Seq || stored.Tenant != tenant {
-					return rep, broken("the event does not match its position")
+				if !matchesColumns(row) {
+					return rep, broken("the event does not match its stored columns")
 				}
 				hash, err := chainHash(prev, row.Event)
 				if err != nil {
@@ -232,4 +235,17 @@ func Verify(ctx context.Context, q *db.Queries) (Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// matchesColumns reports whether the columns stored beside an event, which
+// the hash does not cover, agree with the event it does.
+func matchesColumns(row db.AuditEvent) bool {
+	var ev Event
+	if err := json.Unmarshal(row.Event, &ev); err != nil {
+		return false
+	}
+	sameRequest := (ev.ApprovalRequestID == nil) == (row.ApprovalRequestID == nil) &&
+		(ev.ApprovalRequestID == nil || *ev.ApprovalRequestID == *row.ApprovalRequestID)
+	return ev.ID == row.ID && ev.Tenant == row.Tenant && ev.Seq == row.Seq &&
+		string(ev.Type) == row.Type && ev.OccurredAt.Equal(row.OccurredAt) && sameRequest
 }

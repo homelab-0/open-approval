@@ -2,11 +2,12 @@
 -- Serializes request creation per Runtime, so dedupe and the pending cap agree.
 SELECT pg_advisory_xact_lock(hashtextextended(@integration::text || E'\x1f' || @runtime_id::text, 0));
 
--- name: ExpireDuePending :exec
+-- name: ExpireDuePending :many
 UPDATE approval_requests
 SET state = 'expired'
 WHERE integration = @integration AND runtime_id = @runtime_id
-  AND state = 'pending' AND expires_at <= @now;
+  AND state = 'pending' AND expires_at <= @now
+RETURNING *;
 
 -- name: FindPending :one
 SELECT * FROM approval_requests

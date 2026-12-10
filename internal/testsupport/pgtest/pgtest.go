@@ -1,9 +1,10 @@
 // Package pgtest gives each test its own Postgres database, cloned from a
 // migrated template in one container per test package.
 //
-// The service connects as an ordinary role that owns its database, as in a
-// real deployment; SuperuserURL gives tests the powers of a database admin,
-// for example to tamper with the audit trail.
+// As in a hardened deployment, an ordinary owner role owns each database and
+// runs migrations (OwnerURL), and the service connects as a second role that
+// holds only the privileges migrations grant it. SuperuserURL gives tests the
+// powers of a database admin, for example to tamper with the audit trail.
 //
 // Tests fail, never skip, when Docker is unavailable: acceptance coverage
 // must not disappear silently.
@@ -31,19 +32,20 @@ import (
 const (
 	image       = "postgres:17-alpine"
 	template    = "oa_template"
+	ownerRole   = "oa_owner"
 	serviceRole = "oa_service"
 )
 
 var (
-	once            sync.Once
-	baseURL         *url.URL // the superuser
-	servicePassword = randomPassword()
-	initErr         error
-	counter         atomic.Int64
+	once      sync.Once
+	baseURL   *url.URL // the superuser
+	passwords = map[string]string{ownerRole: randomPassword(), serviceRole: randomPassword()}
+	initErr   error
+	counter   atomic.Int64
 )
 
-// NewDatabase returns the URL of a fresh, fully migrated database that is
-// dropped when the test ends.
+// NewDatabase returns the service's URL for a fresh, fully migrated database
+// that is dropped when the test ends.
 func NewDatabase(t testing.TB) string {
 	t.Helper()
 	once.Do(func() { initErr = start() })
@@ -54,7 +56,7 @@ func NewDatabase(t testing.TB) string {
 	name := fmt.Sprintf("oa_test_%d", counter.Add(1))
 	admin := connect(t, ctx, "postgres")
 	defer admin.Close(ctx)
-	if _, err := admin.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s OWNER %s", name, template, serviceRole)); err != nil {
+	if _, err := admin.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s OWNER %s", name, template, ownerRole)); err != nil {
 		t.Fatalf("pgtest: create database: %v", err)
 	}
 	t.Cleanup(func() {
@@ -62,11 +64,12 @@ func NewDatabase(t testing.TB) string {
 		defer admin.Close(ctx)
 		_, _ = admin.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)", name))
 	})
-	return serviceURL(name)
+	return roleURL(serviceRole, name)
 }
 
-// NewEmptyDatabase returns the URL of a fresh database with no migrations
-// applied, for tests of migration itself.
+// NewEmptyDatabase returns the owner's URL for a fresh database with no
+// migrations applied, for tests of migration itself. A service given only
+// that URL runs as the owner, the single-role setup.
 func NewEmptyDatabase(t testing.TB) string {
 	t.Helper()
 	once.Do(func() { initErr = start() })
@@ -77,7 +80,7 @@ func NewEmptyDatabase(t testing.TB) string {
 	name := fmt.Sprintf("oa_empty_%d", counter.Add(1))
 	admin := connect(t, ctx, "postgres")
 	defer admin.Close(ctx)
-	if _, err := admin.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s OWNER %s", name, serviceRole)); err != nil {
+	if _, err := admin.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s OWNER %s", name, ownerRole)); err != nil {
 		t.Fatalf("pgtest: create database: %v", err)
 	}
 	t.Cleanup(func() {
@@ -85,18 +88,30 @@ func NewEmptyDatabase(t testing.TB) string {
 		defer admin.Close(ctx)
 		_, _ = admin.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)", name))
 	})
-	return serviceURL(name)
+	return roleURL(ownerRole, name)
+}
+
+// OwnerURL returns a URL for the same database as databaseURL, connecting as
+// the role that owns it.
+func OwnerURL(t testing.TB, databaseURL string) string {
+	t.Helper()
+	return roleURL(ownerRole, databaseName(t, databaseURL))
 }
 
 // SuperuserURL returns a URL for the same database as databaseURL, connecting
 // as the superuser.
 func SuperuserURL(t testing.TB, databaseURL string) string {
 	t.Helper()
+	return withDatabase(databaseName(t, databaseURL))
+}
+
+func databaseName(t testing.TB, databaseURL string) string {
+	t.Helper()
 	u, err := url.Parse(databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return withDatabase(u.Path[1:])
+	return u.Path[1:]
 }
 
 func start() error {
@@ -125,8 +140,9 @@ func start() error {
 	}
 	defer conn.Close(ctx)
 	for _, stmt := range []string{
-		fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", serviceRole, servicePassword),
-		fmt.Sprintf("CREATE DATABASE %s OWNER %s", template, serviceRole),
+		fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", ownerRole, passwords[ownerRole]),
+		fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", serviceRole, passwords[serviceRole]),
+		fmt.Sprintf("CREATE DATABASE %s OWNER %s", template, ownerRole),
 	} {
 		if _, err := conn.Exec(ctx, stmt); err != nil {
 			return err
@@ -134,7 +150,7 @@ func start() error {
 	}
 	// The template must have no open connections when it is cloned, and
 	// Migrate closes its own.
-	return store.Migrate(ctx, serviceURL(template))
+	return store.Migrate(ctx, roleURL(ownerRole, template), roleURL(serviceRole, template))
 }
 
 // randomPassword returns a fresh password for the throwaway container.
@@ -153,9 +169,9 @@ func connect(t testing.TB, ctx context.Context, db string) *pgx.Conn {
 	return conn
 }
 
-func serviceURL(name string) string {
-	u, _ := url.Parse(withDatabase(name))
-	u.User = url.UserPassword(serviceRole, servicePassword)
+func roleURL(role, db string) string {
+	u, _ := url.Parse(withDatabase(db))
+	u.User = url.UserPassword(role, passwords[role])
 	return u.String()
 }
 

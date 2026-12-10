@@ -62,7 +62,8 @@ func WithPolicyFile(name, yaml string) Option {
 	return func(s *settings) { s.policies[name] = yaml }
 }
 
-// WithDatabase uses an existing database instead of a fresh one.
+// WithDatabase uses an existing database, connecting with only the one URL,
+// instead of a fresh one with separate owner and service roles.
 func WithDatabase(url string) Option {
 	return func(s *settings) { s.env["OA_DATABASE_URL"] = url }
 }
@@ -88,6 +89,7 @@ func Env(t testing.TB, policyYAML string, opts ...Option) map[string]string {
 	}
 	if _, ok := s.env["OA_DATABASE_URL"]; !ok {
 		s.env["OA_DATABASE_URL"] = pgtest.NewDatabase(t)
+		s.env["OA_MIGRATION_DATABASE_URL"] = pgtest.OwnerURL(t, s.env["OA_DATABASE_URL"])
 	}
 	if _, ok := s.env["OA_POLICY_DIR"]; !ok {
 		dir := t.TempDir()
@@ -258,13 +260,8 @@ func (b *SyncBuffer) String() string {
 // its chain, as the JSON objects the trail stores.
 func (i *Instance) AuditEvents() []map[string]any {
 	i.t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, i.DatabaseURL)
-	if err != nil {
-		i.t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	rows, err := conn.Query(ctx, "SELECT event FROM audit_events ORDER BY tenant, seq")
+	conn := i.connect(i.DatabaseURL)
+	rows, err := conn.Query(context.Background(), "SELECT event FROM audit_events ORDER BY tenant, seq")
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -287,13 +284,8 @@ type ChainLink struct {
 // AuditChain returns the stored audit events with their hashes, in chain order.
 func (i *Instance) AuditChain() []ChainLink {
 	i.t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, i.DatabaseURL)
-	if err != nil {
-		i.t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	rows, err := conn.Query(ctx, "SELECT tenant, seq, event, prev_hash, hash FROM audit_events ORDER BY tenant, seq")
+	conn := i.connect(i.DatabaseURL)
+	rows, err := conn.Query(context.Background(), "SELECT tenant, seq, event, prev_hash, hash FROM audit_events ORDER BY tenant, seq")
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -308,25 +300,24 @@ func (i *Instance) AuditChain() []ChainLink {
 // bypass the service's privileges, as an attacker with the database would.
 func (i *Instance) AsDatabaseAdmin(sql string, args ...any) error {
 	i.t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, pgtest.SuperuserURL(i.t, i.DatabaseURL))
-	if err != nil {
-		i.t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	_, err = conn.Exec(ctx, sql, args...)
+	_, err := i.connect(pgtest.SuperuserURL(i.t, i.DatabaseURL)).Exec(context.Background(), sql, args...)
 	return err
 }
 
 // AsService runs SQL with the service's own database role.
 func (i *Instance) AsService(sql string, args ...any) error {
 	i.t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, i.DatabaseURL)
+	_, err := i.connect(i.DatabaseURL).Exec(context.Background(), sql, args...)
+	return err
+}
+
+// connect opens a connection that closes when the test ends.
+func (i *Instance) connect(url string) *pgx.Conn {
+	i.t.Helper()
+	conn, err := pgx.Connect(context.Background(), url)
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	defer conn.Close(ctx)
-	_, err = conn.Exec(ctx, sql, args...)
-	return err
+	i.t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
 }

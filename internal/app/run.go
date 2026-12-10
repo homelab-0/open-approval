@@ -67,9 +67,9 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer) in
 }
 
 func migrate(ctx context.Context, getenv func(string) string, stderr io.Writer) int {
-	url, err := config.LoadDatabaseURL(getenv)
+	d, err := config.LoadDatabase(getenv)
 	if err == nil {
-		err = store.Migrate(ctx, url)
+		err = store.Migrate(ctx, d.MigrationURL(), d.URL)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "open-approval: %v\n", err)
@@ -81,17 +81,17 @@ func migrate(ctx context.Context, getenv func(string) string, stderr io.Writer) 
 // verifyAudit checks the audit trail in one read-only snapshot, so appends
 // made while it runs neither break nor extend what it checks.
 func verifyAudit(ctx context.Context, getenv func(string) string, stdout, stderr io.Writer) int {
-	url, err := config.LoadDatabaseURL(getenv)
+	d, err := config.LoadDatabase(getenv)
 	if err != nil {
 		fmt.Fprintf(stderr, "open-approval: %v\n", err)
 		return 1
 	}
-	conn, err := pgx.Connect(ctx, url)
+	conn, err := pgx.Connect(ctx, d.URL)
 	if err != nil {
 		fmt.Fprintf(stderr, "open-approval: %v\n", err)
 		return 1
 	}
-	defer conn.Close(context.Background()) //nolint:errcheck // read-only; nothing to lose
+	defer conn.Close(context.Background())
 	var rep audit.Report
 	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		rep, err = audit.Verify(ctx, db.New(tx))

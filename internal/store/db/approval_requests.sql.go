@@ -29,11 +29,12 @@ func (q *Queries) CountPending(ctx context.Context, arg CountPendingParams) (int
 	return count, err
 }
 
-const expireDuePending = `-- name: ExpireDuePending :exec
+const expireDuePending = `-- name: ExpireDuePending :many
 UPDATE approval_requests
 SET state = 'expired'
 WHERE integration = $1 AND runtime_id = $2
   AND state = 'pending' AND expires_at <= $3
+RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at
 `
 
 type ExpireDuePendingParams struct {
@@ -42,9 +43,48 @@ type ExpireDuePendingParams struct {
 	Now         time.Time
 }
 
-func (q *Queries) ExpireDuePending(ctx context.Context, arg ExpireDuePendingParams) error {
-	_, err := q.db.Exec(ctx, expireDuePending, arg.Integration, arg.RuntimeID, arg.Now)
-	return err
+func (q *Queries) ExpireDuePending(ctx context.Context, arg ExpireDuePendingParams) ([]ApprovalRequest, error) {
+	rows, err := q.db.Query(ctx, expireDuePending, arg.Integration, arg.RuntimeID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ApprovalRequest
+	for rows.Next() {
+		var i ApprovalRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tenant,
+			&i.Integration,
+			&i.RuntimeID,
+			&i.RepresentedUser,
+			&i.ConnectionID,
+			&i.ConnectionLabel,
+			&i.AccountID,
+			&i.AccountVerified,
+			&i.ActionID,
+			&i.ActionTitle,
+			&i.ActionDescription,
+			&i.DeclaredPermission,
+			&i.DeclaredScopes,
+			&i.EffectivePermission,
+			&i.Resource,
+			&i.DigestVersion,
+			&i.Digest,
+			&i.Preview,
+			&i.RequirementCount,
+			&i.State,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const findPending = `-- name: FindPending :one

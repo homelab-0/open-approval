@@ -16,7 +16,7 @@ VALUES (@id, @tenant, @seq, @type, @occurred_at, @approval_request_id, @event, @
 SELECT DISTINCT tenant FROM audit_events ORDER BY tenant;
 
 -- name: AuditEventsAfter :many
-SELECT seq, event, prev_hash, hash FROM audit_events
+SELECT * FROM audit_events
 WHERE tenant = @tenant AND seq > @after
 ORDER BY seq
 LIMIT @max;

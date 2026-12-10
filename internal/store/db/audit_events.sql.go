@@ -32,7 +32,7 @@ func (q *Queries) AuditChainHead(ctx context.Context, tenant string) (AuditChain
 }
 
 const auditEventsAfter = `-- name: AuditEventsAfter :many
-SELECT seq, event, prev_hash, hash FROM audit_events
+SELECT id, tenant, seq, type, occurred_at, approval_request_id, event, prev_hash, hash FROM audit_events
 WHERE tenant = $1 AND seq > $2
 ORDER BY seq
 LIMIT $3
@@ -44,24 +44,22 @@ type AuditEventsAfterParams struct {
 	Max    int32
 }
 
-type AuditEventsAfterRow struct {
-	Seq      int64
-	Event    []byte
-	PrevHash []byte
-	Hash     []byte
-}
-
-func (q *Queries) AuditEventsAfter(ctx context.Context, arg AuditEventsAfterParams) ([]AuditEventsAfterRow, error) {
+func (q *Queries) AuditEventsAfter(ctx context.Context, arg AuditEventsAfterParams) ([]AuditEvent, error) {
 	rows, err := q.db.Query(ctx, auditEventsAfter, arg.Tenant, arg.After, arg.Max)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []AuditEventsAfterRow
+	var items []AuditEvent
 	for rows.Next() {
-		var i AuditEventsAfterRow
+		var i AuditEvent
 		if err := rows.Scan(
+			&i.ID,
+			&i.Tenant,
 			&i.Seq,
+			&i.Type,
+			&i.OccurredAt,
+			&i.ApprovalRequestID,
 			&i.Event,
 			&i.PrevHash,
 			&i.Hash,

@@ -62,14 +62,21 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	}
 	log.Info("policy loaded", "count", policies.Len())
 	if cfg.AutoMigrate {
-		if err := store.Migrate(ctx, cfg.DatabaseURL); err != nil {
+		if err := store.Migrate(ctx, cfg.Database.MigrationURL(), cfg.Database.URL); err != nil {
 			return nil, err
 		}
 	}
 
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	pool, err := pgxpool.New(ctx, cfg.Database.URL)
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
+	}
+	switch unprotected, err := store.AuditTrailUnprotected(ctx, pool); {
+	case err != nil:
+		log.Warn("could not check the service's privileges on the audit trail", "error", err.Error())
+	case unprotected:
+		log.Warn("the service's database role can change the audit trail; audit verify still detects tampering, " +
+			"but set OA_MIGRATION_DATABASE_URL to a separate owner role so the service can only append to it")
 	}
 	s := &Server{log: log, pool: pool, listeners: map[string]net.Listener{}}
 	ok := false

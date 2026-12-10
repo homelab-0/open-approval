@@ -153,13 +153,11 @@ func (s *Service) Authorize(ctx context.Context, integ *policy.Integration, inv 
 		if err != nil {
 			return err
 		}
-		refusal = a.refusal
-		if refusal == nil {
-			refusal = &Refusal{Code: CodeApprovalPending, Detail: "Approval was requested.", Request: a.req}
+		if a.refusal == nil {
+			a.refusal = &Refusal{Code: CodeApprovalPending, Detail: "Approval was requested.", Request: a.req}
 		}
-		ev := a.event(audit.AuthorizationDenied)
-		ev.Code = string(refusal.Code)
-		return audit.Append(ctx, q, ev)
+		refusal = a.refusal
+		return a.recordRefusal(ctx, q, audit.AuthorizationDenied)
 	})
 	if err != nil {
 		return err
@@ -177,9 +175,7 @@ func (s *Service) OpenRequest(ctx context.Context, integ *policy.Integration, in
 		if a, err = s.open(ctx, q, integ, inv); err != nil || a.refusal == nil {
 			return err
 		}
-		ev := a.event(audit.ApprovalRequestRefused)
-		ev.Code = string(a.refusal.Code)
-		return audit.Append(ctx, q, ev)
+		return a.recordRefusal(ctx, q, audit.ApprovalRequestRefused)
 	})
 	switch {
 	case err != nil:
@@ -232,8 +228,14 @@ func (s *Service) open(ctx context.Context, q *db.Queries, integ *policy.Integra
 	if !matched {
 		return refuse(CodeNoMatchingRule, "No Policy rule allows this action.")
 	}
-	if err := q.ExpireDuePending(ctx, db.ExpireDuePendingParams{Integration: integ.ID, RuntimeID: rt.ID, Now: a.now}); err != nil {
+	expired, err := q.ExpireDuePending(ctx, db.ExpireDuePendingParams{Integration: integ.ID, RuntimeID: rt.ID, Now: a.now})
+	if err != nil {
 		return nil, err
+	}
+	for _, row := range expired {
+		if err := audit.Append(ctx, q, expiredEvent(row, a.now)); err != nil {
+			return nil, err
+		}
 	}
 	existing, err := q.FindPending(ctx, db.FindPendingParams{
 		Integration: integ.ID, RuntimeID: rt.ID,
@@ -263,9 +265,16 @@ func (s *Service) open(ctx context.Context, q *db.Queries, integ *policy.Integra
 	return a, audit.Append(ctx, q, a.event(audit.ApprovalRequestCreated))
 }
 
+// recordRefusal appends the attempt's refusal as an event of type typ.
+func (a *attempt) recordRefusal(ctx context.Context, q *db.Queries, typ audit.EventType) error {
+	ev := a.event(typ)
+	ev.Code, ev.Reason = string(a.refusal.Code), a.refusal.Detail
+	return audit.Append(ctx, q, ev)
+}
+
 // event is the audit event of type typ about the attempt. Its scope and
 // digest identify the Invocation without its input or preview.
-func (a *attempt) event(typ string) audit.Event {
+func (a *attempt) event(typ audit.EventType) audit.Event {
 	ev := audit.Event{
 		Tenant:      a.integ.Tenant.Slug,
 		Type:        typ,
@@ -310,6 +319,33 @@ func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uui
 // transaction when the caller supplied one (see store.WithTx).
 func (s *Service) inTx(ctx context.Context, fn func(*db.Queries) error) error {
 	return store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(db.New(tx)) })
+}
+
+// expiredEvent records that open-approval expired a pending request.
+func expiredEvent(row db.ApprovalRequest, now time.Time) audit.Event {
+	ev := audit.Event{
+		Tenant:            row.Tenant,
+		Type:              audit.ApprovalRequestExpired,
+		OccurredAt:        now,
+		Actor:             audit.Actor{Kind: audit.ActorSystem, ID: "expiry"},
+		Requester:         row.RuntimeID,
+		Integration:       row.Integration,
+		ApprovalRequestID: &row.ID,
+		Scope: &audit.Scope{
+			Connection: row.ConnectionID,
+			Account:    row.AccountID,
+			Action:     row.ActionID,
+			Permission: row.EffectivePermission,
+		},
+		Digest: &audit.Digest{Version: int(row.DigestVersion), Value: row.Digest},
+	}
+	if row.RepresentedUser != nil {
+		ev.RepresentedUser = *row.RepresentedUser
+	}
+	if row.Resource != nil {
+		ev.Scope.Resource = *row.Resource
+	}
+	return ev
 }
 
 // EffectivePermission is the declared level, or destructive when the

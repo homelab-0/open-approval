@@ -9,10 +9,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gowebpki/jcs"
 
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
+	"github.com/homelab-0/open-approval/internal/testsupport/pgtest"
 )
 
 // eventsOfType returns the audit events of one type.
@@ -64,8 +66,32 @@ func TestAudit_OpeningARequestRecordsWhoAskedForWhom(t *testing.T) {
 	}
 
 	d := denied[0]
-	if d["code"] != "approval_pending" || d["approval_request_id"] != ref.Id.String() || d["seq"] != float64(2) {
+	if d["code"] != "approval_pending" || d["reason"] != "Approval was requested." ||
+		d["approval_request_id"] != ref.Id.String() || d["seq"] != float64(2) {
 		t.Errorf("authorization.denied = %v", d)
+	}
+}
+
+func TestAudit_ExpiringARequestIsRecorded(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	first := pendingRef(t, authorize(gw, "alice-assistant", "x", "k1"))
+	oa.Clock.Advance(2 * time.Hour)
+	second := pendingRef(t, authorize(gw, "alice-assistant", "x", "k2"))
+
+	expired := eventsOfType(oa.AuditEvents(), "approval_request.expired")
+	if len(expired) != 1 {
+		t.Fatalf("expired events = %v", expired)
+	}
+	e := expired[0]
+	actor, _ := e["actor"].(map[string]any)
+	if e["approval_request_id"] != first.Id.String() || actor["kind"] != "system" ||
+		e["requester"] != "alice-assistant" || e["represented_user"] != "alice" ||
+		e["occurred_at"] != oatest.Epoch.Add(2*time.Hour).Format("2006-01-02T15:04:05Z") {
+		t.Errorf("approval_request.expired = %v", e)
+	}
+	if second.Id == first.Id {
+		t.Fatal("the expired request was returned again")
 	}
 }
 
@@ -128,6 +154,20 @@ func TestAudit_AFailedAppendRollsBackTheChange(t *testing.T) {
 	}
 }
 
+func TestAudit_AFailedChangeWritesNoEvent(t *testing.T) {
+	oa := oatest.Start(t, household)
+	if err := oa.AsDatabaseAdmin(`ALTER TABLE approval_requests ADD CONSTRAINT refuse_all CHECK (false) NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	res := oa.Integration(gatewayToken).Post("/v1/approval-requests", map[string]any{"invocation": invocation("alice-assistant", "x")}, "k1")
+	if res.Status != http.StatusServiceUnavailable {
+		t.Fatalf("with the change failing: %d %s", res.Status, res.Body)
+	}
+	if events := oa.AuditEvents(); len(events) != 0 {
+		t.Fatalf("a failed change left events: %v", events)
+	}
+}
+
 func TestAudit_TheServiceCannotRewriteTheTrail(t *testing.T) {
 	oa := oatest.Start(t, household)
 	authorize(oa.Integration(gatewayToken), "alice-assistant", "x", "k1")
@@ -136,6 +176,13 @@ func TestAudit_TheServiceCannotRewriteTheTrail(t *testing.T) {
 		`UPDATE audit_events SET type = 'forged'`,
 		`DELETE FROM audit_events`,
 		`TRUNCATE audit_events`,
+		// Powers an owner of the table would have.
+		`DO $$ BEGIN GRANT UPDATE ON audit_events TO CURRENT_USER; UPDATE audit_events SET type = 'forged'; END $$`,
+		`ALTER TABLE audit_events DISABLE TRIGGER USER`,
+		`DROP TRIGGER audit_events_append_only_rows ON audit_events`,
+		`DROP TABLE audit_events`,
+		// The retention prune's switch gives the service nothing.
+		`DO $$ BEGIN PERFORM set_config('open_approval.audit_retention', 'on', true); DELETE FROM audit_events; END $$`,
 	} {
 		if err := oa.AsService(sql); err == nil {
 			t.Errorf("the service role ran %q", sql)
@@ -151,11 +198,15 @@ func TestAudit_TheServiceCannotRewriteTheTrail(t *testing.T) {
 }
 
 func TestAuditVerify_DetectsTampering(t *testing.T) {
-	for name, tamper := range map[string]string{
-		"edited event":  `UPDATE audit_events SET event = jsonb_set(event, '{code}', '"approval_denied"') WHERE seq = 2`,
-		"deleted event": `DELETE FROM audit_events WHERE seq = 2`,
-		"forged hash":   `UPDATE audit_events SET hash = sha256('forged') WHERE seq = 3`,
-		"relinked":      `UPDATE audit_events SET prev_hash = sha256('forged') WHERE seq = 3`,
+	for name, tc := range map[string]struct {
+		tamper string
+		at     string // the first broken link verify must name
+	}{
+		"edited event":  {`UPDATE audit_events SET event = jsonb_set(event, '{code}', '"approval_denied"') WHERE seq = 2`, "seq 2"},
+		"edited column": {`UPDATE audit_events SET type = 'approval_request.cancelled' WHERE seq = 2`, "seq 2"},
+		"deleted event": {`DELETE FROM audit_events WHERE seq = 2`, "seq 2"},
+		"forged hash":   {`UPDATE audit_events SET hash = sha256('forged') WHERE seq = 3`, "seq 3"},
+		"relinked":      {`UPDATE audit_events SET prev_hash = sha256('forged') WHERE seq = 3`, "seq 3"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			oa := oatest.Start(t, household)
@@ -170,11 +221,11 @@ func TestAuditVerify_DetectsTampering(t *testing.T) {
 			if err := oa.AsDatabaseAdmin(`ALTER TABLE audit_events DISABLE TRIGGER USER`); err != nil {
 				t.Fatal(err)
 			}
-			if err := oa.AsDatabaseAdmin(tamper); err != nil {
+			if err := oa.AsDatabaseAdmin(tc.tamper); err != nil {
 				t.Fatal(err)
 			}
 			code, out, stderr := run(t, env, "audit", "verify")
-			if code != 1 || !strings.Contains(stderr, `tenant "household"`) || !strings.Contains(stderr, "seq") {
+			if code != 1 || !strings.Contains(stderr, `tenant "household": chain broken at `+tc.at+":") {
 				t.Fatalf("after tampering: exit %d\n%s%s", code, out, stderr)
 			}
 		})
@@ -246,5 +297,16 @@ func TestAudit_ConcurrentAppendsKeepOneValidChain(t *testing.T) {
 	}
 	if code, out, stderr := run(t, map[string]string{"OA_DATABASE_URL": oa.DatabaseURL}, "audit", "verify"); code != 0 {
 		t.Fatalf("exit %d\n%s%s", code, out, stderr)
+	}
+}
+
+func TestStart_WarnsWhenTheServiceCouldRewriteTheTrail(t *testing.T) {
+	const warning = "set OA_MIGRATION_DATABASE_URL"
+	if logs := oatest.Start(t, household).Logs(); strings.Contains(logs, warning) {
+		t.Errorf("warned with separate owner and service roles:\n%s", logs)
+	}
+	single := oatest.Start(t, household, oatest.WithDatabase(pgtest.NewEmptyDatabase(t)))
+	if logs := single.Logs(); !strings.Contains(logs, warning) {
+		t.Errorf("no warning when the service owns the trail:\n%s", logs)
 	}
 }

@@ -16,13 +16,13 @@ CREATE TABLE audit_events (
     UNIQUE (tenant, seq)
 );
 
-CREATE INDEX audit_events_approval_request
-    ON audit_events (approval_request_id) WHERE approval_request_id IS NOT NULL;
-
 -- +goose StatementBegin
 CREATE FUNCTION audit_events_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    -- Only the retention job may delete, and it says so for its transaction.
+    -- The retention prune deletes, and says so for its transaction. The
+    -- setting gives nothing to the service's role, which holds no DELETE
+    -- (store.Migrate grants it INSERT and SELECT only); the prune will run
+    -- as a function owned by the table's owner.
     IF TG_OP = 'DELETE' AND current_setting('open_approval.audit_retention', true) = 'on' THEN
         RETURN OLD;
     END IF;
@@ -40,8 +40,7 @@ CREATE TRIGGER audit_events_append_only_truncate
     BEFORE TRUNCATE ON audit_events
     FOR EACH STATEMENT EXECUTE FUNCTION audit_events_append_only();
 
--- The role running migrations is the service's role: leave it INSERT and SELECT.
-REVOKE UPDATE, DELETE, TRUNCATE ON audit_events FROM PUBLIC, CURRENT_USER;
+REVOKE ALL ON audit_events FROM PUBLIC;
 
 -- +goose Down
 DROP TABLE audit_events;
