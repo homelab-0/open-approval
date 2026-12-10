@@ -79,8 +79,8 @@ _Avoid_: Result, status, disposition
 ### Policy
 
 **Policy**:
-A **Tenant**'s versioned set of rules and **Permission** floors that decides which **Scopes** may be requested, who reviews them, and the widest **Grant** each may receive.
-_Avoid_: Rules engine, config, ACL
+A **Tenant**'s versioned, declarative definition of its **Persons**, admins, **Integrations** and **Runtimes**, and of which **Scopes** may be requested, who reviews them and the widest **Grant** each may receive.
+_Avoid_: Tenant configuration, rules engine, config, ACL
 
 **Review Requirement**:
 One approval a **Policy** demands of an **Approval Request**, satisfiable by any one **Reviewer** from a set of eligible **Persons**; each requirement needs a different **Reviewer**.
