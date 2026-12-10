@@ -1,0 +1,68 @@
+{{/* Account and Admin pages: shared across variants, deliberately plain.
+     They answer "what has to exist", not "how should it look". */}}
+
+{{define "account"}}{{$p := .}}
+<div style="max-width:760px;margin:0 auto;padding:8px 16px">
+<h2>Linked accounts</h2>
+{{if eq .As "bob"}}<div class="warnbox">Channel unreachable: the last Discord DM to your linked account failed 2 hours ago. Join the bot's server or enable DMs, or you'll only hear about requests here.</div>{{end}}
+<div style="background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:10px">
+  <b>Discord</b> · {{.As}}_discord <span class="small mute">(id 81234567890123456)</span> · linked 3 days ago · MFA on at link time
+  <div class="small mute">Decisions from this account: {{if eq .As "bob"}}1 (R-1043, 3 min ago){{else}}0{{end}}</div>
+  <form method="post" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+    <button formaction="{{.Link "/account/unlink"}}">Unlink</button>
+    <button class="danger" formaction="{{.Link "/account/unlink-revoke"}}">Unlink and revoke Grants decided from this account</button>
+  </form>
+</div>
+<form method="post" action="{{.Link "/account/link"}}" style="margin-top:10px"><button disabled title="Already linked">Link Discord</button> <span class="small mute">Linking needs a sign-in within the last 15 minutes and a Discord account with MFA.</span></form>
+
+<h2>My assistants</h2>
+{{range .Runtimes}}{{if eq .Person $p.As}}<div style="display:flex;justify-content:space-between;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:8px">
+<span>{{.Name}} <span class="small mute">· {{.Integration}} · <code>{{.ID}}</code></span></span>
+<form method="post" action="{{$p.Link (printf "/runtime/%s/kill" .ID)}}"><input type="hidden" name="back" value="/account"><button class="danger">Revoke all its Grants</button></form></div>{{end}}{{end}}
+
+<h2>Activity</h2>
+<ul>{{range .Activity}}<li>{{.}}</li>{{end}}</ul>
+</div>
+{{end}}
+
+{{define "admin"}}{{$p := .}}
+<div style="max-width:900px;margin:0 auto;padding:8px 16px">
+<h2>Policy in force</h2>
+<p class="small mute">Read-only. Version 7 · sha256:4be1…92aa · loaded 2 hours ago from <code>/etc/open-approval/policy/household.yaml</code>. Edit the file to change it.</p>
+<pre style="background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font-size:13px">tenant: household
+people:
+  alice: { subject: "Cg1hbGljZUBleGFtcGxl" }
+  bob:   { subject: "Cgdib2JAZXhhbXBsZQ" }
+  sam:   { subject: "Cgdzc2FtQGV4YW1wbGU" }
+admins: [sam]
+groups:
+  reviewers: [sam]
+integrations:
+  tool-gateway: { token_sha256: ["9c1f…"] }
+runtimes:
+  tool-gateway/alice-assistant: { person: alice }
+  tool-gateway/bob-assistant:   { person: bob }
+floors:
+  "mail.messages.delete": destructive
+rules:
+  - match: { permission: write }    # base: you review your own assistant's writes
+    review: [[represented_user]]
+    max_shape: named
+    max_ceiling: write
+    channel_decisions: true
+  - match: { action: "calendar.*", permission: read }
+    review: [[represented_user]]
+    max_shape: lease
+    max_ceiling: read
+  - match: { permission: destructive }
+    review: [[represented_user], [group:reviewers]]
+    max_shape: exact
+  - match: { action: "fakecrm.deals.delete" }
+    channel_decisions: false       # tightens only: inbox-only</pre>
+
+<h2>Runtimes</h2>
+{{range .Runtimes}}<div style="display:flex;justify-content:space-between;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:8px">
+<span>{{.Name}} <span class="small mute">· for {{$p.Name .Person}} · <code>{{.ID}}</code></span></span>
+<form method="post" action="{{$p.Link (printf "/runtime/%s/kill" .ID)}}"><input type="hidden" name="back" value="/admin"><button class="danger">Kill switch</button></form></div>{{end}}
+</div>
+{{end}}

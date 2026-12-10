@@ -1,0 +1,68 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inbox · open-approval (prototype {{.V}})</title>
+<style>
+:root{--bg:#f6f6f4;--card:#fff;--ink:#1d1d1b;--mute:#6b6b66;--line:#e2e1dc;--accent:#2f5bd3;--ok:#1f7a4d;--bad:#b3261e;--warn:#8a5a00;--warnbg:#fff4d6;--chip:#efeee9}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#1f1f1d;--ink:#ecebe6;--mute:#a09f98;--line:#33332f;--accent:#7d9cff;--ok:#5ccf93;--bad:#ff8a80;--warn:#f2c46b;--warnbg:#3a2e12;--chip:#2a2a27}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding-bottom:90px}
+a{color:var(--accent)}
+header.app{display:flex;gap:16px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--card);flex-wrap:wrap}
+header.app b{font-size:16px}
+header.app nav{display:flex;gap:14px}
+header.app .who{margin-left:auto;color:var(--mute);font-size:13px}
+.flash{margin:12px 16px;padding:10px 12px;border-radius:8px;background:var(--chip);border:1px solid var(--line)}
+.mute{color:var(--mute)} .small{font-size:13px}
+.chip{display:inline-block;padding:1px 8px;border-radius:99px;background:var(--chip);font-size:12px;white-space:nowrap}
+.perm-read{background:#e3f1ff;color:#0b4a8b}.perm-write{background:#fff0d1;color:#7a4b00}.perm-destructive{background:#ffe0dd;color:#8f1d14}
+@media (prefers-color-scheme:dark){.perm-read{background:#16314d;color:#9cc8ff}.perm-write{background:#3d2d0c;color:#ffd27a}.perm-destructive{background:#46181a;color:#ffaaa3}}
+.st-pending{background:var(--warnbg);color:var(--warn)}.st-approved{color:var(--ok)}.st-denied,.st-expired,.st-cancelled{color:var(--bad)}
+button,.btn{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none;display:inline-block}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.danger{color:var(--bad);border-color:var(--bad)}
+button.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+.warnbox{background:var(--warnbg);color:var(--warn);border-radius:8px;padding:10px 12px}
+code{font-size:12.5px;background:var(--chip);padding:1px 5px;border-radius:4px}
+.reported{border-left:3px dashed var(--mute);padding-left:10px}
+/* prototype switcher: not part of the design */
+#proto{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:#111;color:#fff;border-radius:99px;padding:6px 8px;display:flex;gap:8px;align-items:center;box-shadow:0 6px 24px rgba(0,0,0,.35);font:13px system-ui;z-index:99;max-width:calc(100vw - 16px);flex-wrap:wrap;justify-content:center}
+#proto a{color:#fff;text-decoration:none;padding:4px 10px;border-radius:99px;background:#333}
+#proto a.on{background:#ffd54a;color:#111}
+#proto .lbl{padding:0 6px}
+@media (max-width:600px){#proto .vname{display:none}}
+</style>
+</head>
+<body>
+<header class="app">
+  <b>open-approval</b>
+  <nav><a href="{{.Link "/"}}">Inbox</a><a href="{{.Link "/account"}}">Account</a>{{if .Viewer.Admin}}<a href="{{.Link "/admin"}}">Admin</a>{{end}}</nav>
+  <span class="who">Signed in as {{.Viewer.Name}}{{if .Viewer.Admin}} · admin{{end}}</span>
+</header>
+{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
+{{.Body}}
+<div id="proto" title="Prototype switcher: not part of the design">
+  {{$p := .}}
+  <span class="lbl">PROTOTYPE</span>
+  {{range .Variants}}<a class="{{if eq . $p.V}}on{{end}}" href="{{$p.SwitchVariant .}}">{{.}}</a>{{end}}
+  <span class="lbl vname">{{index .Names .V}}</span>
+  <span class="lbl">as</span>
+  {{range $h := (list "alice" "bob" "sam")}}<a class="{{if eq $h $p.As}}on{{end}}" href="{{$p.SwitchAs $h}}">{{$h}}</a>{{end}}
+</div>
+<script>
+// prototype only: ← → cycle variants
+const vs={{.Variants}}, cur={{.V}};
+addEventListener('keydown',e=>{
+  if(e.target.closest('input,textarea,select,[contenteditable]'))return;
+  if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;
+  const i=(vs.indexOf(cur)+(e.key==='ArrowRight'?1:vs.length-1))%vs.length;
+  const u=new URL(location);u.searchParams.set('variant',vs[i]);u.searchParams.delete('flash');location=u;
+});
+</script>
+</body>
+</html>{{end}}
+
+{{define "perm"}}<span class="chip perm-{{.}}">{{.}}</span>{{end}}
+{{define "state"}}<span class="chip st-{{.}}">{{.}}</span>{{end}}

@@ -1,0 +1,117 @@
+{{/* Variant A, "Ledger": dense tables on the inbox, then a full request page
+     where every fact is a labelled row and the shape picker is a radio list. */}}
+
+{{define "A-inbox"}}
+<style>
+.A{max-width:1040px;margin:0 auto;padding:8px 16px}
+.A h2{font-size:15px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin:26px 0 8px}
+.A table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.A th,.A td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.A th{font-size:12px;color:var(--mute);font-weight:600;background:var(--chip)}
+.A tr:last-child td{border-bottom:0}
+@media (max-width:700px){.A .hide-sm{display:none}}
+</style>
+<div class="A">
+{{$p := .}}
+<h2>Needs your decision ({{len .NeedsMe}})</h2>
+{{if .NeedsMe}}<table>
+<tr><th>Request</th><th>Action</th><th class="hide-sm">Asked by · for</th><th>Permission</th><th class="hide-sm">Approvals</th><th>Expires</th></tr>
+{{range .NeedsMe}}<tr>
+<td><a href="{{$p.ReqLink .ID}}">{{.Title}}</a><div class="small mute">{{.ID}}{{if .AskedAhead}} · asked in advance{{end}}</div></td>
+<td><code>{{.Action}}</code><div class="small mute">{{.Conn}}</div></td>
+<td class="hide-sm">{{$p.RuntimeName .Runtime}}<div class="small mute">for {{$p.Name .Rep}}</div></td>
+<td>{{template "perm" .Perm}}</td>
+<td class="hide-sm">{{len .Reqs}} needed</td>
+<td>{{rel .Expires}}</td></tr>{{end}}
+</table>{{else}}<p class="mute">Nothing needs you right now.</p>{{end}}
+
+{{if .Unsettled}}<h2>Results to check ({{len .Unsettled}})</h2>
+<table><tr><th>Request</th><th>What happened</th><th></th></tr>
+{{range .Unsettled}}<tr><td><a href="{{$p.ReqLink .ID}}">{{.Title}}</a><div class="small mute">{{.ID}} · {{$p.RuntimeName .Runtime}}</div></td>
+<td>The gateway lost track of whether this write ran. The same call is blocked until someone checks.</td>
+<td><a class="btn" href="{{$p.ReqLink .ID}}">Check</a></td></tr>{{end}}</table>{{end}}
+
+<h2>Waiting on others ({{len .Waiting}})</h2>
+{{if .Waiting}}<table><tr><th>Request</th><th>Action</th><th>Waiting for</th><th>Expires</th></tr>
+{{range .Waiting}}<tr><td><a href="{{$p.ReqLink .ID}}">{{.Title}}</a><div class="small mute">{{.ID}} · for {{$p.Name .Rep}}</div></td>
+<td><code>{{.Action}}</code> {{template "perm" .Perm}}</td>
+<td>{{$r := .}}{{range .Reqs}}{{if not .MetBy}}<div>{{$p.Who $r .}}</div>{{end}}{{end}}</td><td>{{rel .Expires}}</td></tr>{{end}}</table>
+{{else}}<p class="mute">None.</p>{{end}}
+
+<h2>Active Grants ({{len .Grants}})</h2>
+{{if .Grants}}<table><tr><th>Grant</th><th>Covers</th><th>Expires</th><th></th></tr>
+{{range .Grants}}<tr><td>{{.ID}}<div class="small mute">from {{.ReqID}}</div></td><td>{{.Shape.Sentence}}</td><td>{{rel .Expires}}</td>
+<td><form method="post" action="{{$p.Link (printf "/g/%s/revoke" .ID)}}"><input type="hidden" name="back" value="/"><button class="danger">Revoke</button></form></td></tr>{{end}}</table>
+{{else}}<p class="mute">None.</p>{{end}}
+
+<h2>Recent</h2>
+<table><tr><th>Request</th><th>State</th><th class="hide-sm">Decided by</th></tr>
+{{range .Recent}}<tr><td><a href="{{$p.ReqLink .ID}}">{{.Title}}</a> <span class="small mute">{{.ID}}</span></td><td>{{template "state" .State}}</td>
+<td class="hide-sm">{{range .Decisions}}{{$p.Name .By}} via {{.Via}}<br>{{else}}<span class="mute">nobody</span>{{end}}</td></tr>{{end}}</table>
+</div>
+{{end}}
+
+{{define "A-request"}}
+<style>
+.A{max-width:860px;margin:0 auto;padding:8px 16px}
+.A h1{font-size:22px;margin:16px 0 2px}
+.A dl{display:grid;grid-template-columns:200px 1fr;gap:0;background:var(--card);border:1px solid var(--line);border-radius:8px;margin:14px 0}
+.A dt,.A dd{margin:0;padding:8px 12px;border-bottom:1px solid var(--line)}
+.A dt{color:var(--mute);font-size:13px}
+@media (max-width:640px){.A dl{grid-template-columns:1fr}.A dt{border-bottom:0;padding-bottom:0}}
+.A fieldset{border:1px solid var(--line);border-radius:8px;background:var(--card);margin:14px 0;padding:6px 12px 12px}
+.A legend{font-weight:600;padding:0 4px}
+.A .opt{display:grid;grid-template-columns:24px 1fr;gap:4px 8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.A .opt:last-of-type{border-bottom:0}
+.A .opt.off{opacity:.5}
+.A .opt .ctl{grid-column:2;display:flex;gap:10px;flex-wrap:wrap}
+.A table.reviews{width:100%;border-collapse:collapse}
+.A table.reviews td{padding:4px 0;border-bottom:1px dotted var(--line)}
+</style>
+{{$p := .}}{{with .R}}
+<div class="A">
+<p class="small"><a href="{{$p.Link "/"}}">← Inbox</a></p>
+<h1>{{.Title}}</h1>
+<div class="mute">{{.ID}} · {{template "state" .State}} · asked {{rel .Created}}{{if eq .State "pending"}} · expires {{rel .Expires}}{{end}}</div>
+
+<dl>
+<dt>Asked by</dt><dd>{{$p.RuntimeName .Runtime}} <span class="small mute">(Runtime <code>{{.Runtime}}</code>)</span></dd>
+<dt>On behalf of</dt><dd>{{$p.Name .Rep}}</dd>
+<dt>Action</dt><dd><code>{{.Action}}</code><div class="small mute">{{.Desc}}</div></dd>
+<dt>Connection</dt><dd>{{.Conn}} · {{.Account}} {{if .Verified}}<span class="chip">verified</span>{{else}}<span class="chip st-pending">unverified label</span>{{end}}</dd>
+<dt>Permission</dt><dd>{{template "perm" .Perm}}</dd>
+{{if .Preview}}<dt>Details<div class="small">reported by the gateway</div></dt><dd class="reported">{{range .Preview}}<div><span class="mute">{{.Label}}:</span> {{.Value}}</div>{{end}}</dd>{{end}}
+<dt>Exact call</dt><dd><code>{{.Digest}}</code> <span class="small mute">· Policy v{{.PolicyVer}}</span></dd>
+<dt>Reviews</dt><dd><table class="reviews">{{$r := .}}{{range .Reqs}}<tr><td>{{$p.Who $r .}} <span class="small mute">({{.Label}})</span></td><td>{{if .MetBy}}✓ {{$p.Name .MetBy}} <span class="small mute">via {{.Via}}</span>{{else}}<span class="mute">waiting</span>{{end}}</td></tr>{{end}}</table></dd>
+{{if .Suggested}}<dt>Assistant suggested</dt><dd>{{.Suggested.Sentence}}</dd>{{end}}
+{{if .Grant}}<dt>Grant</dt><dd>{{.Grant.ID}} · {{.Grant.State}} · {{.Grant.Shape.Sentence}}</dd>{{end}}
+</dl>
+
+{{if eq .Outcome "unknown"}}
+<div class="warnbox"><b>Did this happen?</b> The gateway lost track of whether this write ran. Check {{.Conn}} and record what you find. Until then the identical call is blocked.
+<form method="post" action="{{$p.Link (printf "/r/%s/settle" .ID)}}" style="margin-top:8px;display:flex;gap:8px">
+<button name="outcome" value="executed">It happened</button><button name="outcome" value="not-executed">It didn't happen</button></form></div>
+{{end}}
+
+{{if $p.CanDecide}}
+<form method="post" action="{{$p.Link (printf "/r/%s/decide" .ID)}}">
+{{if $p.Last}}
+<fieldset><legend>What to allow</legend>
+{{range $p.Opts}}<div class="opt {{if not .Allowed}}off{{end}}">
+<input type="radio" id="o-{{.Key}}" name="shape" value="{{.Key}}" {{if .Default}}checked{{end}} {{if not .Allowed}}disabled{{end}}>
+<label for="o-{{.Key}}"><b>{{.Shape.Sentence}}</b>{{if .Default}} <span class="chip">default</span>{{end}}{{if .Suggest}} <span class="chip">suggested</span>{{end}}
+{{if not .Allowed}}<span class="small mute"> · {{.Why}}</span>{{end}}</label>
+{{if .Allowed}}<span class="ctl small">
+<label>for <select name="life_{{.Key}}">{{$l := .Shape.Life}}{{range .Lifes}}<option value="{{.String}}" {{if eq . $l}}selected{{end}}>{{dur .}}</option>{{end}}</select></label>
+{{if eq .Shape.Preset "lease"}}<label>up to <select name="ceiling_{{.Key}}">{{range .Ceilings}}<option>{{.}}</option>{{end}}</select></label>{{end}}
+</span>{{end}}
+</div>{{end}}
+</fieldset>
+{{else}}<p class="mute">Your approval is one of {{len .Reqs}}. The last Reviewer to approve picks what is allowed.</p>{{end}}
+<div style="display:flex;gap:10px"><button class="primary" name="verdict" value="approve">Approve</button><button class="danger" name="verdict" value="deny">Deny</button></div>
+</form>
+{{else if eq .State "pending"}}<p class="mute">You can't decide this request. It's waiting on: {{$r := .}}{{range .Reqs}}{{if not .MetBy}}{{$p.Who $r .}}. {{end}}{{end}}</p>{{end}}
+
+{{if .Decisions}}<h3>Decisions</h3><ul>{{range .Decisions}}<li>{{$p.Name .By}} {{if eq .Verdict "deny"}}denied{{else}}approved{{end}} via {{.Via}}, {{rel .At}}{{if .Shape}}: {{.Shape}}{{end}}</li>{{end}}</ul>{{end}}
+</div>
+{{end}}{{end}}

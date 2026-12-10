@@ -1,0 +1,83 @@
+{{/* Variant C, "One card at a time": phone-first, one request filling the screen,
+     a plain-language headline, one big default button, and broader shapes hidden
+     behind "Allow more" as ready-made sentence buttons (no dropdowns). */}}
+
+{{define "C-style"}}<style>
+.C{max-width:520px;margin:0 auto;padding:12px 16px}
+.C .count{display:flex;justify-content:space-between;align-items:center;color:var(--mute);font-size:13px;margin:6px 0 10px}
+.C .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 2px 10px rgba(0,0,0,.05)}
+.C .head{font-size:20px;line-height:1.3;margin:6px 0 12px}
+.C .row{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-top:1px solid var(--line);font-size:14px}
+.C .row span:first-child{color:var(--mute)}
+.C .big{display:block;width:100%;padding:14px;font-size:17px;border-radius:12px;margin-top:10px}
+.C details{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.C summary{cursor:pointer;color:var(--accent);padding:6px 0}
+.C .alt{display:block;width:100%;text-align:left;margin-top:8px;border-radius:10px}
+.C .alt small{display:block;color:var(--mute)}
+.C .list a{display:flex;justify-content:space-between;padding:12px 4px;border-bottom:1px solid var(--line);text-decoration:none;color:inherit}
+.C h3{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);margin:22px 0 4px}
+.C .prog{display:flex;gap:6px;margin:4px 0 10px}
+.C .prog i{flex:1;height:6px;border-radius:3px;background:var(--line)}
+.C .prog i.met{background:var(--ok)}
+</style>{{end}}
+
+{{define "C-inbox"}}{{template "C-style"}}
+{{$p := .}}
+<div class="C">
+{{if .R}}{{template "C-card" .}}
+{{else}}<div class="card" style="text-align:center"><div style="font-size:40px">✓</div><div class="head">Nothing needs you</div><div class="mute small">You'll get a Discord DM when something does.</div></div>{{end}}
+
+{{if .Unsettled}}<h3>Check a result</h3><div class="list">{{range .Unsettled}}<a href="{{$p.ReqLink .ID}}"><span>Did “{{.Title}}” happen?</span><span>›</span></a>{{end}}</div>{{end}}
+{{if .Waiting}}<h3>Waiting on others</h3><div class="list">{{range .Waiting}}<a href="{{$p.ReqLink .ID}}"><span>{{.Title}} <span class="small mute">· {{$p.Name .Rep}}</span></span><span class="small mute">{{rel .Expires}}</span></a>{{end}}</div>{{end}}
+{{if .Grants}}<h3>Allowed right now</h3><div class="list">{{range .Grants}}<a href="{{$p.ReqLink .ReqID}}"><span>{{.Shape.Sentence}}</span><span class="small mute">ends {{rel .Expires}}</span></a>{{end}}</div>{{end}}
+<h3>Earlier</h3><div class="list">{{range .Recent}}<a href="{{$p.ReqLink .ID}}"><span>{{.Title}}</span><span class="small">{{template "state" .State}}</span></a>{{end}}</div>
+</div>
+{{end}}
+
+{{define "C-request"}}{{template "C-style"}}
+{{$p := .}}<div class="C"><p class="small"><a href="{{$p.Link "/"}}">← Inbox</a></p>{{template "C-card" .}}</div>
+{{end}}
+
+{{define "C-card"}}{{$p := .}}{{with .R}}
+{{if $p.Total}}<div class="count"><span>{{$p.Pos}} of {{$p.Total}} waiting for you</span><span>{{if $p.PrevID}}<a href="{{$p.Link (printf "/r/%s" $p.PrevID)}}">‹ prev</a>{{end}} {{if $p.NextID}}<a href="{{$p.Link (printf "/r/%s" $p.NextID)}}">next ›</a>{{end}}</span></div>{{end}}
+<div class="card">
+  <div class="small mute">{{template "perm" .Perm}} · {{if eq .State "pending"}}expires {{rel .Expires}}{{else}}{{.State}}{{end}}</div>
+  <div class="head"><b>{{$p.RuntimeName .Runtime}}</b> wants to <b>{{lower .Title}}</b>{{if .Preview}}: {{range $i, $kv := .Preview}}{{if $i}}, {{end}}{{$kv.Value}}{{end}}{{end}}</div>
+  {{if gt (len .Reqs) 1}}<div class="prog">{{range .Reqs}}<i class="{{if .MetBy}}met{{end}}"></i>{{end}}</div>
+  <div class="small">{{$r := .}}{{range .Reqs}}{{if .MetBy}}✓ {{$p.Name .MetBy}} approved via {{.Via}}. {{else}}Needs {{$p.Who $r .}}. {{end}}{{end}}</div>{{end}}
+  <div class="row"><span>For</span><span>{{$p.Name .Rep}}</span></div>
+  <div class="row"><span>In</span><span>{{.Conn}} · {{.Account}}{{if not .Verified}} (unverified){{end}}</span></div>
+  <div class="row"><span>Action</span><span><code>{{.Action}}</code></span></div>
+  {{if .Preview}}<div class="row"><span>Details</span><span class="reported">{{range .Preview}}{{.Label}}: {{.Value}}<br>{{end}}<small class="mute">reported by the gateway</small></span></div>{{end}}
+
+  {{if eq .Outcome "unknown"}}
+  <div class="warnbox" style="margin-top:12px">Your assistant tried this but doesn't know if it worked. Check {{.Conn}}: did it happen?</div>
+  <form method="post" action="{{$p.Link (printf "/r/%s/settle" .ID)}}"><button class="big ok" name="outcome" value="executed">Yes, it happened</button><button class="big" name="outcome" value="not-executed">No, it didn't</button></form>
+  {{end}}
+
+  {{if $p.CanDecide}}
+  <form method="post" action="{{$p.Link (printf "/r/%s/decide" .ID)}}">
+  {{if $p.Last}}
+    {{$def := index $p.Opts 0}}
+    <input type="hidden" name="verdict" value="approve">
+    <button class="big ok" name="shape" value="exact">Allow this once<br><small style="font-weight:400">this exact call, within {{dur $def.Shape.Life}}</small></button>
+    {{range $p.Opts}}{{if and .Allowed .Suggest}}<button class="big" name="shape" value="{{.Key}}">Allow as suggested<br><small>{{.Shape.Sentence}}</small></button>{{end}}{{end}}
+    {{if $p.HasMore}}<details><summary>Allow more…</summary>
+      {{range $p.Opts}}{{if and .Allowed (not .Default) (not .Suggest)}}<button class="alt" name="shape" value="{{.Key}}">{{.Shape.Sentence}}<small>{{if .Shape.Reusable}}reusable{{else}}one-time{{end}} · Policy max {{dur (index .Lifes (sub (len .Lifes) 1))}}</small></button>{{end}}{{end}}
+      {{range $p.Opts}}{{if not .Allowed}}<div class="small mute" style="margin-top:6px">Not allowed here: {{.Shape.Sentence}}</div>{{end}}{{end}}
+    </details>{{else}}<p class="small mute" style="margin-top:8px">Policy allows only this exact call here.</p>{{end}}
+  {{else}}
+    <input type="hidden" name="verdict" value="approve">
+    <button class="big ok">Approve (1 of {{len .Reqs}})</button>
+  {{end}}
+  </form>
+  <form method="post" action="{{$p.Link (printf "/r/%s/decide" .ID)}}"><button class="big danger" name="verdict" value="deny">Deny</button></form>
+  {{else if eq .State "pending"}}<p class="mute small" style="margin-top:12px">Waiting on someone else.</p>{{end}}
+
+  {{if .Grant}}<p class="small" style="margin-top:12px">Allowed: {{.Grant.Shape.Sentence}} ({{.Grant.State}})</p>{{end}}
+  <details><summary class="small">All details</summary>
+    <div class="small">{{.ID}} · Runtime <code>{{.Runtime}}</code> · Policy v{{.PolicyVer}}<br>Exact call <code>{{.Digest}}</code><br>{{.Desc}}
+    {{range .Decisions}}<br>{{$p.Name .By}} {{if eq .Verdict "deny"}}denied{{else}}approved{{end}} via {{.Via}} {{rel .At}}{{end}}</div>
+  </details>
+</div>
+{{end}}{{end}}
