@@ -33,7 +33,6 @@ type Set struct {
 type Tenant struct {
 	Slug         string
 	people       map[string]Person
-	admins       []string
 	integrations map[string]*Integration
 	runtimes     map[string]map[string]*Runtime
 	rules        []rule
@@ -88,12 +87,6 @@ func (s *Set) IntegrationByToken(token string) (*Integration, bool) {
 	}
 	i, ok := s.byHash[sha256.Sum256([]byte(token))]
 	return i, ok
-}
-
-// Tenant returns a Tenant by slug.
-func (s *Set) Tenant(slug string) (*Tenant, bool) {
-	t, ok := s.tenants[slug]
-	return t, ok
 }
 
 // Runtime returns a Runtime registered to the given Integration.
@@ -263,7 +256,6 @@ func loadFile(path string) (*Tenant, []error) {
 			errs = append(errs, fail("admins: unknown handle %q", h))
 		}
 	}
-	t.admins = slices.Clone(doc.Admins)
 
 	for _, id := range sortedKeys(doc.Integrations) {
 		integ := doc.Integrations[id]

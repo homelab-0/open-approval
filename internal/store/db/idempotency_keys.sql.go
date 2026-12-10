@@ -63,19 +63,29 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 	return err
 }
 
-const deleteExpiredIdempotencyKey = `-- name: DeleteExpiredIdempotencyKey :exec
+const deleteReclaimableIdempotencyKey = `-- name: DeleteReclaimableIdempotencyKey :exec
 DELETE FROM idempotency_keys
-WHERE integration = $1 AND key = $2 AND expires_at <= $3
+WHERE integration = $1 AND key = $2
+  AND (expires_at <= $3 OR (status IS NULL AND created_at <= $4))
 `
 
-type DeleteExpiredIdempotencyKeyParams struct {
-	Integration string
-	Key         string
-	Now         time.Time
+type DeleteReclaimableIdempotencyKeyParams struct {
+	Integration     string
+	Key             string
+	Now             time.Time
+	AbandonedBefore time.Time
 }
 
-func (q *Queries) DeleteExpiredIdempotencyKey(ctx context.Context, arg DeleteExpiredIdempotencyKeyParams) error {
-	_, err := q.db.Exec(ctx, deleteExpiredIdempotencyKey, arg.Integration, arg.Key, arg.Now)
+// A key is reclaimable once it has expired, or when its first request was
+// abandoned in flight (a crash, or a release that failed) long enough ago
+// that no live request can still hold it.
+func (q *Queries) DeleteReclaimableIdempotencyKey(ctx context.Context, arg DeleteReclaimableIdempotencyKeyParams) error {
+	_, err := q.db.Exec(ctx, deleteReclaimableIdempotencyKey,
+		arg.Integration,
+		arg.Key,
+		arg.Now,
+		arg.AbandonedBefore,
+	)
 	return err
 }
 

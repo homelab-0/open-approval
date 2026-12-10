@@ -1,7 +1,7 @@
 // Package approval is open-approval's domain core: the only writer of
 // Approval Requests (and, later, Decisions, Grants and Outcomes). Every
-// operation re-reads Policy, takes time from the injected Clock and runs in
-// one database transaction.
+// operation evaluates the Integration's Tenant Policy, takes time from the
+// injected Clock and runs in one database transaction.
 package approval
 
 import (
@@ -77,26 +77,26 @@ type Invocation struct {
 	Preview    []PreviewEntry
 }
 
-// Digest identifies the Invocation's canonical form, computed by the gateway.
+// Digest identifies the Invocation's canonical form, computed by the Integration.
 type Digest struct {
 	Version int
 	Value   string
 }
 
-// Connection is the provider connection the gateway resolved.
+// Connection is the provider connection the Tool Gateway resolved.
 type Connection struct {
 	ID      string
 	Label   string
-	Account Account
+	Account ProviderAccount
 }
 
-// Account is the provider account behind a connection.
-type Account struct {
+// ProviderAccount is the provider account behind a connection.
+type ProviderAccount struct {
 	ID       string
 	Verified bool
 }
 
-// Action is the gateway action being invoked.
+// Action is the Tool Gateway action being invoked.
 type Action struct {
 	ID                 string
 	Title              string
@@ -105,7 +105,7 @@ type Action struct {
 	DeclaredScopes     []string
 }
 
-// PreviewEntry is one allowlisted input field, as reported by the gateway.
+// PreviewEntry is one allowlisted input field, as reported by the Integration.
 type PreviewEntry struct {
 	Label string `json:"label"`
 	Value string `json:"value"`
@@ -129,15 +129,14 @@ const DefaultPendingLifetime = time.Hour
 
 // Service is the approval core.
 type Service struct {
-	pool     *pgxpool.Pool
-	policies *policy.Set
-	clock    clock.Clock
-	opts     Options
+	pool  *pgxpool.Pool
+	clock clock.Clock
+	opts  Options
 }
 
 // New returns a Service.
-func New(pool *pgxpool.Pool, policies *policy.Set, clk clock.Clock, opts Options) *Service {
-	return &Service{pool: pool, policies: policies, clock: clk, opts: opts}
+func New(pool *pgxpool.Pool, clk clock.Clock, opts Options) *Service {
+	return &Service{pool: pool, clock: clk, opts: opts}
 }
 
 // Authorize checks, immediately before dispatch, whether a Grant covers the
@@ -219,8 +218,8 @@ func (s *Service) inTx(ctx context.Context, fn func(*db.Queries) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(db.New(tx)) })
 }
 
-// EffectivePermission is the declared level, or destructive when the gateway
-// declared none. Floors arrive with Policy floors.
+// EffectivePermission is the declared level, or destructive when the
+// Integration declared none. Floors arrive with Policy floors.
 func EffectivePermission(declared *Permission) Permission {
 	if declared == nil {
 		return Destructive

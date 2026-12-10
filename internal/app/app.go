@@ -84,7 +84,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	metrics := httpx.NewMetrics(reg)
 
-	svc := approval.New(pool, policies, opts.Clock, approval.Options{MaxPendingPerRuntime: cfg.MaxPendingPerRuntime})
+	svc := approval.New(pool, opts.Clock, approval.Options{MaxPendingPerRuntime: cfg.MaxPendingPerRuntime})
 	apiHandler, err := api.NewHandler(api.Deps{
 		Service: svc, Policies: policies, Queries: db.New(pool),
 		Clock: opts.Clock, PublicURL: cfg.PublicURL, Log: log,

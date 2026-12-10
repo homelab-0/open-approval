@@ -193,7 +193,7 @@ type CreateApprovalRequestRequest struct {
 	Invocation Invocation `json:"invocation"`
 }
 
-// Digest SHA-256 over the JCS form of the canonical Invocation, computed by the gateway.
+// Digest SHA-256 over the JCS form of the canonical Invocation, computed by the Integration.
 type Digest struct {
 	Value   string        `json:"value"`
 	Version DigestVersion `json:"version"`
@@ -207,10 +207,10 @@ type Invocation struct {
 	Action     Action     `json:"action"`
 	Connection Connection `json:"connection"`
 
-	// Digest SHA-256 over the JCS form of the canonical Invocation, computed by the gateway.
+	// Digest SHA-256 over the JCS form of the canonical Invocation, computed by the Integration.
 	Digest Digest `json:"digest"`
 
-	// Preview Allowlisted input fields, shown to Reviewers as reported by the gateway.
+	// Preview Allowlisted input fields, shown to Reviewers as reported by the Integration.
 	Preview  *[]PreviewEntry `json:"preview,omitempty"`
 	Resource *string         `json:"resource,omitempty"`
 

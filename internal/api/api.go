@@ -111,11 +111,7 @@ func bearerToken(header string) (string, bool) {
 func validate(router routers.Router, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route, params, err := router.FindRoute(r)
-		switch {
-		case errors.Is(err, routers.ErrMethodNotAllowed):
-			httpx.WriteProblem(w, http.StatusMethodNotAllowed, "invalid_request", "Method not allowed.", nil)
-			return
-		case err != nil:
+		if err != nil {
 			httpx.WriteProblem(w, http.StatusNotFound, "not_found", "No such endpoint.", nil)
 			return
 		}
@@ -222,9 +218,15 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, approval.ErrNotFound):
 		httpx.WriteProblem(w, http.StatusNotFound, "not_found", "No such Approval Request.", nil)
 	default:
-		s.Log.Error("integration API request failed", "request_id", httpx.RequestID(r.Context()), "error", err.Error())
-		httpx.WriteProblem(w, http.StatusServiceUnavailable, "unavailable", "The service could not decide.", nil)
+		s.unavailable(w, r, "integration API request failed", err)
 	}
+}
+
+// unavailable logs err and answers 503: when the service can't decide, the
+// Integration must fail closed.
+func (s *server) unavailable(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	s.Log.Error(msg, "request_id", httpx.RequestID(r.Context()), "error", err.Error())
+	httpx.WriteProblem(w, http.StatusServiceUnavailable, "unavailable", "The service could not decide.", nil)
 }
 
 func (s *server) approvalRequest(req approval.Request) gen.ApprovalRequest {
@@ -248,7 +250,7 @@ func toInvocation(in gen.Invocation) approval.Invocation {
 		Connection: approval.Connection{
 			ID:      in.Connection.Id,
 			Label:   in.Connection.Label,
-			Account: approval.Account{ID: in.Connection.Account.Id, Verified: in.Connection.Account.Verified},
+			Account: approval.ProviderAccount{ID: in.Connection.Account.Id, Verified: in.Connection.Account.Verified},
 		},
 		Action: approval.Action{
 			ID:          in.Action.Id,

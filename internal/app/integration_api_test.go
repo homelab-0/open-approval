@@ -1,12 +1,15 @@
 package app_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
@@ -367,5 +370,40 @@ func TestApprovalRequests_ExpireAfterTheirPendingLifetime(t *testing.T) {
 	}
 	if again := pendingRef(t, authorize(gw, "alice-assistant", "call", "k2")); again.Id == ref.Id {
 		t.Fatal("asking again returned the expired request")
+	}
+}
+
+func TestIdempotencyKey_AbandonedClaimIsReclaimed(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+
+	// A replica crashed after claiming this key and before answering.
+	conn, err := pgx.Connect(context.Background(), oa.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(context.Background(),
+		`INSERT INTO idempotency_keys (integration, key, request_hash, created_at, expires_at) VALUES ('gateway', 'crashed', '\x00', $1, $2)`,
+		oatest.Epoch, oatest.Epoch.Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	if res := authorize(gw, "alice-assistant", "call", "crashed"); res.Status != http.StatusConflict {
+		t.Fatalf("while the claim may still be live: %d: %s", res.Status, res.Body)
+	}
+	oa.Clock.Advance(2 * time.Minute)
+	pendingRef(t, authorize(gw, "alice-assistant", "call", "crashed"))
+}
+
+func TestIdempotencyKey_RetryWithDifferentWaitReplays(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	body := map[string]any{"invocation": invocation("alice-assistant", "call")}
+
+	first := gw.Post("/v1/authorizations?wait=0", body, "k1")
+	retry := gw.Post("/v1/authorizations?wait=5", body, "k1")
+	if retry.Header.Get("Idempotent-Replayed") != "true" || string(retry.Body) != string(first.Body) {
+		t.Fatalf("retry = %d %s", retry.Status, retry.Body)
 	}
 }

@@ -1,6 +1,10 @@
--- name: DeleteExpiredIdempotencyKey :exec
+-- name: DeleteReclaimableIdempotencyKey :exec
+-- A key is reclaimable once it has expired, or when its first request was
+-- abandoned in flight (a crash, or a release that failed) long enough ago
+-- that no live request can still hold it.
 DELETE FROM idempotency_keys
-WHERE integration = @integration AND key = @key AND expires_at <= @now;
+WHERE integration = @integration AND key = @key
+  AND (expires_at <= @now OR (status IS NULL AND created_at <= @abandoned_before));
 
 -- name: ClaimIdempotencyKey :execrows
 INSERT INTO idempotency_keys (integration, key, request_hash, created_at, expires_at)

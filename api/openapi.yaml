@@ -175,13 +175,13 @@ components:
         preview:
           type: array
           maxItems: 20
-          description: Allowlisted input fields, shown to Reviewers as reported by the gateway.
+          description: Allowlisted input fields, shown to Reviewers as reported by the Integration.
           items:
             $ref: "#/components/schemas/PreviewEntry"
     Digest:
       type: object
       additionalProperties: false
-      description: SHA-256 over the JCS form of the canonical Invocation, computed by the gateway.
+      description: SHA-256 over the JCS form of the canonical Invocation, computed by the Integration.
       required: [version, value]
       properties:
         version:

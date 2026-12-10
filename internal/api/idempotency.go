@@ -17,6 +17,9 @@ import (
 
 const (
 	idempotencyTTL = 24 * time.Hour
+	// abandonedAfter exceeds the longest a request can run (the listener's
+	// write timeout), so an in-progress claim this old was abandoned.
+	abandonedAfter = 2 * time.Minute
 	maxBodyBytes   = 64 << 10
 	maxKeyLength   = 255
 )
@@ -24,7 +27,8 @@ const (
 // idempotent requires an Idempotency-Key on every POST. The first request
 // with a key claims it; the response is stored and replayed for the same key
 // and body; the same key with a different request is a 409. A 5xx is never
-// stored, so a retry after an outage runs again.
+// stored, so a retry after an outage runs again, and a claim abandoned in
+// flight becomes reclaimable after abandonedAfter.
 func (s *server) idempotent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -48,8 +52,7 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 
 		stored, claimed, err := s.claimKey(ctx, integ, key, hash)
 		if err != nil {
-			s.Log.Error("idempotency store failed", "request_id", httpx.RequestID(ctx), "error", err.Error())
-			httpx.WriteProblem(w, http.StatusServiceUnavailable, "unavailable", "The service could not decide.", nil)
+			s.unavailable(w, r, "idempotency store failed", err)
 			return
 		}
 		if !claimed {
@@ -73,19 +76,22 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 		storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		q := s.Queries
+		release := func() error {
+			return q.ReleaseIdempotencyKey(storeCtx, db.ReleaseIdempotencyKeyParams{Integration: integ, Key: key})
+		}
 
 		rec := &recorder{header: http.Header{}, status: http.StatusOK}
 		func() {
 			defer func() {
 				if p := recover(); p != nil {
-					_ = q.ReleaseIdempotencyKey(storeCtx, db.ReleaseIdempotencyKeyParams{Integration: integ, Key: key})
+					_ = release()
 					panic(p)
 				}
 			}()
 			next.ServeHTTP(rec, r)
 		}()
 		if rec.status >= 500 {
-			err = q.ReleaseIdempotencyKey(storeCtx, db.ReleaseIdempotencyKeyParams{Integration: integ, Key: key})
+			err = release()
 		} else {
 			status := int32(rec.status) //nolint:gosec // an HTTP status code
 			ct := rec.header.Get("Content-Type")
@@ -95,7 +101,7 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 		}
 		if err != nil {
 			s.Log.Error("idempotency store failed", "request_id", httpx.RequestID(ctx), "error", err.Error())
-			_ = q.ReleaseIdempotencyKey(storeCtx, db.ReleaseIdempotencyKeyParams{Integration: integ, Key: key})
+			_ = release()
 		}
 		for k, v := range rec.header {
 			w.Header()[k] = v
@@ -108,7 +114,9 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 func (s *server) claimKey(ctx context.Context, integ, key string, hash []byte) (db.IdempotencyKey, bool, error) {
 	now := s.Clock.Now()
 	q := s.Queries
-	if err := q.DeleteExpiredIdempotencyKey(ctx, db.DeleteExpiredIdempotencyKeyParams{Integration: integ, Key: key, Now: now}); err != nil {
+	if err := q.DeleteReclaimableIdempotencyKey(ctx, db.DeleteReclaimableIdempotencyKeyParams{
+		Integration: integ, Key: key, Now: now, AbandonedBefore: now.Add(-abandonedAfter),
+	}); err != nil {
 		return db.IdempotencyKey{}, false, err
 	}
 	n, err := q.ClaimIdempotencyKey(ctx, db.ClaimIdempotencyKeyParams{
@@ -122,18 +130,19 @@ func (s *server) claimKey(ctx context.Context, integ, key string, hash []byte) (
 	}
 	stored, err := q.GetIdempotencyKey(ctx, db.GetIdempotencyKeyParams{Integration: integ, Key: key})
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Released between our claim and read; the caller may retry.
+		// Released between our claim and read; the Integration may retry.
 		return db.IdempotencyKey{RequestHash: hash}, false, nil
 	}
 	return stored, false, err
 }
 
-// requestHash binds a key to the method, path, query and body it was first used with.
+// requestHash binds a key to the endpoint and body it was first used with.
+// The query (only wait) is left out: a retry may wait differently.
 func requestHash(r *http.Request, body []byte) []byte {
 	h := sha256.New()
 	h.Write([]byte(r.Method))
 	h.Write([]byte{0})
-	h.Write([]byte(r.URL.RequestURI()))
+	h.Write([]byte(r.URL.EscapedPath()))
 	h.Write([]byte{0})
 	h.Write(body)
 	return h.Sum(nil)
