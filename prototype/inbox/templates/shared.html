@@ -1,35 +1,53 @@
-{{/* Account and Admin pages: shared across variants, deliberately plain.
-     They answer "what has to exist", not "how should it look". */}}
+{{/* Grants, Activity, Linked accounts and Policy: shared by all variants.
+     They show what has to exist, in the same design system. */}}
+
+{{define "grants"}}{{$p := .}}
+<div class="page-h"><div><h1>Grants</h1><p>What assistants are allowed to do right now. Revoking takes effect at their next call.</p></div></div>
+<div class="stack" style="max-width:980px">
+<div class="card"><div class="card-h"><h2>Active</h2><span class="badge b-brand plain">{{len .Grants}}</span></div>
+{{if .Grants}}<table class="table"><tr><th>Grant</th><th>Allows</th><th class="hide-sm">Ends</th><th></th></tr>
+{{range .Grants}}<tr><td><span class="mono strong">{{.ID}}</span><div class="small faint">from <a href="{{$p.ReqLink .ReqID}}">{{.ReqID}}</a></div></td><td>{{.Shape.Sentence}}</td><td class="hide-sm small muted">{{rel .Expires}}</td>
+<td style="text-align:right"><form method="post" action="{{$p.Link (printf "/g/%s/revoke" .ID)}}"><input type="hidden" name="back" value="/grants"><button class="btn btn-sm btn-danger">Revoke</button></form></td></tr>{{end}}</table>
+{{else}}<div class="empty small">No active Grants.</div>{{end}}</div>
+
+<div class="card"><div class="card-h"><h2>Assistants</h2><span class="small muted">Kill switch revokes every active Grant of one assistant</span></div>
+<table class="table">{{range .Runtimes}}<tr><td><div class="row"><span class="avatar av-bot">{{icon "bot"}}</span><div><div class="strong">{{.Name}}</div><div class="small faint mono">{{.Integration}}/{{.ID}}</div></div></div></td><td class="hide-sm">for {{$p.Name .Person}}</td>
+<td style="text-align:right"><form method="post" action="{{$p.Link (printf "/runtime/%s/kill" .ID)}}"><input type="hidden" name="back" value="/grants"><button class="btn btn-sm btn-danger">{{icon "power"}}Revoke all</button></form></td></tr>{{end}}</table></div>
+</div>
+{{end}}
+
+{{define "activity"}}
+<div class="page-h"><div><h1>Activity</h1><p>Every Decision, with where it was made.</p></div></div>
+<div class="card" style="max-width:820px"><div class="card-b" style="padding-top:6px;padding-bottom:6px"><ul class="tl">
+{{range .Activity}}<li><span class="dot">{{icon "activity"}}</span><div style="padding-top:5px">{{.}}</div></li>{{end}}
+</ul></div></div>
+{{end}}
 
 {{define "account"}}{{$p := .}}
-<div style="max-width:760px;margin:0 auto;padding:8px 16px">
-<h2>Linked accounts</h2>
-{{if eq .As "bob"}}<div class="warnbox">Channel unreachable: the last Discord DM to your linked account failed 2 hours ago. Join the bot's server or enable DMs, or you'll only hear about requests here.</div>{{end}}
-<div style="background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:10px">
-  <b>Discord</b> · {{.As}}_discord <span class="small mute">(id 81234567890123456)</span> · linked 3 days ago · MFA on at link time
-  <div class="small mute">Decisions from this account: {{if eq .As "bob"}}1 (R-1043, 3 min ago){{else}}0{{end}}</div>
-  <form method="post" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-    <button formaction="{{.Link "/account/unlink"}}">Unlink</button>
-    <button class="danger" formaction="{{.Link "/account/unlink-revoke"}}">Unlink and revoke Grants decided from this account</button>
+<div class="page-h"><div><h1>Linked accounts</h1><p>Chat accounts that can announce requests to you, and decide them where Policy allows.</p></div></div>
+<div class="stack" style="max-width:820px">
+{{if eq .As "bob"}}<div class="callout warn">{{icon "alert"}}<div><b>Discord can't reach you</b><p>The last DM to your linked account failed 2 hours ago. Join the bot's server or turn on DMs, or you'll only see requests here.</p></div></div>{{end}}
+<div class="card"><div class="card-b">
+  <div class="spread wrap">
+    <div class="row"><span class="avatar" style="background:#5865F2">{{icon "chat"}}</span><div><div class="strong">Discord <span class="badge b-ok" style="margin-left:6px">linked</span></div><div class="small muted">{{.As}}_discord · <span class="mono">81234567890123456</span> · linked 3 days ago · MFA on</div></div></div>
+  </div>
+  <div class="small muted" style="margin:14px 0">Decisions made from this account: {{if eq .As "bob"}}1 (Delete messages, 3 min ago){{else}}none yet{{end}}</div>
+  <form method="post" class="row wrap">
+    <button class="btn btn-sm" formaction="{{.Link "/account/unlink"}}">Unlink</button>
+    <button class="btn btn-sm btn-danger" formaction="{{.Link "/account/unlink-revoke"}}">Unlink and revoke Grants decided from it</button>
   </form>
-</div>
-<form method="post" action="{{.Link "/account/link"}}" style="margin-top:10px"><button disabled title="Already linked">Link Discord</button> <span class="small mute">Linking needs a sign-in within the last 15 minutes and a Discord account with MFA.</span></form>
-
-<h2>My assistants</h2>
-{{range .Runtimes}}{{if eq .Person $p.As}}<div style="display:flex;justify-content:space-between;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:8px">
-<span>{{.Name}} <span class="small mute">· {{.Integration}} · <code>{{.ID}}</code></span></span>
-<form method="post" action="{{$p.Link (printf "/runtime/%s/kill" .ID)}}"><input type="hidden" name="back" value="/account"><button class="danger">Revoke all its Grants</button></form></div>{{end}}{{end}}
-
-<h2>Activity</h2>
-<ul>{{range .Activity}}<li>{{.}}</li>{{end}}</ul>
+</div></div>
+<div class="card"><div class="card-b spread wrap"><div class="row"><span class="avatar av-bot">{{icon "chat"}}</span><div><div class="strong">Telegram</div><div class="small muted">Not available yet</div></div></div><button class="btn btn-sm" disabled>Link</button></div></div>
+<p class="small faint">Linking needs a sign-in within the last 15 minutes and a Discord account with MFA turned on.</p>
 </div>
 {{end}}
 
 {{define "admin"}}{{$p := .}}
-<div style="max-width:900px;margin:0 auto;padding:8px 16px">
-<h2>Policy in force</h2>
-<p class="small mute">Read-only. Version 7 · sha256:4be1…92aa · loaded 2 hours ago from <code>/etc/open-approval/policy/household.yaml</code>. Edit the file to change it.</p>
-<pre style="background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font-size:13px">tenant: household
+<div class="page-h"><div><h1>Policy</h1><p>Read-only. Change it by editing the Policy file; the service reloads it within about 10 seconds.</p></div>
+<div class="row"><span class="badge b-brand plain">v7</span><span class="mono small faint">sha256:4be1…92aa</span></div></div>
+<div class="stack" style="max-width:980px">
+<div class="card"><div class="card-h"><div class="row">{{icon "file"}}<span class="mono small">/etc/open-approval/policy/household.yaml</span></div><span class="small muted">loaded 2 hours ago</span></div>
+<pre class="mono" style="margin:0;padding:18px;overflow:auto;font-size:12.5px;line-height:1.65;background:var(--surface-2);border-radius:0 0 14px 14px">tenant: household
 people:
   alice: { subject: "Cg1hbGljZUBleGFtcGxl" }
   bob:   { subject: "Cgdib2JAZXhhbXBsZQ" }
@@ -45,7 +63,7 @@ runtimes:
 floors:
   "mail.messages.delete": destructive
 rules:
-  - match: { permission: write }    # base: you review your own assistant's writes
+  - match: { permission: write }    # you review your own assistant's writes
     review: [[represented_user]]
     max_shape: named
     max_ceiling: write
@@ -58,11 +76,6 @@ rules:
     review: [[represented_user], [group:reviewers]]
     max_shape: exact
   - match: { action: "fakecrm.deals.delete" }
-    channel_decisions: false       # tightens only: inbox-only</pre>
-
-<h2>Runtimes</h2>
-{{range .Runtimes}}<div style="display:flex;justify-content:space-between;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:8px">
-<span>{{.Name}} <span class="small mute">· for {{$p.Name .Person}} · <code>{{.ID}}</code></span></span>
-<form method="post" action="{{$p.Link (printf "/runtime/%s/kill" .ID)}}"><input type="hidden" name="back" value="/admin"><button class="danger">Kill switch</button></form></div>{{end}}
+    channel_decisions: false       # tightens only: inbox-only</pre></div>
 </div>
 {{end}}

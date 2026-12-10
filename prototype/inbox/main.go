@@ -354,9 +354,9 @@ type Page struct {
 }
 
 var variantNames = map[string]string{
-	"A": "Ledger: list, then a full request page",
-	"B": "Split pane: triage queue beside the request",
-	"C": "One card at a time: phone-first",
+	"A": "Table + detail page",
+	"B": "Split pane",
+	"C": "Focus card",
 }
 
 func (p *Page) Link(path string) string {
@@ -424,6 +424,74 @@ func (p *Page) Who(r *Req, rq Requirement) string {
 }
 
 func (p *Page) IsMe(h string) bool { return h == p.As }
+
+func (p *Page) CanDecideR(r *Req) bool { return canDecide(p.As, r) }
+
+// Nav reports whether the sidebar item for path is the current page.
+func (p *Page) Nav(path string) bool {
+	cur := strings.SplitN(p.cur, "?", 2)[0]
+	if path == "/" {
+		return cur == "/" || strings.HasPrefix(cur, "/r/")
+	}
+	return strings.HasPrefix(cur, path)
+}
+
+// ---------- look: icons, avatars, logos ----------
+
+var icons = map[string]string{
+	"inbox":    `<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>`,
+	"key":      `<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>`,
+	"activity": `<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>`,
+	"link":     `<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>`,
+	"shield":   `<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>`,
+	"sparkle":  `<path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9z"/>`,
+	"check":    `<path d="M20 6 9 17l-5-5"/>`,
+	"x":        `<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`,
+	"clock":    `<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>`,
+	"bot":      `<rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><path d="M8 16h.01M16 16h.01"/>`,
+	"user":     `<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>`,
+	"plug":     `<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>`,
+	"alert":    `<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>`,
+	"chev":     `<path d="m9 18 6-6-6-6"/>`,
+	"back":     `<path d="m15 18-6-6 6-6"/>`,
+	"search":   `<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>`,
+	"chat":     `<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>`,
+	"hash":     `<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>`,
+	"power":    `<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>`,
+	"eye":      `<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>`,
+	"file":     `<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>`,
+	"help":     `<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>`,
+}
+
+func icon(name string) template.HTML {
+	return template.HTML(`<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` + icons[name] + `</svg>`)
+}
+
+var gradSeq int
+
+// mark renders one of the three logo concepts. Each call gets its own gradient id.
+func mark(kind string, size int) template.HTML {
+	gradSeq++
+	id := fmt.Sprintf("g%d", gradSeq)
+	grad := fmt.Sprintf(`<defs><linearGradient id="%s" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366F1"/><stop offset="1" stop-color="#A855F7"/></linearGradient></defs>`, id)
+	var body string
+	switch kind {
+	case "b": // shield check
+		body = fmt.Sprintf(`<path d="M16 2.5 26.5 6.5v8.3c0 6.6-4.4 11.6-10.5 14.7C9.9 26.4 5.5 21.4 5.5 14.8V6.5Z" fill="url(#%s)"/><path d="M11.3 16.2 14.7 19.5 21 12.6" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>`, id)
+	case "c": // toggle switched on
+		body = fmt.Sprintf(`<rect x="2" y="8" width="28" height="16" rx="8" fill="url(#%s)"/><circle cx="22" cy="16" r="6" fill="#fff"/><path d="M19.4 16.1 21.3 18 24.6 14.4" fill="none" stroke="#6366F1" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`, id)
+	default: // open loop: a ring left open, with the check leaving through the gap
+		body = fmt.Sprintf(`<rect width="32" height="32" rx="8" fill="url(#%s)"/><path d="M24.69 13.67A9 9 0 1 1 17.56 7.14" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><path d="M11.2 16.4 14.7 19.9 24.6 8.2" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>`, id)
+	}
+	return template.HTML(fmt.Sprintf(`<svg class="mark" width="%d" height="%d" viewBox="0 0 32 32" role="img" aria-label="open-approval">%s%s</svg>`, size, size, grad, body))
+}
+
+func initial(h string) string {
+	if p, ok := people[h]; ok {
+		return p.Name[:1]
+	}
+	return strings.ToUpper(h[:1])
+}
 
 func newPage(r *http.Request) *Page {
 	v := r.URL.Query().Get("variant")
@@ -557,10 +625,15 @@ func main() {
 	seed()
 	tpl = template.Must(template.New("").Funcs(template.FuncMap{
 		"rel": rel, "dur": dur, "upper": strings.ToUpper,
-		"lower": strings.ToLower,
-		"list":  func(s ...string) []string { return s },
-		"dict":  func(a ...any) []any { return a },
-		"sub":   func(a, b int) int { return a - b },
+		"lower":   strings.ToLower,
+		"list":    func(s ...string) []string { return s },
+		"dict":    func(a ...any) []any { return a },
+		"sub":     func(a, b int) int { return a - b },
+		"icon":    icon,
+		"unmetN":  unmet,
+		"add":     func(a, b int) int { return a + b },
+		"mark":    mark,
+		"initial": initial,
 	}).ParseFS(tfs, "templates/*.html"))
 
 	http.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -627,6 +700,20 @@ func main() {
 			"unlink-revoke": "Discord unlinked and 0 Grants decided from it revoked.",
 		}[r.PathValue("op")]
 		redirect(w, r, "/account", msg)
+	})
+	for _, pg := range []string{"grants", "activity", "brand"} {
+		pg := pg
+		http.HandleFunc("GET /"+pg, func(w http.ResponseWriter, r *http.Request) {
+			p := newPage(r)
+			p.fill()
+			render(w, pg, p)
+		})
+	}
+	http.HandleFunc("GET /logo/{k}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		k := strings.TrimSuffix(r.PathValue("k"), ".svg")
+		svg := string(mark(k, 64))
+		fmt.Fprint(w, strings.Replace(svg, `<svg `, `<svg xmlns="http://www.w3.org/2000/svg" `, 1))
 	})
 	http.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
 		p := newPage(r)

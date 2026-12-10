@@ -1,87 +1,96 @@
-{{/* Variant B, "Split pane": a mail-client queue on the left, the open request on the
-     right, and a sticky decision bar that reads as one sentence:
+{{/* Variant B, "Split pane": a triage queue beside the open request, like a modern
+     support or email tool. The decision is one sentence in a docked bar:
      "Allow [what] [up to] for [how long]". */}}
 
-{{define "B-inbox"}}
+{{define "B-inbox"}}{{$p := .}}
 <style>
-.B{display:grid;grid-template-columns:340px 1fr;min-height:calc(100vh - 50px)}
-@media (max-width:820px){.B{grid-template-columns:1fr}.B .queue{max-height:40vh;overflow:auto;border-right:0;border-bottom:1px solid var(--line)}}
-.B .queue{border-right:1px solid var(--line);background:var(--card)}
-.B .grp{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);padding:14px 14px 6px}
-.B .item{display:block;padding:10px 14px;border-left:3px solid transparent;text-decoration:none;color:inherit;border-bottom:1px solid var(--line)}
-.B .item.on{border-left-color:var(--accent);background:var(--chip)}
-.B .item .t{display:flex;justify-content:space-between;gap:8px}
-.B .pane{padding:18px 22px 120px;max-width:820px}
-.B .pane h1{font-size:21px;margin:0 0 4px}
-.B .who{font-size:17px;margin:14px 0}
-.B .facts{display:flex;flex-wrap:wrap;gap:8px 18px;margin:10px 0}
-.B .facts div span{display:block;font-size:12px;color:var(--mute)}
-.B .steps{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
-.B .step{padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card)}
-.B .step.met{border-color:var(--ok)}
-.B .bar{position:sticky;bottom:64px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:0 4px 18px rgba(0,0,0,.08);margin-top:20px}
-.B .sentence{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:16px}
-.B .sentence select{font:inherit;padding:4px 6px;border-radius:6px}
-.B .acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.B{display:grid;grid-template-columns:360px minmax(0,1fr);height:100vh}
+.B .q{border-right:1px solid var(--border);background:var(--surface);overflow:auto;display:flex;flex-direction:column}
+.B .q-h{position:sticky;top:0;background:var(--surface);padding:18px 16px 12px;border-bottom:1px solid var(--border);z-index:2}
+.B .q-h h1{font-size:18px;font-weight:650;margin-bottom:12px}
+.B .search{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:1px solid var(--border-strong);border-radius:10px;color:var(--text-3);background:var(--surface);box-shadow:var(--sh-xs);margin-bottom:10px}
+.B .grp{font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--text-3);padding:14px 16px 6px}
+.B .it{display:flex;gap:10px;padding:12px 16px;border-left:3px solid transparent;color:inherit;text-decoration:none!important}
+.B .it:hover{background:var(--surface-2)}
+.B .it.on{background:var(--brand-50);border-left-color:var(--brand)}
+.B .it .ttl{font-weight:600;color:var(--text)}
+.B .it .meta{font-size:12.5px;color:var(--text-2)}
+.B .it .right{margin-left:auto;text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-size:12px;color:var(--text-3)}
+.B .d{overflow:auto;display:flex;flex-direction:column;min-width:0}
+.B .d-h{position:sticky;top:0;z-index:2;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--border);padding:16px 28px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.B .d-h h2{font-size:18px;font-weight:650;margin-right:auto}
+.B .d-b{padding:24px 28px 40px;max-width:900px;width:100%}
+.B .hero{font-size:19px;line-height:1.45;letter-spacing:-.01em;margin:0 0 20px}
+.B .hero b{font-weight:650}
+.B .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:18px}
+.B .tile{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 14px;box-shadow:var(--sh-xs)}
+.B .tile .l{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-3);margin-bottom:6px}
+.B .steps{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}
+.B .step{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:99px;border:1px solid var(--border);background:var(--surface);font-weight:500}
+.B .step.met{border-color:var(--ok-200);background:var(--ok-50);color:var(--ok-700)}
+.B .step .i{width:15px;height:15px}
+.B .dock{position:sticky;bottom:72px;margin-top:24px;background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:var(--sh-lg);padding:16px 18px}
+.B .sentence{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:15px;font-weight:500}
+.B .sentence select{height:34px;font-size:14px}
+@media (max-width:900px){.B{grid-template-columns:1fr;height:auto}.B .q{max-height:46vh;border-right:0;border-bottom:1px solid var(--border)}.B .d-h,.B .d-b{padding-left:16px;padding-right:16px}}
 </style>
-{{$p := .}}
 <div class="B">
-<div class="queue">
+<section class="q">
+  <div class="q-h"><h1>Inbox</h1>
+    <div class="search">{{icon "search"}}<span>Search requests</span><span style="margin-left:auto" class="small mono">/</span></div>
+    <div class="seg"><a class="on" href="#">Open</a><a href="#">Mine</a><a href="#">Done</a></div></div>
   <div class="grp">Needs you · {{len .NeedsMe}}</div>
-  {{range .NeedsMe}}{{template "B-item" (dict $p .)}}{{else}}<div class="item mute">All clear</div>{{end}}
-  {{if .Unsettled}}<div class="grp">Results to check · {{len .Unsettled}}</div>{{range .Unsettled}}{{template "B-item" (dict $p .)}}{{end}}{{end}}
-  <div class="grp">Waiting on others · {{len .Waiting}}</div>
-  {{range .Waiting}}{{template "B-item" (dict $p .)}}{{end}}
+  {{range .NeedsMe}}{{template "B-item" (dict $p .)}}{{else}}<div class="it muted small">All caught up.</div>{{end}}
+  {{if .Unsettled}}<div class="grp">Check result · {{len .Unsettled}}</div>{{range .Unsettled}}{{template "B-item" (dict $p .)}}{{end}}{{end}}
+  {{if .Waiting}}<div class="grp">Waiting on others · {{len .Waiting}}</div>{{range .Waiting}}{{template "B-item" (dict $p .)}}{{end}}{{end}}
   <div class="grp">Done</div>
   {{range .Recent}}{{template "B-item" (dict $p .)}}{{end}}
-  <div class="grp">Active Grants · {{len .Grants}}</div>
-  {{range .Grants}}<div class="item"><div class="t"><span>{{.ID}}</span><span class="small mute">ends {{rel .Expires}}</span></div>
-  <div class="small">{{.Shape.Sentence}}</div>
-  <form method="post" action="{{$p.Link (printf "/g/%s/revoke" .ID)}}" style="margin-top:6px"><input type="hidden" name="back" value="/"><button class="danger small">Revoke</button></form></div>{{end}}
-</div>
+</section>
 
-<div class="pane">
-{{with .R}}
-  <div class="mute small">{{.ID}} · {{template "state" .State}}{{if eq .State "pending"}} · expires {{rel .Expires}}{{end}}{{if .AskedAhead}} · asked in advance{{end}}</div>
-  <h1>{{.Title}}</h1>
-  <div class="who"><b>{{$p.RuntimeName .Runtime}}</b> wants to <b>{{lower .Title}}</b> in <b>{{.Conn}}</b> on behalf of <b>{{$p.Name .Rep}}</b>.</div>
-  <div class="facts">
-    <div><span>Action</span><code>{{.Action}}</code></div>
-    <div><span>Permission</span>{{template "perm" .Perm}}</div>
-    <div><span>Account</span>{{.Account}} {{if .Verified}}✓{{else}}<span class="chip st-pending">unverified</span>{{end}}</div>
-    <div><span>Policy</span>v{{.PolicyVer}}</div>
+<section class="d">
+{{with .R}}{{$r := .}}
+  <div class="d-h"><h2>{{.Title}}</h2>{{template "state" .State}}{{template "perm" .Perm}}<span class="mono small faint">{{.ID}}</span></div>
+  <div class="d-b">
+  <p class="hero"><b>{{$p.RuntimeName .Runtime}}</b> wants to <b>{{lower .Title}}</b> in <b>{{.Conn}}</b> on behalf of <b>{{$p.Name .Rep}}</b>.</p>
+
+  {{if eq .Outcome "unknown"}}<div class="callout warn" style="margin-bottom:18px">{{icon "alert"}}<div style="flex:1"><b>Result unknown</b><p>Did “{{.Title}}” happen in {{.Conn}}? The identical call stays blocked until this is answered.</p>
+  <form method="post" action="{{$p.Link (printf "/r/%s/settle" .ID)}}" class="row" style="margin-top:10px"><button class="btn btn-sm" name="outcome" value="executed">{{icon "check"}}It happened</button><button class="btn btn-sm" name="outcome" value="not-executed">{{icon "x"}}It didn't</button></form></div></div>{{end}}
+
+  <div class="tiles">
+    <div class="tile"><div class="l">{{icon "sparkle"}}Action</div><code>{{.Action}}</code></div>
+    <div class="tile"><div class="l">{{icon "plug"}}Account</div><div class="row wrap">{{.Account}}{{if .Verified}}<span class="badge b-ok plain">verified</span>{{else}}<span class="badge b-pending plain">unverified</span>{{end}}</div></div>
+    <div class="tile"><div class="l">{{icon "clock"}}Expires</div>{{if eq .State "pending"}}{{rel .Expires}}{{else}}—{{end}}</div>
+    <div class="tile"><div class="l">{{icon "hash"}}Exact call</div><span class="mono small">{{.Digest}}</span></div>
   </div>
-  <p class="mute small">{{.Desc}}</p>
-  {{if .Preview}}<div class="reported"><div class="small mute">Reported by the gateway</div>{{range .Preview}}<div>{{.Label}}: <b>{{.Value}}</b></div>{{end}}</div>{{end}}
+  <p class="muted" style="margin:0 0 14px">{{.Desc}}</p>
+  {{if .Preview}}<div class="reported"><div class="lab">{{icon "eye"}}Reported by the gateway</div><dl>{{range .Preview}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl></div>{{end}}
 
-  <div class="steps">{{$r := .}}{{range .Reqs}}<div class="step {{if .MetBy}}met{{end}}">{{if .MetBy}}✓ {{$p.Name .MetBy}} <span class="small mute">via {{.Via}}</span>{{else}}○ {{$p.Who $r .}}{{end}}</div>{{end}}</div>
-
-  {{if eq .Outcome "unknown"}}<div class="warnbox"><b>Result unknown.</b> Did “{{.Title}}” happen in {{.Conn}}? The identical call stays blocked until this is answered.
-  <form method="post" action="{{$p.Link (printf "/r/%s/settle" .ID)}}" class="acts"><button name="outcome" value="executed">It happened</button><button name="outcome" value="not-executed">It didn't</button></form></div>{{end}}
-
-  {{if .Decisions}}<p class="small mute">{{range .Decisions}}{{$p.Name .By}} {{if eq .Verdict "deny"}}denied{{else}}approved{{end}} via {{.Via}} {{rel .At}}{{if .Shape}}: {{.Shape}}{{end}}. {{end}}</p>{{end}}
+  <div class="steps">{{range .Reqs}}<div class="step {{if .MetBy}}met{{end}}">{{if .MetBy}}{{icon "check"}}{{$p.Name .MetBy}} <span class="small" style="opacity:.75">via {{.Via}}</span>{{else}}{{icon "clock"}}{{$p.Who $r .}}{{end}}</div>{{end}}</div>
+  {{range .Decisions}}<div class="row small muted" style="margin-bottom:4px">{{template "av" .By}}{{$p.Name .By}} {{if eq .Verdict "deny"}}denied{{else}}approved{{end}} via {{.Via}} · {{rel .At}}{{if .Shape}} · {{.Shape}}{{end}}</div>{{end}}
+  {{if .Grant}}<div class="callout info" style="margin-top:14px">{{icon "key"}}<div><b>{{.Grant.ID}} · {{.Grant.State}}</b><p>{{.Grant.Shape.Sentence}}</p></div></div>{{end}}
 
   {{if $p.CanDecide}}
-  <form class="bar" method="post" action="{{$p.Link (printf "/r/%s/decide" .ID)}}">
+  <form class="dock" method="post" action="{{$p.Link (printf "/r/%s/decide" .ID)}}">
   {{if $p.Last}}
-    {{$r := .}}
     <div class="sentence">Allow
       <select name="shape">{{range $p.Opts}}{{if .Allowed}}<option value="{{.Key}}" {{if .Default}}selected{{end}}>{{if eq .Key "exact"}}this exact call, once{{else if eq .Key "named-once"}}{{.Shape.Action}} with any input, once{{else if eq .Key "named-reusable"}}{{.Shape.Action}} with any input, repeatedly{{else}}any {{.Shape.Action}} action{{end}}{{if .Suggest}} (suggested){{end}}</option>{{end}}{{end}}</select>
       {{range $p.Opts}}{{if and .Allowed (eq .Key "lease")}}up to <select name="ceiling_lease">{{range .Ceilings}}<option>{{.}}</option>{{end}}</select>{{end}}{{end}}
       for <select name="life_any">{{$dl := (index $p.Opts 0).Shape.Life}}{{range (index $p.Opts 0).Lifes}}<option value="{{.String}}" {{if eq . $dl}}selected{{end}}>{{dur .}}</option>{{end}}{{range $p.Opts}}{{if and .Allowed .Shape.Reusable}}{{range .Lifes}}{{if gt .Hours 24.0}}<option value="{{.String}}">{{dur .}} (reusable only)</option>{{end}}{{end}}{{end}}{{end}}</select>
     </div>
-    <div class="small mute" style="margin-top:4px">Widest this Policy allows: {{.Bound.MaxShape}}, up to {{.Bound.MaxCeiling}}.{{if .Suggested}} The assistant suggested {{.Suggested.Sentence}}.{{end}}</div>
-  {{else}}<div class="small">Your approval is 1 of {{len .Reqs}}. The last approver chooses what to allow.</div>{{end}}
-    <div class="acts"><button class="primary" name="verdict" value="approve">Approve</button><button class="danger" name="verdict" value="deny">Deny</button></div>
+    <div class="small faint" style="margin-top:6px">Policy allows up to {{.Bound.MaxShape}}, {{.Bound.MaxCeiling}}.{{if .Suggested}} The assistant suggested {{.Suggested.Sentence}}.{{end}}</div>
+  {{else}}<div class="row">{{icon "help"}}<span>Your approval is {{add (sub (len .Reqs) (unmetN .)) 1}} of {{len .Reqs}}. The last approver chooses what to allow.</span></div>{{end}}
+    <div class="row" style="margin-top:14px"><button class="btn btn-primary" name="verdict" value="approve">{{icon "check"}}Approve</button><button class="btn btn-danger" name="verdict" value="deny">{{icon "x"}}Deny</button><span class="small faint" style="margin-left:auto">Decision is final · revoke a Grant later from Grants</span></div>
   </form>
-  {{else if eq .State "pending"}}<p class="mute">Waiting on someone else. You can't decide this one.</p>{{end}}
-{{else}}<p class="mute">Pick a request on the left.</p>{{end}}
-</div>
+  {{else if eq .State "pending"}}<div class="callout info" style="margin-top:18px">{{icon "clock"}}<div><b>Waiting on someone else</b><p>You can't decide this request.</p></div></div>{{end}}
+  </div>
+{{else}}<div class="empty" style="margin:auto"><div class="ring">{{icon "check"}}</div><div class="strong" style="color:var(--text)">Select a request</div></div>{{end}}
+</section>
 </div>
 {{end}}
 
 {{define "B-item"}}{{$p := index . 0}}{{$r := index . 1}}
-<a class="item {{if and $p.R (eq $p.R.ID $r.ID)}}on{{end}}" href="{{$p.ReqLink $r.ID}}">
-<div class="t"><b>{{$r.Title}}</b>{{template "perm" $r.Perm}}</div>
-<div class="small mute">{{$p.RuntimeName $r.Runtime}} · {{$r.Conn}} · {{if eq $r.State "pending"}}expires {{rel $r.Expires}}{{else}}{{$r.State}}{{end}}</div>
+<a class="it {{if and $p.R (eq $p.R.ID $r.ID)}}on{{end}}" href="{{$p.ReqLink $r.ID}}">
+  <span class="avatar av-{{$r.Rep}}">{{initial $r.Rep}}</span>
+  <span style="min-width:0"><div class="ttl">{{$r.Title}}</div><div class="meta">{{$p.RuntimeName $r.Runtime}} · {{$r.Conn}}</div></span>
+  <span class="right">{{template "perm" $r.Perm}}<span>{{if eq $r.State "pending"}}{{rel $r.Expires}}{{else}}{{$r.State}}{{end}}</span></span>
 </a>{{end}}

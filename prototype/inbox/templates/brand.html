@@ -1,0 +1,34 @@
+{{/* Brand: three logo concepts to choose from. The app shell uses concept A. */}}
+
+{{define "brand"}}
+<style>
+.brandgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px;max-width:1180px}
+.concept .hero{display:grid;place-items:center;height:200px;background:radial-gradient(120% 90% at 50% 0%,var(--brand-50),var(--surface) 70%);border-bottom:1px solid var(--border);border-radius:14px 14px 0 0}
+.concept .lock{display:flex;align-items:center;gap:12px;padding:18px 20px;border-radius:12px}
+.concept .lock.light{background:#fff;color:#101828;border:1px solid #e4e7ec}
+.concept .lock.dark{background:#0b0d12;color:#f2f4f7;border:1px solid #232836}
+.concept .lock .wm{font:700 22px/1 Inter,system-ui;letter-spacing:-.03em}
+.concept .lock .wm span{font-weight:500;opacity:.6}
+.concept .sizes{display:flex;align-items:end;gap:14px}
+.concept h3{font-size:16px}
+.concept ul{margin:8px 0 0;padding-left:18px;color:var(--text-2)}
+</style>
+<div class="page-h"><div><h1>Brand</h1><p>Three logo concepts for open-approval. The app shell currently uses <b>A</b>. Each mark scales from a 16 px favicon up to an app icon.</p></div></div>
+<div class="brandgrid">
+{{template "concept" (dict "a" "A · Open loop" "A ring left open, with the check stroke leaving through the gap: access stays closed until a person approves, and the approval is the one way through. Works as an app icon tile.")}}
+{{template "concept" (dict "b" "B · Shield check" "The familiar security shield with a check. Instantly reads as “safe” and “approved”, but it's the most conventional of the three.")}}
+{{template "concept" (dict "c" "C · Access switch" "A toggle flipped on, with the check in the knob: approval as turning access on, and revoking as turning it off. The friendliest, most product-like of the three.")}}
+</div>
+{{end}}
+
+{{define "concept"}}{{$k := index . 0}}
+<div class="card concept">
+  <div class="hero">{{mark $k 112}}</div>
+  <div class="card-b stack">
+    <div class="spread"><h3>{{index . 1}}</h3><a class="btn btn-sm" href="/logo/{{$k}}.svg" download="open-approval-{{$k}}.svg">SVG</a></div>
+    <p class="muted" style="margin:0">{{index . 2}}</p>
+    <div class="lock light">{{mark $k 34}}<span class="wm"><span>open</span>approval</span></div>
+    <div class="lock dark">{{mark $k 34}}<span class="wm"><span>open</span>approval</span></div>
+    <div class="sizes">{{mark $k 16}}{{mark $k 24}}{{mark $k 32}}{{mark $k 48}}<span class="small faint" style="margin-left:auto">16 · 24 · 32 · 48</span></div>
+  </div>
+</div>{{end}}
