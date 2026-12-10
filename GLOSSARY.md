@@ -1,0 +1,77 @@
+# open-approval
+
+A standalone, self-hostable service where people decide whether an AI agent may perform a privileged action on their behalf. Any client (a tool gateway, an agent harness, a CI job) asks it for permission; the people it represents answer.
+
+## Language
+
+### Parties
+
+**Tenant**:
+The isolation boundary for people, **Integrations**, **Runtimes** and policy; for the first deployment, one household.
+_Avoid_: Organization, workspace, account
+
+**Integration**:
+An authenticated service client that asks for and checks permission on behalf of its **Runtimes**, such as a tool gateway, an agent harness or a CI job.
+_Avoid_: Client app, connector, plugin
+
+**Tool Gateway**:
+An **Integration** that dispatches tool calls to providers and enforces **Authorizations** before it does; Open Connector is one.
+_Avoid_: Gateway (alone), proxy, the approval gateway
+
+**Person**:
+A human known to a **Tenant**, identified by a verified identity-provider issuer and subject.
+_Avoid_: User account, member, login
+
+**Runtime**:
+One agent backend identity within an **Integration**, distinguished by the credential that actually made the call.
+_Avoid_: Agent, bot, session
+
+**Requester**:
+The **Runtime** that raised an **Approval Request**.
+_Avoid_: Caller, initiator
+
+**Represented User**:
+The person a **Runtime** acts for; resolved by the service, never asserted by the **Integration**.
+_Avoid_: Owner, principal, user (alone)
+
+**Reviewer**:
+A person eligible under policy to record a **Decision** on an **Approval Request**; may or may not be the **Represented User**.
+_Avoid_: Approver, steward, admin
+
+### Permission lifecycle
+
+**Scope**:
+What an **Approval Request** is for: the **Integration**, **Runtime**, provider connection, resource, action and permission it names.
+_Avoid_: Permission set, access
+
+**Approval Request**:
+An **Integration**'s ask, for one **Requester** and one **Scope**, that awaits a **Decision**.
+_Avoid_: Approval, ticket, prompt
+
+**Decision**:
+A **Reviewer**'s approve or deny of one **Approval Request**; immutable once recorded.
+_Avoid_: Vote, response, approval
+
+**Grant**:
+The permission an approving **Decision** produces; either **one-time** (spent by exactly one **Authorization**) or **reusable** (valid until it expires or is revoked).
+_Avoid_: Lease, receipt, token, approval
+
+**Exact-Action Grant**:
+A **Grant** additionally bound to the digest of the one invocation the **Integration** will dispatch.
+_Avoid_: Pinned grant, argument-bound approval
+
+**Authorization**:
+An **Integration**'s check, immediately before dispatch, that a valid **Grant** covers the action; it consumes a one-time **Grant**.
+_Avoid_: Execution check, verify, redeem
+
+### Reaching people
+
+**Channel**:
+An external messaging surface, such as Discord or Telegram, where **Approval Requests** are announced to **Reviewers** and where a **Reviewer** with a **Linked Account** may record a **Decision**.
+_Avoid_: Notifier, integration (for this meaning), webhook
+
+**Linked Account**:
+A **Channel** identity bound to exactly one **Person**, so a **Decision** made in that **Channel** is attributed to that **Person**.
+_Avoid_: Discord user, chat handle
+
+"Approval" is the informal umbrella word for this whole flow and never names a stored thing.
