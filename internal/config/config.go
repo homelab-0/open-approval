@@ -15,7 +15,7 @@ import (
 
 // Config is the deployment configuration.
 type Config struct {
-	DatabaseURL          string
+	Database             Database
 	PublicURL            *url.URL
 	InsecureDev          bool
 	PolicyDir            string
@@ -41,7 +41,7 @@ const (
 func Load(getenv func(string) string) (Config, error) {
 	r := reader{getenv: getenv}
 	c := Config{
-		DatabaseURL:          r.secret("OA_DATABASE_URL", true),
+		Database:             r.database(),
 		InsecureDev:          r.boolean("OA_INSECURE_DEV", false),
 		PolicyDir:            r.str("OA_POLICY_DIR", DefaultPolicyDir),
 		InboxAddr:            r.str("OA_INBOX_ADDR", DefaultInboxAddr),
@@ -58,12 +58,37 @@ func Load(getenv func(string) string) (Config, error) {
 	return c, nil
 }
 
-// LoadDatabaseURL reads only the database URL, for commands that need
+// Database is where the service keeps its state, and the roles it uses.
+type Database struct {
+	// URL connects as the service's role, which runs every query.
+	URL string
+	// OwnerURL connects as the role that owns the schema and runs
+	// migrations. Empty means the service's role owns it too, so the
+	// service could rewrite its own audit trail (ADR-0004).
+	OwnerURL string
+}
+
+// MigrationURL is the URL migrations run with.
+func (d Database) MigrationURL() string {
+	if d.OwnerURL != "" {
+		return d.OwnerURL
+	}
+	return d.URL
+}
+
+// LoadDatabase reads only the database settings, for commands that need
 // nothing else.
-func LoadDatabaseURL(getenv func(string) string) (string, error) {
+func LoadDatabase(getenv func(string) string) (Database, error) {
 	r := reader{getenv: getenv}
-	v := r.secret("OA_DATABASE_URL", true)
-	return v, errors.Join(r.errs...)
+	d := r.database()
+	return d, errors.Join(r.errs...)
+}
+
+func (r *reader) database() Database {
+	return Database{
+		URL:      r.secret("OA_DATABASE_URL", true),
+		OwnerURL: r.secret("OA_MIGRATION_DATABASE_URL", false),
+	}
 }
 
 type reader struct {

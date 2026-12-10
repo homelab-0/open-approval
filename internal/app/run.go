@@ -10,8 +10,12 @@ import (
 	"io"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/homelab-0/open-approval/internal/audit"
 	"github.com/homelab-0/open-approval/internal/config"
 	"github.com/homelab-0/open-approval/internal/store"
+	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
 const usage = `Usage: open-approval <command>
@@ -20,6 +24,7 @@ Commands:
   serve            Run the service (inbox, Integration API and metrics listeners).
   migrate          Apply pending database migrations, then exit.
   token generate   Print a new Integration token and the SHA-256 hash to put in Policy.
+  audit verify     Check every Tenant's audit hash chain; exit 1 at the first broken link.
 
 Configuration is read from OA_* environment variables.
 `
@@ -34,6 +39,8 @@ func Run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return migrate(ctx, getenv, stderr)
 	case len(args) == 2 && args[0] == "token" && args[1] == "generate":
 		return generateToken(stdout, stderr)
+	case len(args) == 2 && args[0] == "audit" && args[1] == "verify":
+		return verifyAudit(ctx, getenv, stdout, stderr)
 	case len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help"):
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -60,14 +67,41 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer) in
 }
 
 func migrate(ctx context.Context, getenv func(string) string, stderr io.Writer) int {
-	url, err := config.LoadDatabaseURL(getenv)
+	d, err := config.LoadDatabase(getenv)
 	if err == nil {
-		err = store.Migrate(ctx, url)
+		err = store.Migrate(ctx, d.MigrationURL(), d.URL)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "open-approval: %v\n", err)
 		return 1
 	}
+	return 0
+}
+
+// verifyAudit checks the audit trail in one read-only snapshot, so appends
+// made while it runs neither break nor extend what it checks.
+func verifyAudit(ctx context.Context, getenv func(string) string, stdout, stderr io.Writer) int {
+	d, err := config.LoadDatabase(getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "open-approval: %v\n", err)
+		return 1
+	}
+	conn, err := pgx.Connect(ctx, d.URL)
+	if err != nil {
+		fmt.Fprintf(stderr, "open-approval: %v\n", err)
+		return 1
+	}
+	defer conn.Close(context.Background())
+	var rep audit.Report
+	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		rep, err = audit.Verify(ctx, db.New(tx))
+		return err
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "open-approval: audit verify: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "ok: %d events in %d tenants\n", rep.Events, rep.Tenants)
 	return 0
 }
 

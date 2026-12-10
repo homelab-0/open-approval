@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/app"
 	"github.com/homelab-0/open-approval/internal/clock"
@@ -60,7 +62,8 @@ func WithPolicyFile(name, yaml string) Option {
 	return func(s *settings) { s.policies[name] = yaml }
 }
 
-// WithDatabase uses an existing database instead of a fresh one.
+// WithDatabase uses an existing database, connecting with only the one URL,
+// instead of a fresh one with separate owner and service roles.
 func WithDatabase(url string) Option {
 	return func(s *settings) { s.env["OA_DATABASE_URL"] = url }
 }
@@ -86,6 +89,7 @@ func Env(t testing.TB, policyYAML string, opts ...Option) map[string]string {
 	}
 	if _, ok := s.env["OA_DATABASE_URL"]; !ok {
 		s.env["OA_DATABASE_URL"] = pgtest.NewDatabase(t)
+		s.env["OA_MIGRATION_DATABASE_URL"] = pgtest.OwnerURL(t, s.env["OA_DATABASE_URL"])
 	}
 	if _, ok := s.env["OA_POLICY_DIR"]; !ok {
 		dir := t.TempDir()
@@ -250,4 +254,70 @@ func (b *SyncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// AuditEvents returns every audit event, ordered by Tenant and position in
+// its chain, as the JSON objects the trail stores.
+func (i *Instance) AuditEvents() []map[string]any {
+	i.t.Helper()
+	conn := i.connect(i.DatabaseURL)
+	rows, err := conn.Query(context.Background(), "SELECT event FROM audit_events ORDER BY tenant, seq")
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	events, err := pgx.CollectRows(rows, pgx.RowTo[map[string]any])
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return events
+}
+
+// ChainLink is one stored audit event with its place in the hash chain.
+type ChainLink struct {
+	Tenant   string
+	Seq      int64
+	Event    []byte
+	PrevHash []byte
+	Hash     []byte
+}
+
+// AuditChain returns the stored audit events with their hashes, in chain order.
+func (i *Instance) AuditChain() []ChainLink {
+	i.t.Helper()
+	conn := i.connect(i.DatabaseURL)
+	rows, err := conn.Query(context.Background(), "SELECT tenant, seq, event, prev_hash, hash FROM audit_events ORDER BY tenant, seq")
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	links, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ChainLink])
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return links
+}
+
+// AsDatabaseAdmin runs SQL as the database superuser: someone who can
+// bypass the service's privileges, as an attacker with the database would.
+func (i *Instance) AsDatabaseAdmin(sql string, args ...any) error {
+	i.t.Helper()
+	_, err := i.connect(pgtest.SuperuserURL(i.t, i.DatabaseURL)).Exec(context.Background(), sql, args...)
+	return err
+}
+
+// AsService runs SQL with the service's own database role.
+func (i *Instance) AsService(sql string, args ...any) error {
+	i.t.Helper()
+	_, err := i.connect(i.DatabaseURL).Exec(context.Background(), sql, args...)
+	return err
+}
+
+// connect opens a connection that closes when the test ends.
+func (i *Instance) connect(url string) *pgx.Conn {
+	i.t.Helper()
+	conn, err := pgx.Connect(context.Background(), url)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	i.t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
 }

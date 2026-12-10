@@ -7,10 +7,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -137,8 +139,47 @@ func validate(next http.Handler) http.Handler {
 			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", validationDetail(err), nil)
 			return
 		}
+		if bodyHasNUL(r) {
+			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", "Strings must not contain U+0000.", nil)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// bodyHasNUL reports whether any string in the JSON body holds U+0000, which
+// Postgres cannot store, so such a request could never be recorded.
+func bodyHasNUL(r *http.Request) bool {
+	if r.Body == nil {
+		return false
+	}
+	b, err := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	if err != nil || !bytes.Contains(b, []byte(`\u0000`)) {
+		return false
+	}
+	var doc any
+	return json.Unmarshal(b, &doc) == nil && hasNUL(doc)
+}
+
+func hasNUL(v any) bool {
+	switch v := v.(type) {
+	case string:
+		return strings.ContainsRune(v, 0)
+	case []any:
+		for _, e := range v {
+			if hasNUL(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, e := range v {
+			if strings.ContainsRune(k, 0) || hasNUL(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // validationDetail describes what failed without echoing request values.

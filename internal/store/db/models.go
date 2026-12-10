@@ -36,6 +36,18 @@ type ApprovalRequest struct {
 	ExpiresAt           time.Time
 }
 
+type AuditEvent struct {
+	ID                uuid.UUID
+	Tenant            string
+	Seq               int64
+	Type              string
+	OccurredAt        time.Time
+	ApprovalRequestID *uuid.UUID
+	Event             []byte
+	PrevHash          []byte
+	Hash              []byte
+}
+
 type IdempotencyKey struct {
 	Integration string
 	Key         string
