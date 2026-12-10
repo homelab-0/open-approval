@@ -72,6 +72,10 @@ _Avoid_: Pinned grant, argument-bound approval
 An **Integration**'s check, immediately before dispatch, that a valid **Grant** covers the action; it consumes a one-time **Grant**.
 _Avoid_: Execution check, verify, redeem
 
+**Outcome**:
+What an **Integration** reports happened after an **Authorization** for a write or destructive **Invocation**: executed, not executed, or unknown.
+_Avoid_: Result, status, disposition
+
 ### Reaching people
 
 **Channel**:
