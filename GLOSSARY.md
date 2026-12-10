@@ -35,7 +35,7 @@ The person a **Runtime** acts for; resolved by the service, never asserted by th
 _Avoid_: Owner, principal, user (alone)
 
 **Reviewer**:
-A person eligible under policy to record a **Decision** on an **Approval Request**; may or may not be the **Represented User**.
+A **Person** whom the current **Policy** makes eligible to record a **Decision** on an **Approval Request**; the **Represented User** is one only where the **Policy** names them as such.
 _Avoid_: Approver, steward, admin
 
 ### Permission lifecycle
@@ -53,7 +53,7 @@ The one concrete call an **Integration** is about to dispatch: its **Runtime**, 
 _Avoid_: Call, request, execution
 
 **Approval Request**:
-An **Integration**'s ask, for one **Requester** and one **Scope**, that awaits a **Decision**.
+An **Integration**'s ask, for one **Requester** and one **Scope**, that awaits an approving **Decision** for each of its **Review Requirements**, or one denial.
 _Avoid_: Approval, ticket, prompt
 
 **Decision**:
@@ -75,6 +75,16 @@ _Avoid_: Execution check, verify, redeem
 **Outcome**:
 What an **Integration** reports happened after an **Authorization** for a write or destructive **Invocation**: executed, not executed, or unknown.
 _Avoid_: Result, status, disposition
+
+### Policy
+
+**Policy**:
+A **Tenant**'s versioned set of rules and **Permission** floors that decides which **Scopes** may be requested, who reviews them, and the widest **Grant** each may receive.
+_Avoid_: Rules engine, config, ACL
+
+**Review Requirement**:
+One approval a **Policy** demands of an **Approval Request**, satisfiable by any one **Reviewer** from a set of eligible **Persons**; each requirement needs a different **Reviewer**.
+_Avoid_: Approval step, quorum, threshold
 
 ### Reaching people
 
