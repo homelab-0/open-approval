@@ -41,8 +41,16 @@ _Avoid_: Approver, steward, admin
 ### Permission lifecycle
 
 **Scope**:
-What an **Approval Request** is for: the **Integration**, **Runtime**, provider connection, resource, action and permission it names.
+What an **Approval Request** or **Grant** covers: a fixed **Tenant**, **Integration**, **Runtime** and provider connection, plus an action and resource that a **Grant** may widen to a pattern, and a ceiling **Permission**.
 _Avoid_: Permission set, access
+
+**Permission**:
+How much an action may change provider state: read, write or destructive, in rising order; a **Grant** covers actions at or below its ceiling.
+_Avoid_: Operation type, risk level, access level
+
+**Invocation**:
+The one concrete call an **Integration** is about to dispatch: its **Runtime**, provider connection, action, resource, effective **Permission** and a digest of its input.
+_Avoid_: Call, request, execution
 
 **Approval Request**:
 An **Integration**'s ask, for one **Requester** and one **Scope**, that awaits a **Decision**.
@@ -57,7 +65,7 @@ The permission an approving **Decision** produces; either **one-time** (spent by
 _Avoid_: Lease, receipt, token, approval
 
 **Exact-Action Grant**:
-A **Grant** additionally bound to the digest of the one invocation the **Integration** will dispatch.
+A **Grant** additionally bound to the input digest of exactly one **Invocation**.
 _Avoid_: Pinned grant, argument-bound approval
 
 **Authorization**:
