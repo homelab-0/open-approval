@@ -1,0 +1,179 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/homelab-0/open-approval/internal/httpx"
+	"github.com/homelab-0/open-approval/internal/store"
+	"github.com/homelab-0/open-approval/internal/store/db"
+)
+
+const (
+	idempotencyTTL = 24 * time.Hour
+	// maxBodyBytes comfortably exceeds the largest Invocation the contract
+	// allows, even with every character JSON-escaped.
+	maxBodyBytes = 1 << 20
+	maxKeyLength = 255
+	// duplicateWait bounds how long a duplicate waits for the first request
+	// with its key (which may long-poll for up to 50 s) before giving up.
+	duplicateWait = "90s"
+	storeTimeout  = 5 * time.Second
+)
+
+// idempotent requires an Idempotency-Key on every POST and makes the first
+// request with a key the only one that runs.
+//
+// The key's claim is a row inserted in a transaction held open for the whole
+// request, and the operation itself runs inside that transaction (see
+// store.WithTx). Its effects, the claim and the stored response therefore
+// commit together, on one connection. A concurrent duplicate blocks on the
+// claim row, then replays the committed response. If the request fails with a
+// 5xx, the process dies or the commit fails, everything rolls back and the
+// key is free again: a retry runs anew, with nothing to repeat.
+//
+// The same key with a different endpoint or body is a 409. The query (only
+// wait) is not part of a request's identity.
+func (s *server) idempotent(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			next.ServeHTTP(w, r)
+			return
+		}
+		key := r.Header.Get("Idempotency-Key")
+		if key == "" || len(key) > maxKeyLength {
+			httpx.WriteProblem(w, http.StatusBadRequest, "invalid_request", "An Idempotency-Key header of 1 to 255 characters is required on every POST.", nil)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		if err != nil {
+			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", "The body is larger than 1 MiB or unreadable.", nil)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		hash := requestHash(r, body)
+		integ := integrationFrom(r.Context()).ID
+		ctx := r.Context()
+
+		tx, err := s.Pool.Begin(ctx)
+		if err != nil {
+			s.unavailable(w, r, "idempotency store failed", err)
+			return
+		}
+		defer func() {
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+			defer cancel()
+			_ = tx.Rollback(rbCtx) // a no-op after Commit
+		}()
+		q := db.New(tx)
+
+		stored, claimed, err := s.claimKey(ctx, tx, q, integ, key, hash)
+		var pgErr *pgconn.PgError
+		switch {
+		case errors.As(err, &pgErr) && pgErr.Code == "55P03": // lock_not_available
+			httpx.WriteProblem(w, http.StatusConflict, "idempotency_conflict", "A request with this Idempotency-Key is still in progress.", nil)
+			return
+		case err != nil:
+			s.unavailable(w, r, "idempotency store failed", err)
+			return
+		case !claimed && !bytes.Equal(stored.RequestHash, hash):
+			httpx.WriteProblem(w, http.StatusConflict, "idempotency_conflict", "This Idempotency-Key was already used for a different request.", nil)
+			return
+		case !claimed:
+			if stored.ContentType != nil {
+				w.Header().Set("Content-Type", *stored.ContentType)
+			}
+			w.Header().Set("Idempotent-Replayed", "true")
+			w.WriteHeader(int(*stored.Status))
+			_, _ = w.Write(stored.Body)
+			return
+		}
+
+		rec := &recorder{header: http.Header{}, status: http.StatusOK}
+		next.ServeHTTP(rec, r.WithContext(store.WithTx(ctx, tx)))
+
+		if rec.status < 500 {
+			// Give storage its own deadline, however long the request took,
+			// and let it finish even if the client has gone away.
+			storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+			status := int32(rec.status) //nolint:gosec // an HTTP status code
+			ct := rec.header.Get("Content-Type")
+			err := q.CompleteIdempotencyKey(storeCtx, db.CompleteIdempotencyKeyParams{
+				Integration: integ, Key: key, Status: &status, ContentType: &ct, Body: rec.body.Bytes(),
+			})
+			if err == nil {
+				err = tx.Commit(storeCtx)
+			}
+			cancel()
+			if err != nil {
+				// The response still goes out; a retry runs again.
+				s.Log.Error("idempotency store failed", "request_id", httpx.RequestID(ctx), "error", err.Error())
+			}
+		}
+		for k, v := range rec.header {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.status)
+		_, _ = w.Write(rec.body.Bytes())
+	})
+}
+
+// claimKey inserts the key's claim in tx, waiting for any in-flight request
+// with the same key. claimed is false when a completed request already holds
+// the key; stored is then that request's record.
+func (s *server) claimKey(ctx context.Context, tx pgx.Tx, q *db.Queries, integ, key string, hash []byte) (stored db.IdempotencyKey, claimed bool, err error) {
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+duplicateWait+"'"); err != nil {
+		return stored, false, err
+	}
+	now := s.Clock.Now()
+	if err := q.DeleteExpiredIdempotencyKey(ctx, db.DeleteExpiredIdempotencyKeyParams{Integration: integ, Key: key, Now: now}); err != nil {
+		return stored, false, err
+	}
+	n, err := q.ClaimIdempotencyKey(ctx, db.ClaimIdempotencyKeyParams{
+		Integration: integ, Key: key, RequestHash: hash, CreatedAt: now, ExpiresAt: now.Add(idempotencyTTL),
+	})
+	if err != nil || n == 1 {
+		return stored, n == 1, err
+	}
+	stored, err = q.GetIdempotencyKey(ctx, db.GetIdempotencyKeyParams{Integration: integ, Key: key})
+	return stored, false, err
+}
+
+// requestHash binds a key to the endpoint and body it was first used with.
+func requestHash(r *http.Request, body []byte) []byte {
+	h := sha256.New()
+	h.Write([]byte(r.Method))
+	h.Write([]byte{0})
+	h.Write([]byte(r.URL.EscapedPath()))
+	h.Write([]byte{0})
+	h.Write(body)
+	return h.Sum(nil)
+}
+
+type recorder struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+	wrote  bool
+}
+
+func (r *recorder) Header() http.Header { return r.header }
+
+func (r *recorder) WriteHeader(code int) {
+	if !r.wrote {
+		r.status, r.wrote = code, true
+	}
+}
+
+func (r *recorder) Write(b []byte) (int, error) {
+	r.wrote = true
+	return r.body.Write(b)
+}
