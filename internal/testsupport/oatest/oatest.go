@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/app"
 	"github.com/homelab-0/open-approval/internal/clock"
@@ -250,4 +252,81 @@ func (b *SyncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// AuditEvents returns every audit event, ordered by Tenant and position in
+// its chain, as the JSON objects the trail stores.
+func (i *Instance) AuditEvents() []map[string]any {
+	i.t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, i.DatabaseURL)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	rows, err := conn.Query(ctx, "SELECT event FROM audit_events ORDER BY tenant, seq")
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	events, err := pgx.CollectRows(rows, pgx.RowTo[map[string]any])
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return events
+}
+
+// ChainLink is one stored audit event with its place in the hash chain.
+type ChainLink struct {
+	Tenant   string
+	Seq      int64
+	Event    []byte
+	PrevHash []byte
+	Hash     []byte
+}
+
+// AuditChain returns the stored audit events with their hashes, in chain order.
+func (i *Instance) AuditChain() []ChainLink {
+	i.t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, i.DatabaseURL)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	rows, err := conn.Query(ctx, "SELECT tenant, seq, event, prev_hash, hash FROM audit_events ORDER BY tenant, seq")
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	links, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ChainLink])
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return links
+}
+
+// AsDatabaseAdmin runs SQL as the database superuser: someone who can
+// bypass the service's privileges, as an attacker with the database would.
+func (i *Instance) AsDatabaseAdmin(sql string, args ...any) error {
+	i.t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, pgtest.SuperuserURL(i.t, i.DatabaseURL))
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	_, err = conn.Exec(ctx, sql, args...)
+	return err
+}
+
+// AsService runs SQL with the service's own database role.
+func (i *Instance) AsService(sql string, args ...any) error {
+	i.t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, i.DatabaseURL)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	_, err = conn.Exec(ctx, sql, args...)
+	return err
 }
