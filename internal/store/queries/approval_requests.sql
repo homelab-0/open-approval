@@ -38,3 +38,14 @@ RETURNING *;
 -- name: GetApprovalRequest :one
 SELECT * FROM approval_requests
 WHERE id = @id AND integration = @integration;
+
+-- name: ListTenantInbox :many
+-- The Tenant's pending requests, and the most recently decided ones.
+(SELECT * FROM approval_requests r
+ WHERE r.tenant = @tenant AND r.state = 'pending' AND r.expires_at > @now
+ ORDER BY r.expires_at)
+UNION ALL
+(SELECT * FROM approval_requests r
+ WHERE r.tenant = @tenant AND r.state IN ('approved', 'denied')
+ ORDER BY r.created_at DESC
+ LIMIT 20);

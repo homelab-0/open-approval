@@ -39,7 +39,15 @@ const (
 	ApprovalRequestRefused EventType = "approval_request.refused"
 	ApprovalRequestExpired EventType = "approval_request.expired"
 	AuthorizationDenied    EventType = "authorization.denied"
+	SessionLogin           EventType = "session.login"
+	SessionLoginRefused    EventType = "session.login_refused"
+	SessionLogout          EventType = "session.logout"
 )
+
+// Deployment is the chain for events that belong to no Tenant, such as a
+// refused sign-in by someone no Policy names. It cannot collide with a
+// Tenant slug, which never starts with an underscore.
+const Deployment = "_deployment"
 
 // ActorKind is what kind of party caused an event.
 type ActorKind string
@@ -52,6 +60,9 @@ const (
 	ActorLinkedAccount ActorKind = "linked_account"
 	// ActorSystem is open-approval itself, for example expiring a request.
 	ActorSystem ActorKind = "system"
+	// ActorOIDCSubject is someone the deployment's issuer vouched for but no
+	// Policy names; the id is their subject.
+	ActorOIDCSubject ActorKind = "oidc_subject"
 )
 
 // Event is the one envelope every audit event uses. Requester, Represented

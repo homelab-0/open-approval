@@ -1,0 +1,11 @@
+{{define "content"}}
+<div id="not-a-member">
+<h1>You're not a member yet</h1>
+<p>You signed in, but no Tenant's Policy names you. Send these details to an admin so they can add you.</p>
+<dl class="facts">
+  <dt>Issuer</dt><dd id="issuer">{{.Issuer}}</dd>
+  <dt>Subject</dt><dd id="subject">{{.Subject}}</dd>
+</dl>
+<p><a class="btn btn-sm" href="/login">Sign in again</a></p>
+</div>
+{{end}}

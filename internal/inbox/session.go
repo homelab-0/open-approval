@@ -1,0 +1,371 @@
+package inbox
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/oauth2"
+
+	"github.com/homelab-0/open-approval/internal/audit"
+	"github.com/homelab-0/open-approval/internal/httpx"
+	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/store"
+	"github.com/homelab-0/open-approval/internal/store/db"
+)
+
+const (
+	cookieName = "oa_session"
+	// signInWindow is how long a sign-in may take at the issuer.
+	signInWindow = 10 * time.Minute
+)
+
+// loginState is what a sign-in in progress keeps in its session.
+type loginState struct {
+	State    string `json:"state"`
+	Nonce    string `json:"nonce"`
+	Verifier string `json:"verifier"`
+	Next     string `json:"next"`
+}
+
+// viewer is the signed-in Person behind a request.
+type viewer struct {
+	tenant    *policy.Tenant
+	person    policy.Person
+	tokenHash []byte
+}
+
+// identity is the OIDC side of the inbox: the deployment's one issuer,
+// discovered on first use so an unreachable issuer never stops the service
+// from starting.
+type identity struct {
+	issuer, clientID, clientSecret string
+	redirectURL                    string
+
+	mu       sync.Mutex
+	provider *oidc.Provider
+}
+
+func (id *identity) discover(ctx context.Context) (*oidc.Provider, error) {
+	id.mu.Lock()
+	defer id.mu.Unlock()
+	if id.provider != nil {
+		return id.provider, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	p, err := oidc.NewProvider(ctx, id.issuer)
+	if err != nil {
+		return nil, fmt.Errorf("discover the OIDC issuer: %w", err)
+	}
+	id.provider = p
+	return p, nil
+}
+
+func (id *identity) oauth(p *oidc.Provider) *oauth2.Config {
+	return &oauth2.Config{
+		ClientID: id.clientID, ClientSecret: id.clientSecret,
+		Endpoint: p.Endpoint(), RedirectURL: id.redirectURL,
+		Scopes: []string{oidc.ScopeOpenID},
+	}
+}
+
+// endSessionURL is the issuer's RP-initiated logout endpoint, or "" when it
+// advertises none.
+func (id *identity) endSessionURL(p *oidc.Provider, after string) string {
+	var claims struct {
+		EndSession string `json:"end_session_endpoint"`
+	}
+	if err := p.Claims(&claims); err != nil || claims.EndSession == "" {
+		return ""
+	}
+	u, err := url.Parse(claims.EndSession)
+	if err != nil {
+		return ""
+	}
+	q := u.Query()
+	q.Set("client_id", id.clientID)
+	q.Set("post_logout_redirect_uri", after)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// login starts the authorization-code flow with PKCE. The state, nonce and
+// verifier live server-side in a fresh session; the cookie only names it.
+func (s *server) login(w http.ResponseWriter, r *http.Request) {
+	httpx.RecordRoute(r)
+	p, err := s.identity.discover(r.Context())
+	if err != nil {
+		s.log.Warn("sign-in unavailable", "error", err.Error())
+		s.problem(w, http.StatusServiceUnavailable, "sign-in-unavailable", "Sign-in is unavailable", "The identity provider could not be reached. Try again shortly.")
+		return
+	}
+	s.endSession(r.Context(), r)
+	ls := loginState{
+		State: randomToken(), Nonce: randomToken(), Verifier: oauth2.GenerateVerifier(),
+		Next: safeNext(r.URL.Query().Get("next")),
+	}
+	raw, _ := json.Marshal(ls)
+	token, hash := newSessionToken()
+	now := s.clock.Now()
+	if err := db.New(s.pool).InsertSession(r.Context(), db.InsertSessionParams{
+		TokenHash: hash, Login: raw, CreatedAt: now, ExpiresAt: now.Add(signInWindow),
+	}); err != nil {
+		s.unavailable(w, err)
+		return
+	}
+	s.setCookie(w, token)
+	to := s.identity.oauth(p).AuthCodeURL(ls.State, oidc.Nonce(ls.Nonce), oauth2.S256ChallengeOption(ls.Verifier))
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+// callback finishes a sign-in: it checks the state, redeems the code with
+// the PKCE verifier, verifies the ID token and its nonce, and resolves the
+// Person from Policy.
+func (s *server) callback(w http.ResponseWriter, r *http.Request) {
+	httpx.RecordRoute(r)
+	ctx := r.Context()
+	sess, ok := s.session(ctx, r)
+	failed := func(reason string) {
+		s.log.Warn("sign-in failed", "reason", reason)
+		// End only a sign-in in progress: a stray callback link must not sign
+		// anyone out.
+		if ok && sess.Login != nil {
+			s.endSession(ctx, r)
+			s.clearCookie(w)
+		}
+		s.problem(w, http.StatusBadRequest, "sign-in-failed", "Sign-in failed", "The sign-in could not be completed. Start again.")
+	}
+	if !ok || sess.Login == nil {
+		failed("no sign-in in progress")
+		return
+	}
+	var ls loginState
+	if err := json.Unmarshal(sess.Login, &ls); err != nil {
+		failed("unreadable sign-in state")
+		return
+	}
+	q := r.URL.Query()
+	switch {
+	case q.Get("state") != ls.State:
+		failed("state mismatch")
+		return
+	case q.Get("error") != "":
+		failed("the issuer returned " + q.Get("error"))
+		return
+	}
+	p, err := s.identity.discover(ctx)
+	if err != nil {
+		failed(err.Error())
+		return
+	}
+	tok, err := s.identity.oauth(p).Exchange(ctx, q.Get("code"), oauth2.VerifierOption(ls.Verifier))
+	if err != nil {
+		failed("code exchange: " + err.Error())
+		return
+	}
+	rawID, _ := tok.Extra("id_token").(string)
+	idt, err := p.Verifier(&oidc.Config{ClientID: s.identity.clientID, Now: s.clock.Now}).Verify(ctx, rawID)
+	if err != nil {
+		failed("ID token: " + err.Error())
+		return
+	}
+	if idt.Nonce != ls.Nonce {
+		failed("nonce mismatch")
+		return
+	}
+
+	now := s.clock.Now()
+	tenant, person, member := s.policies.PersonBySubject(s.identity.issuer, idt.Issuer, idt.Subject)
+	token, hash := newSessionToken()
+	err = store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		if err := q.DeleteSession(ctx, sess.TokenHash); err != nil {
+			return err
+		}
+		if err := q.DeleteEndedSessions(ctx, db.DeleteEndedSessionsParams{Now: now, IdleSince: now.Add(-s.sessions.IdleTimeout)}); err != nil {
+			return err
+		}
+		if !member {
+			return audit.Append(ctx, q, audit.Event{
+				Tenant: audit.Deployment, Type: audit.SessionLoginRefused, OccurredAt: now,
+				Actor: audit.Actor{Kind: audit.ActorOIDCSubject, ID: idt.Subject}, Code: "not_a_member",
+			})
+		}
+		if err := q.InsertSession(ctx, db.InsertSessionParams{
+			TokenHash: hash, Issuer: &idt.Issuer, Subject: &idt.Subject,
+			CreatedAt: now, ExpiresAt: now.Add(s.sessions.AbsoluteTimeout),
+		}); err != nil {
+			return err
+		}
+		return audit.Append(ctx, q, audit.Event{
+			Tenant: tenant.Slug, Type: audit.SessionLogin, OccurredAt: now,
+			Actor: audit.Actor{Kind: audit.ActorPerson, ID: person.Handle},
+		})
+	})
+	if err != nil {
+		s.unavailable(w, err)
+		return
+	}
+	if !member {
+		s.clearCookie(w)
+		w.WriteHeader(http.StatusForbidden)
+		s.render(w, "not-member", soloPage{Title: "Not a member", Issuer: idt.Issuer, Subject: idt.Subject})
+		return
+	}
+	s.setCookie(w, token)
+	http.Redirect(w, r, ls.Next, http.StatusSeeOther)
+}
+
+// logout ends the session here, then at the issuer when it advertises an
+// end-session endpoint.
+func (s *server) logout(w http.ResponseWriter, r *http.Request) {
+	httpx.RecordRoute(r)
+	ctx := r.Context()
+	if v, ok := s.viewer(ctx, r); ok {
+		err := store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			q := db.New(tx)
+			if err := q.DeleteSession(ctx, v.tokenHash); err != nil {
+				return err
+			}
+			return audit.Append(ctx, q, audit.Event{
+				Tenant: v.tenant.Slug, Type: audit.SessionLogout, OccurredAt: s.clock.Now(),
+				Actor: audit.Actor{Kind: audit.ActorPerson, ID: v.person.Handle},
+			})
+		})
+		if err != nil {
+			s.unavailable(w, err)
+			return
+		}
+	} else {
+		s.endSession(ctx, r)
+	}
+	s.clearCookie(w)
+	after := s.publicURL.JoinPath("signed-out").String()
+	if p, err := s.identity.discover(ctx); err == nil {
+		if to := s.identity.endSessionURL(p, after); to != "" {
+			after = to
+		}
+	}
+	http.Redirect(w, r, after, http.StatusSeeOther)
+}
+
+// session returns the session the request's cookie names, if it has not
+// ended. A sign-in in progress ends after signInWindow; a signed-in session
+// after its idle or absolute timeout.
+func (s *server) session(ctx context.Context, r *http.Request) (db.Session, bool) {
+	c, err := r.Cookie(cookieName)
+	if err != nil || c.Value == "" {
+		return db.Session{}, false
+	}
+	sess, err := db.New(s.pool).GetSession(ctx, hashToken(c.Value))
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			s.log.Warn("session lookup failed", "error", err.Error())
+		}
+		return db.Session{}, false
+	}
+	now := s.clock.Now()
+	if !now.Before(sess.ExpiresAt) || !now.Before(sess.LastSeenAt.Add(s.sessions.IdleTimeout)) {
+		return db.Session{}, false
+	}
+	return sess, true
+}
+
+// viewer resolves the signed-in Person behind the request against the
+// current Policy. A session whose Person Policy no longer names is ended.
+func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
+	sess, ok := s.session(ctx, r)
+	if !ok || sess.Subject == nil {
+		return nil, false
+	}
+	tenant, person, ok := s.policies.PersonBySubject(s.identity.issuer, *sess.Issuer, *sess.Subject)
+	if !ok {
+		s.endSession(ctx, r)
+		return nil, false
+	}
+	if err := db.New(s.pool).TouchSession(ctx, db.TouchSessionParams{TokenHash: sess.TokenHash, Now: s.clock.Now()}); err != nil {
+		s.log.Warn("session touch failed", "error", err.Error())
+	}
+	return &viewer{tenant: tenant, person: person, tokenHash: sess.TokenHash}, true
+}
+
+// signedIn wraps a page that needs a signed-in Person, sending anyone else
+// to sign in and back.
+func (s *server) signedIn(page func(http.ResponseWriter, *http.Request, *viewer)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		httpx.RecordRoute(r)
+		v, ok := s.viewer(r.Context(), r)
+		if !ok {
+			s.clearCookie(w)
+			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+			return
+		}
+		page(w, r, v)
+	}
+}
+
+// endSession deletes the session the request's cookie names, if any.
+func (s *server) endSession(ctx context.Context, r *http.Request) {
+	c, err := r.Cookie(cookieName)
+	if err != nil || c.Value == "" {
+		return
+	}
+	if err := db.New(s.pool).DeleteSession(ctx, hashToken(c.Value)); err != nil {
+		s.log.Warn("session delete failed", "error", err.Error())
+	}
+}
+
+func (s *server) setCookie(w http.ResponseWriter, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: token, Path: "/",
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *server) clearCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: "", Path: "/", MaxAge: -1,
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// safeNext keeps only a local path to return to after sign-in, so the flow
+// can never redirect off the inbox.
+func safeNext(next string) string {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, `/\`) {
+		return "/"
+	}
+	u, err := url.Parse(next)
+	if err != nil || u.Scheme != "" || u.Host != "" {
+		return "/"
+	}
+	return u.RequestURI()
+}
+
+func newSessionToken() (token string, hash []byte) {
+	token = randomToken()
+	return token, hashToken(token)
+}
+
+func hashToken(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return sum[:]
+}
+
+func randomToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}

@@ -58,3 +58,13 @@ type IdempotencyKey struct {
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
 }
+
+type Session struct {
+	TokenHash  []byte
+	Issuer     *string
+	Subject    *string
+	Login      []byte
+	CreatedAt  time.Time
+	LastSeenAt time.Time
+	ExpiresAt  time.Time
+}

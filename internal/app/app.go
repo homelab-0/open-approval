@@ -22,6 +22,7 @@ import (
 	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/config"
 	"github.com/homelab-0/open-approval/internal/httpx"
+	"github.com/homelab-0/open-approval/internal/inbox"
 	"github.com/homelab-0/open-approval/internal/logging"
 	"github.com/homelab-0/open-approval/internal/policy"
 	"github.com/homelab-0/open-approval/internal/store"
@@ -99,11 +100,19 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		return nil, err
 	}
 
+	inboxHandler, err := inbox.NewHandler(inbox.Deps{
+		Policies: policies, Service: svc, Pool: pool, Clock: opts.Clock,
+		PublicURL: cfg.PublicURL, OIDC: cfg.OIDC, Sessions: cfg.Sessions, Log: log,
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	handlers := []struct {
 		name, addr string
 		h          http.Handler
 	}{
-		{"inbox", cfg.InboxAddr, httpx.Wrap(inboxHandler(), "inbox", log, metrics)},
+		{"inbox", cfg.InboxAddr, httpx.Wrap(inboxHandler, "inbox", log, metrics)},
 		{"api", cfg.APIAddr, httpx.Wrap(apiHandler, "api", log, metrics)},
 		{"metrics", cfg.MetricsAddr, promhttp.HandlerFor(reg, promhttp.HandlerOpts{})},
 	}
@@ -163,15 +172,4 @@ func (s *Server) close() {
 		_ = ln.Close()
 	}
 	s.pool.Close()
-}
-
-// inboxHandler is a placeholder until the inbox arrives.
-func inboxHandler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		httpx.RecordRoute(r)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = io.WriteString(w, "open-approval\n")
-	})
-	return mux
 }

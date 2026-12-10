@@ -26,14 +26,26 @@ import (
 
 // Set is every Tenant's Policy, as loaded together from one directory.
 type Set struct {
-	tenants map[string]*Tenant
-	byHash  map[[sha256.Size]byte]*Integration
+	tenants   map[string]*Tenant
+	byHash    map[[sha256.Size]byte]*Integration
+	bySubject map[subjectKey]member
 }
+
+// member is a Person's place in the deployment.
+type member struct {
+	tenant *Tenant
+	handle string
+}
+
+// subjectKey identifies a Person across the deployment. An empty issuer
+// stands for the deployment's own.
+type subjectKey struct{ issuer, subject string }
 
 // Tenant is one Tenant's Policy.
 type Tenant struct {
 	Slug         string
 	people       map[string]Person
+	admins       map[string]bool
 	integrations map[string]*Integration
 	runtimes     map[string]map[string]*Runtime
 	rules        []rule
@@ -88,6 +100,55 @@ func (s *Set) IntegrationByToken(token string) (*Integration, bool) {
 	}
 	i, ok := s.byHash[sha256.Sum256([]byte(token))]
 	return i, ok
+}
+
+// PersonBySubject resolves the Person a login belongs to, and their Tenant.
+// deploymentIssuer is the one issuer the deployment trusts; a Person whose
+// Policy entry names no issuer belongs to it.
+func (s *Set) PersonBySubject(deploymentIssuer, issuer, subject string) (*Tenant, Person, bool) {
+	m, ok := s.bySubject[subjectKey{issuer, subject}]
+	if !ok && issuer == deploymentIssuer {
+		m, ok = s.bySubject[subjectKey{"", subject}]
+	}
+	if !ok {
+		return nil, Person{}, false
+	}
+	return m.tenant, m.tenant.people[m.handle], true
+}
+
+// Person returns the Person with the given handle.
+func (t *Tenant) Person(handle string) (Person, bool) {
+	p, ok := t.people[handle]
+	return p, ok
+}
+
+// IsAdmin reports whether the Person is one of the Tenant's admins. Being an
+// admin grants oversight, never eligibility to review.
+func (t *Tenant) IsAdmin(handle string) bool { return t.admins[handle] }
+
+// Eligible reports whether the Person may review a request for the action
+// raised on behalf of representedUser (empty when the Runtime acts for no
+// one), under the current Policy.
+func (t *Tenant) Eligible(action, representedUser, handle string) bool {
+	ev, ok := t.Evaluate(action)
+	if !ok {
+		return false
+	}
+	for _, req := range ev.Requirements {
+		for _, entry := range req {
+			if entry == RepresentedUser && representedUser != "" && representedUser == handle {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CanSee reports whether the Person may see a request: as its Represented
+// User, as an eligible Reviewer, or as a Tenant admin.
+func (t *Tenant) CanSee(action, representedUser, handle string) bool {
+	return representedUser != "" && representedUser == handle ||
+		t.Eligible(action, representedUser, handle) || t.IsAdmin(handle)
 }
 
 // Runtime returns a Runtime registered to the given Integration.
@@ -174,7 +235,7 @@ func Load(dir string) (*Set, error) {
 	if len(files) == 0 {
 		return nil, fmt.Errorf("policy: no *.yaml files in %s", dir)
 	}
-	set := &Set{tenants: map[string]*Tenant{}, byHash: map[[sha256.Size]byte]*Integration{}}
+	set := &Set{tenants: map[string]*Tenant{}, byHash: map[[sha256.Size]byte]*Integration{}, bySubject: map[subjectKey]member{}}
 	integrationOwner := map[string]string{}
 	var errs []error
 	for _, f := range files {
@@ -195,6 +256,15 @@ func Load(dir string) (*Set, error) {
 				continue
 			}
 			integrationOwner[id] = t.Slug
+		}
+		for _, h := range sortedKeys(t.people) {
+			p := t.people[h]
+			key := subjectKey{p.Issuer, p.Subject}
+			if other, dup := set.bySubject[key]; dup {
+				errs = append(errs, fmt.Errorf("%s: people.%s: subject %q is already a Person in tenant %q", name, h, p.Subject, other.tenant.Slug))
+				continue
+			}
+			set.bySubject[key] = member{tenant: t, handle: h}
 		}
 		for id, hashes := range t.hashes {
 			for _, h := range hashes {
@@ -240,6 +310,7 @@ func loadFile(path string) (*Tenant, []error) {
 	t := &Tenant{
 		Slug:         doc.Tenant,
 		people:       map[string]Person{},
+		admins:       map[string]bool{},
 		integrations: map[string]*Integration{},
 		runtimes:     map[string]map[string]*Runtime{},
 		hashes:       map[string][]string{},
@@ -259,6 +330,7 @@ func loadFile(path string) (*Tenant, []error) {
 		if _, ok := t.people[h]; !ok {
 			errs = append(errs, fail("admins: unknown handle %q", h))
 		}
+		t.admins[h] = true
 	}
 
 	for _, id := range sortedKeys(doc.Integrations) {

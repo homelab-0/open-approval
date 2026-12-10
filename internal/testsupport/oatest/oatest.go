@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/app"
 	"github.com/homelab-0/open-approval/internal/clock"
+	"github.com/homelab-0/open-approval/internal/testsupport/oidctest"
 	"github.com/homelab-0/open-approval/internal/testsupport/pgtest"
 )
 
@@ -36,17 +38,23 @@ var Epoch = time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
 type Instance struct {
 	t           testing.TB
 	Clock       *clock.Fake
+	Issuer      *oidctest.Issuer
 	APIURL      string
 	InboxURL    string
 	MetricsURL  string
 	DatabaseURL string
 	PolicyDir   string
 	logs        *SyncBuffer
+	env         map[string]string
+	stop        func()
 }
 
 type settings struct {
-	env      map[string]string
-	policies map[string]string
+	env        map[string]string
+	policies   map[string]string
+	clock      *clock.Fake
+	issuer     *oidctest.Issuer
+	issuerOpts []oidctest.Option
 }
 
 // Option adjusts how an Instance starts.
@@ -68,9 +76,20 @@ func WithDatabase(url string) Option {
 	return func(s *settings) { s.env["OA_DATABASE_URL"] = url }
 }
 
+// WithIssuerOptions adjusts the test OIDC issuer.
+func WithIssuerOptions(opts ...oidctest.Option) Option {
+	return func(s *settings) { s.issuerOpts = append(s.issuerOpts, opts...) }
+}
+
 // Env returns the environment a test instance runs with, for tests that
-// start the service through the CLI instead.
+// start the service through the CLI instead. Its OIDC issuer dates tokens
+// by the real clock.
 func Env(t testing.TB, policyYAML string, opts ...Option) map[string]string {
+	t.Helper()
+	return prepare(t, policyYAML, opts...).env
+}
+
+func prepare(t testing.TB, policyYAML string, opts ...Option) *settings {
 	t.Helper()
 	s := &settings{
 		env: map[string]string{
@@ -92,23 +111,56 @@ func Env(t testing.TB, policyYAML string, opts ...Option) map[string]string {
 		s.env["OA_MIGRATION_DATABASE_URL"] = pgtest.OwnerURL(t, s.env["OA_DATABASE_URL"])
 	}
 	if _, ok := s.env["OA_POLICY_DIR"]; !ok {
-		dir := t.TempDir()
-		for name, content := range s.policies {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		s.env["OA_POLICY_DIR"] = dir
+		s.env["OA_POLICY_DIR"] = writePolicies(t, s.policies)
 	}
-	return s.env
+	if s.issuer == nil {
+		now := time.Now
+		if s.clock != nil {
+			now = s.clock.Now
+		}
+		s.issuer = oidctest.Start(t, now, s.issuerOpts...)
+		s.env["OA_OIDC_ISSUER"] = s.issuer.URL
+		s.env["OA_OIDC_CLIENT_ID"] = s.issuer.ClientID
+		s.env["OA_OIDC_CLIENT_SECRET"] = s.issuer.ClientSecret
+	}
+	return s
+}
+
+func writePolicies(t testing.TB, policies map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range policies {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 // Start starts the service and stops it when the test ends.
 func Start(t testing.TB, policyYAML string, opts ...Option) *Instance {
 	t.Helper()
-	env := Env(t, policyYAML, opts...)
-	logs := &SyncBuffer{}
 	fake := clock.NewFake(Epoch)
+	s := prepare(t, policyYAML, append([]Option{func(s *settings) { s.clock = fake }}, opts...)...)
+	return launch(t, s.env, fake, s.issuer)
+}
+
+// Restart stops the instance and starts the service again on the same
+// database, OIDC issuer and Clock. A non-empty policyYAML replaces the
+// Policy, as an operator editing the file would.
+func (i *Instance) Restart(policyYAML string) *Instance {
+	i.t.Helper()
+	i.stop()
+	env := maps.Clone(i.env)
+	if policyYAML != "" {
+		env["OA_POLICY_DIR"] = writePolicies(i.t, map[string]string{"tenant.yaml": policyYAML})
+	}
+	return launch(i.t, env, i.Clock, i.Issuer)
+}
+
+func launch(t testing.TB, env map[string]string, fake *clock.Fake, issuer *oidctest.Issuer) *Instance {
+	t.Helper()
+	logs := &SyncBuffer{}
 	srv, err := app.Start(context.Background(), app.Options{
 		Getenv: func(k string) string { return env[k] },
 		Clock:  fake,
@@ -117,20 +169,24 @@ func Start(t testing.TB, policyYAML string, opts ...Option) *Instance {
 	if err != nil {
 		t.Fatalf("oatest: start: %v\nlogs:\n%s", err, logs.String())
 	}
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	})
+	t.Cleanup(stop)
 	return &Instance{
 		t:           t,
 		Clock:       fake,
+		Issuer:      issuer,
 		APIURL:      "http://" + srv.APIAddr(),
 		InboxURL:    "http://" + srv.InboxAddr(),
 		MetricsURL:  "http://" + srv.MetricsAddr(),
 		DatabaseURL: env["OA_DATABASE_URL"],
 		PolicyDir:   env["OA_POLICY_DIR"],
 		logs:        logs,
+		env:         env,
+		stop:        stop,
 	}
 }
 
