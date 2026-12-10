@@ -29,11 +29,14 @@ import (
 	"github.com/homelab-0/open-approval/internal/store"
 )
 
+// ServiceRole is the database role the service connects as.
+const ServiceRole = "oa_service"
+
 const (
 	image       = "postgres:17-alpine"
 	template    = "oa_template"
 	ownerRole   = "oa_owner"
-	serviceRole = "oa_service"
+	serviceRole = ServiceRole
 )
 
 var (

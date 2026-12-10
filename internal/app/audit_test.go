@@ -310,3 +310,35 @@ func TestStart_WarnsWhenTheServiceCouldRewriteTheTrail(t *testing.T) {
 		t.Errorf("no warning when the service owns the trail:\n%s", logs)
 	}
 }
+
+// Postgres cannot store U+0000, so it is refused as invalid input rather than
+// failing the audit append (or the request insert) with a 503.
+func TestAPI_RejectsNULInStrings(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	for i, runtime := range []string{"alice-assistant", "mallory-assistant"} {
+		inv := invocation(runtime, "x")
+		inv["resource"] = "contacts/\x00"
+		for j, path := range []string{"/v1/authorizations", "/v1/approval-requests"} {
+			res := gw.Post(path, map[string]any{"invocation": inv}, fmt.Sprint("k", i, j))
+			if p := res.Problem(t); res.Status != http.StatusUnprocessableEntity || p.Code != "invalid_request" {
+				t.Errorf("%s as %s: %d %s", path, runtime, res.Status, res.Body)
+			}
+		}
+	}
+	if events := oa.AuditEvents(); len(events) != 0 {
+		t.Fatalf("events = %v", events)
+	}
+}
+
+func TestStart_WarnsWhenTheServiceOwnsTheSchema(t *testing.T) {
+	oa := oatest.Start(t, household)
+	if err := oa.AsDatabaseAdmin("ALTER SCHEMA public OWNER TO " + pgtest.ServiceRole); err != nil {
+		t.Fatal(err)
+	}
+	again := oatest.Start(t, household, oatest.WithDatabase(oa.DatabaseURL),
+		oatest.WithEnv("OA_MIGRATION_DATABASE_URL", pgtest.OwnerURL(t, oa.DatabaseURL)))
+	if logs := again.Logs(); !strings.Contains(logs, "set OA_MIGRATION_DATABASE_URL") {
+		t.Errorf("no warning when the service could drop the schema:\n%s", logs)
+	}
+}

@@ -84,15 +84,18 @@ func grantService(ctx context.Context, db *sql.DB, serviceURL string) error {
 }
 
 // AuditTrailUnprotected reports whether the role pool connects as could
-// change or remove audit events: by owning the table, by being a superuser,
-// or by holding UPDATE or DELETE on it.
+// change or remove audit events: by being a superuser, by owning the table
+// or its schema (which it could drop), or by holding UPDATE, DELETE or
+// TRUNCATE on it. On Postgres 15+ the database owner owns the public schema
+// through pg_database_owner.
 func AuditTrailUnprotected(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 	var unprotected bool
 	err := pool.QueryRow(ctx, `
 		SELECT r.rolsuper
 		    OR pg_has_role(current_user, c.relowner, 'MEMBER')
+		    OR pg_has_role(current_user, n.nspowner, 'MEMBER')
 		    OR has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE')
-		FROM pg_roles r, pg_class c
+		FROM pg_roles r, pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE r.rolname = current_user AND c.oid = 'audit_events'::regclass`).Scan(&unprotected)
 	return unprotected, err
 }

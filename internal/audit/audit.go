@@ -192,6 +192,10 @@ const verifyBatch = 1000
 
 // Verify walks every Tenant's chain from its start, recomputing each hash. It
 // returns a *BrokenLinkError for the first link that does not verify.
+//
+// The chain alone cannot show that its newest events, or a whole Tenant's,
+// were deleted: what remains is still a valid chain. Comparing against chain
+// heads anchored outside the table (ADR-0004's hourly anchor) closes that gap.
 func Verify(ctx context.Context, q *db.Queries) (Report, error) {
 	tenants, err := q.AuditTenants(ctx)
 	if err != nil {
