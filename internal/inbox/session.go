@@ -107,19 +107,34 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	httpx.RecordRoute(r)
 	p, err := s.identity.discover(r.Context())
 	if err != nil {
-		s.log.Warn("sign-in unavailable", "error", err.Error())
+		s.Log.Warn("sign-in unavailable", "error", err.Error())
 		s.problem(w, http.StatusServiceUnavailable, "sign-in-unavailable", "Sign-in is unavailable", "The identity provider could not be reached. Try again shortly.")
 		return
 	}
-	s.endSession(r.Context(), r)
+	ctx := r.Context()
+	next := safeNext(r.URL.Query().Get("next"))
+	// Someone already signed in goes straight on: a link to /login must not
+	// be a way to sign a Person out from another site.
+	if _, ok := s.viewer(ctx, r); ok {
+		http.Redirect(w, r, next, http.StatusSeeOther) //nolint:gosec // safeNext allows only a local path
+		return
+	}
+	now := s.Clock.Now()
+	q := db.New(s.Pool)
+	// A sign-in left unfinished, and any other ended session, is swept here,
+	// so abandoned sign-ins can't pile up.
+	if err := q.DeleteEndedSessions(ctx, db.DeleteEndedSessionsParams{Now: now, IdleSince: now.Add(-s.Sessions.IdleTimeout)}); err != nil {
+		s.unavailable(w, err)
+		return
+	}
+	s.endSession(ctx, r)
 	ls := loginState{
 		State: randomToken(), Nonce: randomToken(), Verifier: oauth2.GenerateVerifier(),
-		Next: safeNext(r.URL.Query().Get("next")),
+		Next: next,
 	}
 	raw, _ := json.Marshal(ls)
 	token, hash := newSessionToken()
-	now := s.clock.Now()
-	if err := db.New(s.pool).InsertSession(r.Context(), db.InsertSessionParams{
+	if err := q.InsertSession(ctx, db.InsertSessionParams{
 		TokenHash: hash, Login: raw, CreatedAt: now, ExpiresAt: now.Add(signInWindow),
 	}); err != nil {
 		s.unavailable(w, err)
@@ -138,7 +153,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sess, ok := s.session(ctx, r)
 	failed := func(reason string) {
-		s.log.Warn("sign-in failed", "reason", reason)
+		s.Log.Warn("sign-in failed", "reason", reason)
 		// End only a sign-in in progress: a stray callback link must not sign
 		// anyone out.
 		if ok && sess.Login != nil {
@@ -176,7 +191,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rawID, _ := tok.Extra("id_token").(string)
-	idt, err := p.Verifier(&oidc.Config{ClientID: s.identity.clientID, Now: s.clock.Now}).Verify(ctx, rawID)
+	idt, err := p.Verifier(&oidc.Config{ClientID: s.identity.clientID, Now: s.Clock.Now}).Verify(ctx, rawID)
 	if err != nil {
 		failed("ID token: " + err.Error())
 		return
@@ -186,26 +201,23 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := s.clock.Now()
-	tenant, person, member := s.policies.PersonBySubject(s.identity.issuer, idt.Issuer, idt.Subject)
+	now := s.Clock.Now()
+	tenant, person, known := s.Policies.PersonBySubject(idt.Issuer, idt.Subject)
 	token, hash := newSessionToken()
-	err = store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = store.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		if err := q.DeleteSession(ctx, sess.TokenHash); err != nil {
 			return err
 		}
-		if err := q.DeleteEndedSessions(ctx, db.DeleteEndedSessionsParams{Now: now, IdleSince: now.Add(-s.sessions.IdleTimeout)}); err != nil {
-			return err
-		}
-		if !member {
+		if !known {
 			return audit.Append(ctx, q, audit.Event{
-				Tenant: audit.Deployment, Type: audit.SessionLoginRefused, OccurredAt: now,
-				Actor: audit.Actor{Kind: audit.ActorOIDCSubject, ID: idt.Subject}, Code: "not_a_member",
+				Tenant: audit.DeploymentChain, Type: audit.SessionLoginRefused, OccurredAt: now,
+				Actor: audit.Actor{Kind: audit.ActorOIDCSubject, ID: idt.Subject}, Code: "not_in_policy",
 			})
 		}
 		if err := q.InsertSession(ctx, db.InsertSessionParams{
 			TokenHash: hash, Issuer: &idt.Issuer, Subject: &idt.Subject,
-			CreatedAt: now, ExpiresAt: now.Add(s.sessions.AbsoluteTimeout),
+			CreatedAt: now, ExpiresAt: now.Add(s.Sessions.AbsoluteTimeout),
 		}); err != nil {
 			return err
 		}
@@ -218,7 +230,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, err)
 		return
 	}
-	if !member {
+	if !known {
 		s.clearCookie(w)
 		w.WriteHeader(http.StatusForbidden)
 		s.render(w, "not-member", soloPage{Title: "Not a member", Issuer: idt.Issuer, Subject: idt.Subject})
@@ -234,13 +246,13 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	httpx.RecordRoute(r)
 	ctx := r.Context()
 	if v, ok := s.viewer(ctx, r); ok {
-		err := store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		err := store.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 			q := db.New(tx)
 			if err := q.DeleteSession(ctx, v.tokenHash); err != nil {
 				return err
 			}
 			return audit.Append(ctx, q, audit.Event{
-				Tenant: v.tenant.Slug, Type: audit.SessionLogout, OccurredAt: s.clock.Now(),
+				Tenant: v.tenant.Slug, Type: audit.SessionLogout, OccurredAt: s.Clock.Now(),
 				Actor: audit.Actor{Kind: audit.ActorPerson, ID: v.person.Handle},
 			})
 		})
@@ -252,7 +264,7 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 		s.endSession(ctx, r)
 	}
 	s.clearCookie(w)
-	after := s.publicURL.JoinPath("signed-out").String()
+	after := s.PublicURL.JoinPath("signed-out").String()
 	if p, err := s.identity.discover(ctx); err == nil {
 		if to := s.identity.endSessionURL(p, after); to != "" {
 			after = to
@@ -269,15 +281,15 @@ func (s *server) session(ctx context.Context, r *http.Request) (db.Session, bool
 	if err != nil || c.Value == "" {
 		return db.Session{}, false
 	}
-	sess, err := db.New(s.pool).GetSession(ctx, hashToken(c.Value))
+	sess, err := db.New(s.Pool).GetSession(ctx, hashToken(c.Value))
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
-			s.log.Warn("session lookup failed", "error", err.Error())
+			s.Log.Warn("session lookup failed", "error", err.Error())
 		}
 		return db.Session{}, false
 	}
-	now := s.clock.Now()
-	if !now.Before(sess.ExpiresAt) || !now.Before(sess.LastSeenAt.Add(s.sessions.IdleTimeout)) {
+	now := s.Clock.Now()
+	if !now.Before(sess.ExpiresAt) || !now.Before(sess.LastSeenAt.Add(s.Sessions.IdleTimeout)) {
 		return db.Session{}, false
 	}
 	return sess, true
@@ -290,13 +302,13 @@ func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
 	if !ok || sess.Subject == nil {
 		return nil, false
 	}
-	tenant, person, ok := s.policies.PersonBySubject(s.identity.issuer, *sess.Issuer, *sess.Subject)
+	tenant, person, ok := s.Policies.PersonBySubject(*sess.Issuer, *sess.Subject)
 	if !ok {
 		s.endSession(ctx, r)
 		return nil, false
 	}
-	if err := db.New(s.pool).TouchSession(ctx, db.TouchSessionParams{TokenHash: sess.TokenHash, Now: s.clock.Now()}); err != nil {
-		s.log.Warn("session touch failed", "error", err.Error())
+	if err := db.New(s.Pool).TouchSession(ctx, db.TouchSessionParams{TokenHash: sess.TokenHash, Now: s.Clock.Now()}); err != nil {
+		s.Log.Warn("session touch failed", "error", err.Error())
 	}
 	return &viewer{tenant: tenant, person: person, tokenHash: sess.TokenHash}, true
 }
@@ -322,21 +334,20 @@ func (s *server) endSession(ctx context.Context, r *http.Request) {
 	if err != nil || c.Value == "" {
 		return
 	}
-	if err := db.New(s.pool).DeleteSession(ctx, hashToken(c.Value)); err != nil {
-		s.log.Warn("session delete failed", "error", err.Error())
+	if err := db.New(s.Pool).DeleteSession(ctx, hashToken(c.Value)); err != nil {
+		s.Log.Warn("session delete failed", "error", err.Error())
 	}
 }
 
-func (s *server) setCookie(w http.ResponseWriter, token string) {
-	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: token, Path: "/",
-		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
-	})
-}
+func (s *server) setCookie(w http.ResponseWriter, token string) { sessionCookie(w, token, 0) }
 
-func (s *server) clearCookie(w http.ResponseWriter) {
+func (s *server) clearCookie(w http.ResponseWriter) { sessionCookie(w, "", -1) }
+
+// sessionCookie sets the session cookie: Secure, HttpOnly and SameSite=Lax,
+// lasting the browser session unless maxAge clears it.
+func sessionCookie(w http.ResponseWriter, token string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: "", Path: "/", MaxAge: -1,
+		Name: cookieName, Value: token, Path: "/", MaxAge: maxAge,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
 }

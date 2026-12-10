@@ -1,3 +1,5 @@
+{{define "pending-head"}}<thead><tr><th>Request</th><th class="hide-sm">Action</th><th>Permission</th><th class="hide-sm">Approvals</th><th class="hide-sm">Expires</th></tr></thead>{{end}}
+
 {{define "row"}}
 <tr id="request-{{.ID}}">
   <td><span class="t">{{.Title}}</span>
@@ -9,13 +11,13 @@
 </tr>{{end}}
 
 {{define "content"}}
-<div class="page-h"><div><h1>Inbox</h1><p>Requests from your assistants that need a person.</p></div></div>
+<div class="page-h"><div><h1>Inbox</h1><p>Approval Requests waiting for a person.</p></div></div>
 <div class="stack">
 <section class="card" aria-labelledby="needs-h">
   <div class="card-h"><h2 id="needs-h">Needs your decision</h2><span class="badge b-brand plain">{{len .Inbox.NeedsYou}}</span></div>
   {{if .Inbox.NeedsYou}}
   <table class="table" id="needs">
-    <thead><tr><th>Request</th><th class="hide-sm">Action</th><th>Permission</th><th class="hide-sm">Approvals</th><th class="hide-sm">Expires</th></tr></thead>
+    {{template "pending-head"}}
     <tbody>{{range .Inbox.NeedsYou}}{{template "row" .}}{{end}}</tbody>
   </table>
   {{else}}
@@ -27,7 +29,7 @@
   <div class="card-h"><h2 id="waiting-h">Waiting on others</h2><span class="badge b-neutral plain">{{len .Inbox.Waiting}}</span></div>
   {{if .Inbox.Waiting}}
   <table class="table" id="waiting">
-    <thead><tr><th>Request</th><th class="hide-sm">Action</th><th>Permission</th><th class="hide-sm">Approvals</th><th class="hide-sm">Expires</th></tr></thead>
+    {{template "pending-head"}}
     <tbody>{{range .Inbox.Waiting}}{{template "row" .}}{{end}}</tbody>
   </table>
   {{else}}<div class="empty small">Nothing is waiting on anyone else.</div>{{end}}
@@ -35,19 +37,7 @@
 
 <section class="card" aria-labelledby="recent-h">
   <div class="card-h"><h2 id="recent-h">Recently decided</h2></div>
-  {{if .Inbox.Recent}}
-  <table class="table" id="recent">
-    <thead><tr><th>Request</th><th class="hide-sm">Action</th><th>State</th><th class="hide-sm">Decided by</th><th class="hide-sm">Asked</th></tr></thead>
-    <tbody>{{range .Inbox.Recent}}
-    <tr id="request-{{.ID}}">
-      <td><span class="t">{{.Title}}</span><div class="small faint">{{.RuntimeID}}</div></td>
-      <td class="hide-sm"><code>{{.ActionID}}</code></td>
-      <td>{{template "state" .State}}</td>
-      <td class="hide-sm faint small">—</td>
-      <td class="hide-sm small muted">{{ago .CreatedAt}}</td>
-    </tr>{{end}}</tbody>
-  </table>
-  {{else}}<div class="empty small">Nothing has been decided yet.</div>{{end}}
+  <div class="empty small" id="nothing-decided">Nothing has been decided yet.</div>
 </section>
 </div>
 {{end}}

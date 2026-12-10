@@ -44,10 +44,10 @@ const (
 	SessionLogout          EventType = "session.logout"
 )
 
-// Deployment is the chain for events that belong to no Tenant, such as a
-// refused sign-in by someone no Policy names. It cannot collide with a
+// DeploymentChain is the chain for events that belong to no Tenant, such as
+// a refused sign-in by someone no Policy names. It cannot collide with a
 // Tenant slug, which never starts with an underscore.
-const Deployment = "_deployment"
+const DeploymentChain = "_deployment"
 
 // ActorKind is what kind of party caused an event.
 type ActorKind string

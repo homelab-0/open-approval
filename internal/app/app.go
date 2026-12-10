@@ -56,7 +56,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	log := logging.New(opts.Logs, cfg.LogLevel)
 
 	// Policy is validated before anything touches the database.
-	policies, err := policy.Load(cfg.PolicyDir)
+	policies, err := policy.Load(cfg.PolicyDir, cfg.OIDC.Issuer)
 	if err != nil {
 		log.Error("policy rejected", "error", err.Error())
 		return nil, fmt.Errorf("policy: %w", err)

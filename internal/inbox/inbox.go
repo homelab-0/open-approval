@@ -45,23 +45,16 @@ type Deps struct {
 }
 
 type server struct {
-	policies  *policy.Set
-	service   *approval.Service
-	pool      *pgxpool.Pool
-	clock     clock.Clock
-	publicURL *url.URL
-	sessions  config.Sessions
-	identity  *identity
-	log       *slog.Logger
-	pages     map[string]*template.Template
-	csp       string
+	Deps
+	identity *identity
+	pages    map[string]*template.Template
+	csp      string
 }
 
 // NewHandler returns the inbox.
 func NewHandler(d Deps) (http.Handler, error) {
 	s := &server{
-		policies: d.Policies, service: d.Service, pool: d.Pool, clock: d.Clock,
-		publicURL: d.PublicURL, sessions: d.Sessions, log: d.Log,
+		Deps: d,
 		identity: &identity{
 			issuer: d.OIDC.Issuer, clientID: d.OIDC.ClientID, clientSecret: d.OIDC.ClientSecret,
 			redirectURL: d.PublicURL.JoinPath("auth", "callback").String(),
@@ -134,18 +127,18 @@ type soloPage struct {
 }
 
 func (s *server) inboxPage(w http.ResponseWriter, r *http.Request, v *viewer) {
-	in, err := s.service.Inbox(r.Context(), v.tenant, v.person.Handle)
+	in, err := s.Service.Inbox(r.Context(), v.tenant, v.person.Handle)
 	if err != nil {
 		s.unavailable(w, err)
 		return
 	}
 	s.render(w, "inbox", shellPage{
-		Title: "Inbox", Nav: "inbox", Viewer: s.viewerView(v),
+		Title: "Inbox", Nav: "inbox", Viewer: v.view(),
 		NeedsCount: len(in.NeedsYou), Inbox: in,
 	})
 }
 
-func (s *server) viewerView(v *viewer) viewerView {
+func (v *viewer) view() viewerView {
 	return viewerView{Handle: v.person.Handle, Tenant: v.tenant.Slug, Admin: v.tenant.IsAdmin(v.person.Handle)}
 }
 
@@ -155,14 +148,14 @@ func (s *server) problem(w http.ResponseWriter, status int, id, heading, detail 
 }
 
 func (s *server) unavailable(w http.ResponseWriter, err error) {
-	s.log.Error("inbox unavailable", "error", err.Error())
+	s.Log.Error("inbox unavailable", "error", err.Error())
 	s.problem(w, http.StatusServiceUnavailable, "unavailable", "Something went wrong", "The inbox could not load. Try again shortly.")
 }
 
 func (s *server) render(w http.ResponseWriter, page string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.pages[page].ExecuteTemplate(w, layouts[page], data); err != nil {
-		s.log.Error("render failed", "page", page, "error", err.Error())
+		s.Log.Error("render failed", "page", page, "error", err.Error())
 	}
 }
 
@@ -179,8 +172,8 @@ func (s *server) parsePages() error {
 		"icon":        icon,
 		"initial":     initial,
 		"avatarClass": avatarClass,
-		"until":       func(t time.Time) string { return until(s.clock.Now(), t) },
-		"ago":         func(t time.Time) string { return ago(s.clock.Now(), t) },
+		"until":       func(t time.Time) string { return until(s.Clock.Now(), t) },
+		"ago":         func(t time.Time) string { return ago(s.Clock.Now(), t) },
 	}
 	s.pages = map[string]*template.Template{}
 	for page := range layouts {

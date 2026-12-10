@@ -124,7 +124,7 @@ func TestSignIn_AStrangerSeesTheNotAMemberPage(t *testing.T) {
 		t.Error("a non-member kept a session")
 	}
 	refused := eventsOfType(oa.AuditEvents(), "session.login_refused")
-	if len(refused) != 1 || refused[0]["code"] != "not_a_member" || refused[0]["tenant"] != "_deployment" {
+	if len(refused) != 1 || refused[0]["code"] != "not_in_policy" || refused[0]["tenant"] != "_deployment" {
 		t.Fatalf("session.login_refused = %v", refused)
 	}
 	if actor, _ := refused[0]["actor"].(map[string]any); actor["kind"] != "oidc_subject" || actor["id"] != "stranger-subject" {
@@ -152,6 +152,22 @@ func TestSignIn_OnlyTheDeploymentsIssuerIsTrusted(t *testing.T) {
 			t.Fatalf("got %d at %s:\n%s", page.Status, page.URL, page.Body)
 		}
 	})
+}
+
+func TestSignIn_ALinkToLoginCannotSignAPersonOut(t *testing.T) {
+	oa := oatest.Start(t, household)
+	b := oa.Browser(t)
+	b.SignIn("alice-subject")
+	// As a link on another site would: a plain top-level GET.
+	if page := b.Get("/login?next=/"); page.URL.Path != "/" || page.Status != http.StatusOK {
+		t.Fatalf("/login while signed in ended at %d %s", page.Status, page.URL)
+	}
+	if signedOut(t, b) {
+		t.Fatal("opening /login signed the Person out")
+	}
+	if n := len(eventsOfType(oa.AuditEvents(), "session.login")); n != 1 {
+		t.Fatalf("%d session.login events, want 1", n)
+	}
 }
 
 func TestSignIn_RecordsSessionEvents(t *testing.T) {
