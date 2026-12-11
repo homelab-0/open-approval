@@ -36,6 +36,15 @@ CREATE TABLE policy_rejections (
     PRIMARY KEY (source, hash)
 );
 
+-- The Tenant each Integration first belonged to. Stored requests, Grants
+-- and claims name only their Integration, so an Integration id never moves
+-- to another Tenant: a Policy that moves one is rejected.
+CREATE TABLE integration_tenants (
+    integration text        PRIMARY KEY,
+    tenant      text        NOT NULL,
+    bound_at    timestamptz NOT NULL
+);
+
 -- The Policy version in force when each was created, for audit. Rows from
 -- before versions were recorded have none.
 ALTER TABLE approval_requests ADD COLUMN policy_version bigint;
@@ -43,6 +52,7 @@ ALTER TABLE decisions ADD COLUMN policy_version bigint;
 ALTER TABLE grants ADD COLUMN policy_version bigint;
 
 -- +goose Down
+DROP TABLE integration_tenants;
 ALTER TABLE grants DROP COLUMN policy_version;
 ALTER TABLE decisions DROP COLUMN policy_version;
 ALTER TABLE approval_requests DROP COLUMN policy_version;

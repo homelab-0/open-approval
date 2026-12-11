@@ -115,6 +115,16 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 				twice := strings.Replace(household, "    bob-assistant:\n      person: bob", "    bob-assistant:\n      person: bob\n    alice-assistant:\n      person: bob", 1)
 				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": twice})
 			}, `mapping key "alice-assistant" already defined`},
+		"one subject for two Persons of a Tenant": {
+			func(t *testing.T, env map[string]string) {
+				twice := strings.Replace(household, "subject: bob-subject", "subject: alice-subject", 1)
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": twice})
+			}, `people.bob: the subject is already a Person in tenant "household"`},
+		"one token hash for two Integrations of a Tenant": {
+			func(t *testing.T, env map[string]string) {
+				twice := strings.Replace(household, "integrations:\n", fmt.Sprintf("integrations:\n  backup:\n    token_sha256: [%q]\n", oatest.Hash(gatewayToken)), 1)
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": twice})
+			}, `reuses a token hash of integration`},
 		"a Tenant in two files": {
 			func(t *testing.T, env map[string]string) {
 				again := strings.ReplaceAll(strings.Replace(neighbours, "tenant: neighbours", "tenant: household", 1), "carol", "dave")

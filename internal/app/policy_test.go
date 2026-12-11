@@ -218,16 +218,13 @@ type configMap struct {
 func newConfigMap(t *testing.T, files map[string]string) *configMap {
 	c := &configMap{t: t, dir: t.TempDir()}
 	c.update(files)
-	for name := range files {
-		if err := os.Symlink(filepath.Join("..data", name), filepath.Join(c.dir, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	return c
 }
 
-// update swaps in new contents atomically, as the kubelet does.
+// update swaps in new contents atomically, as the kubelet does, then links
+// any new file names and unlinks removed ones.
 func (c *configMap) update(files map[string]string) {
+	defer c.link(files)
 	c.n++
 	version := fmt.Sprintf("..2026_03_02_09_00_00.%d", c.n)
 	if err := os.Mkdir(filepath.Join(c.dir, version), 0o700); err != nil {
@@ -244,6 +241,29 @@ func (c *configMap) update(files map[string]string) {
 	}
 	if err := os.Rename(tmp, filepath.Join(c.dir, "..data")); err != nil {
 		c.t.Fatal(err)
+	}
+}
+
+// link makes the top-level symlinks match the file names.
+func (c *configMap) link(files map[string]string) {
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for _, e := range entries {
+		if _, keep := files[e.Name()]; !keep && !strings.HasPrefix(e.Name(), "..") {
+			if err := os.Remove(filepath.Join(c.dir, e.Name())); err != nil {
+				c.t.Fatal(err)
+			}
+		}
+	}
+	for name := range files {
+		if _, err := os.Lstat(filepath.Join(c.dir, name)); err == nil {
+			continue
+		}
+		if err := os.Symlink(filepath.Join("..data", name), filepath.Join(c.dir, name)); err != nil {
+			c.t.Fatal(err)
+		}
 	}
 }
 
@@ -320,6 +340,12 @@ func TestPolicy_AYAMLErrorNeverQuotesASubject(t *testing.T) {
 	// A Person written as a scalar: the decoder would quote the value.
 	writePolicy(t, oa, "tenant.yaml", strings.Replace(household, "  sam:\n    subject: sam-subject", "  sam: sam-subject", 1))
 	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
+	// A value holding a backtick, which the decoder quotes unescaped.
+	writePolicy(t, oa, "tenant.yaml", strings.Replace(household, "  sam:\n    subject: sam-subject", "  sam: x`secret-1", 1))
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 2 })
+	if strings.Contains(oa.Logs(), "secret-1") || strings.Contains(fmt.Sprint(oa.AuditEvents()), "secret-1") {
+		t.Errorf("part of a quoted value was logged or recorded:\n%s", oa.Logs())
+	}
 	// The decoder quotes up to the first seven characters of a value.
 	if strings.Contains(oa.Logs(), "sam-sub") || strings.Contains(fmt.Sprint(oa.AuditEvents()), "sam-sub") {
 		t.Errorf("a Policy subject was logged or recorded:\n%s", oa.Logs())
@@ -354,5 +380,80 @@ func TestPolicy_ARenamedFileKeepsItsTenant(t *testing.T) {
 	}
 	if n := len(eventsOfType(oa.AuditEvents(), "policy.rejected")); n != 0 {
 		t.Errorf("the renamed file was rejected %d times", n)
+	}
+}
+
+const allotmentToken = "oai_test-allotment-token-0123456789abcd"
+
+// allotment is a third Tenant with its own Integration.
+var allotment = fmt.Sprintf(`
+tenant: allotment
+people:
+  erin:
+    subject: erin-subject
+integrations:
+  allotment-gateway:
+    token_sha256: [%q]
+runtimes:
+  allotment-gateway:
+    erin-assistant:
+      person: erin
+rules:
+  - match:
+      action: "fakecrm.*"
+    requirements:
+      - [represented_user]
+`, oatest.Hash(allotmentToken))
+
+func TestPolicy_AnIntegrationNeverMovesToAnotherTenant(t *testing.T) {
+	cm := newConfigMap(t, map[string]string{"household.yaml": household, "neighbours.yaml": neighbours})
+	oa := oatest.Start(t, "", oatest.WithEnv("OA_POLICY_DIR", cm.dir), reloading())
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+
+	// In one swap, the household gives up its gateway and the neighbours
+	// take it, with the same token.
+	without := strings.Replace(household, fmt.Sprintf("integrations:\n  gateway:\n    token_sha256: [%q]\n", oatest.Hash(gatewayToken)), "", 1)
+	without = strings.Replace(without, "runtimes:\n  gateway:\n    alice-assistant:\n      person: alice\n    bob-assistant:\n      person: bob\n    retired-assistant:\n      person: bob\n      enabled: false\n", "", 1)
+	taking := strings.Replace(neighbours, "integrations:\n", fmt.Sprintf("integrations:\n  gateway:\n    token_sha256: [%q]\n", oatest.Hash(gatewayToken)), 1)
+	cm.update(map[string]string{"household.yaml": without, "neighbours.yaml": taking})
+
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
+	ev := eventsOfType(oa.AuditEvents(), "policy.rejected")[0]
+	if ev["tenant"] != "neighbours" || !strings.Contains(ev["reason"].(string), `integration "gateway" belongs to tenant "household"`) {
+		t.Errorf("policy.rejected = %v", ev)
+	}
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 3 })
+	if res := gw.Get("/v1/approval-requests/" + ref.Id.String()); res.Status != http.StatusUnauthorized {
+		t.Errorf("the moved token reading the household's request: %d %s", res.Status, res.Body)
+	}
+}
+
+func TestPolicy_ARenamedFileThatCollidesKeepsItsTenant(t *testing.T) {
+	cm := newConfigMap(t, map[string]string{"household.yaml": household, "neighbours.yaml": neighbours, "allotment.yaml": allotment})
+	oa := oatest.Start(t, "", oatest.WithEnv("OA_POLICY_DIR", cm.dir), reloading())
+
+	// In one swap: the household moves to home.yaml with a Person whose
+	// subject is the neighbours' Carol's, and the allotment changes validly.
+	colliding := strings.Replace(household, "people:\n", "people:\n  dave:\n    subject: carol-subject\n", 1)
+	edited := strings.Replace(allotment, "people:\n", "admins: [erin]\npeople:\n", 1)
+	cm.update(map[string]string{"home.yaml": colliding, "neighbours.yaml": neighbours, "allotment.yaml": edited})
+
+	erin := oa.Browser(t)
+	erin.SignIn("erin-subject")
+	waitFor(t, func() bool { return erin.Get("/policy").Text("version") == "2" })
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
+	// The household keeps its last good version: its Runtime still asks.
+	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+}
+
+func TestPolicy_ARestartCannotMoveAnIntegration(t *testing.T) {
+	oa := oatest.Start(t, household, oatest.WithPolicyFile("neighbours.yaml", neighbours))
+	env := oatest.Env(t, "", oatest.WithDatabase(oa.DatabaseURL), oatest.WithEnv("OA_AUTO_MIGRATE", "false"),
+		oatest.WithPolicyFile("neighbours.yaml", strings.ReplaceAll(neighbours, "other-gateway", "gateway")),
+		oatest.WithPolicyFile("household.yaml", strings.ReplaceAll(household, "gateway", "household-gateway")))
+	code, _, stderr := run(t, env, "serve")
+	if code != 1 || !strings.Contains(stderr, `integration "gateway" belongs to tenant "household"`) {
+		t.Fatalf("serve with a moved Integration: exit %d\n%s", code, stderr)
 	}
 }

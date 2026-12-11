@@ -112,6 +112,12 @@ type IdempotencyKey struct {
 	ExpiresAt   time.Time
 }
 
+type IntegrationTenant struct {
+	Integration string
+	Tenant      string
+	BoundAt     time.Time
+}
+
 type PolicyRejection struct {
 	Source     string
 	Hash       string

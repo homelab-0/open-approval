@@ -32,6 +32,8 @@ func TestProbes_ReadyOnlyWhileTheDatabaseAnswers(t *testing.T) {
 	if err := oa.AsDatabaseAdmin(`ALTER ROLE "` + role + `" NOLOGIN`); err != nil {
 		t.Fatal(err)
 	}
+	// Other tests share the role: restore it however this test ends.
+	t.Cleanup(func() { _ = oa.AsDatabaseAdmin(`ALTER ROLE "` + role + `" LOGIN`) })
 	if err := oa.AsDatabaseAdmin(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1`, role); err != nil {
 		t.Fatal(err)
 	}

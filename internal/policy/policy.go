@@ -304,22 +304,37 @@ func assemble(tenants []*Tenant, deploymentIssuer string) (*Set, map[string][]er
 				errs = append(errs, fmt.Errorf("%s: integration %q is already defined by tenant %q", name, id, other))
 			}
 		}
+		// Each is checked against earlier Tenants and the Tenant's own
+		// entries alike.
+		ownSubjects := map[subjectKey]bool{}
 		for _, h := range sortedKeys(t.people) {
 			p := t.people[h]
 			if p.Issuer == "" {
 				p.Issuer = deploymentIssuer
 				t.people[h] = p
 			}
-			if other, dup := set.bySubject[subjectKey{p.Issuer, p.Subject}]; dup {
-				// Subjects stay out of logs and the audit trail.
-				errs = append(errs, fmt.Errorf("%s: people.%s: the subject is already a Person in tenant %q", name, h, other.tenant.Slug))
+			key := subjectKey{p.Issuer, p.Subject}
+			other, dup := t.Slug, ownSubjects[key]
+			if ref, ok := set.bySubject[key]; ok {
+				other, dup = ref.tenant.Slug, true
 			}
+			if dup {
+				// Subjects stay out of logs and the audit trail.
+				errs = append(errs, fmt.Errorf("%s: people.%s: the subject is already a Person in tenant %q", name, h, other))
+			}
+			ownSubjects[key] = true
 		}
+		ownHashes := map[[sha256.Size]byte]string{}
 		for _, id := range sortedKeys(t.hashes) {
 			for _, h := range t.hashes[id] {
-				if prev, dup := set.byHash[tokenKey(h)]; dup {
-					errs = append(errs, fmt.Errorf("%s: integration %q reuses a token hash of integration %q", name, id, prev.ID))
+				other, dup := ownHashes[tokenKey(h)]
+				if prev, ok := set.byHash[tokenKey(h)]; ok {
+					other, dup = prev.ID, true
 				}
+				if dup {
+					errs = append(errs, fmt.Errorf("%s: integration %q reuses a token hash of integration %q", name, id, other))
+				}
+				ownHashes[tokenKey(h)] = id
 			}
 		}
 		if len(errs) > 0 {
@@ -343,8 +358,10 @@ func assemble(tenants []*Tenant, deploymentIssuer string) (*Set, map[string][]er
 }
 
 // quotedValue is a value the YAML decoder quotes in an error, such as
-// "cannot unmarshal !!str `alice-s...`".
-var quotedValue = regexp.MustCompile("`[^`]*`")
+// "cannot unmarshal !!str `alice-s...`". The value may itself hold
+// backticks, unescaped, so everything from a line's first backtick to its
+// last goes.
+var quotedValue = regexp.MustCompile("`.*`")
 
 // withoutValues is a YAML error without the document's values, which may be
 // Policy subjects: logs and the audit trail never hold those.

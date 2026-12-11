@@ -62,7 +62,15 @@ const keepingInForce = "; keeping the Policy in force"
 func NewLive(ctx context.Context, set *Set, opts LiveOptions) (*Live, error) {
 	l := &Live{opts: opts, logged: map[string]string{}}
 	for _, slug := range sortedKeys(set.tenants) {
-		if err := l.record(ctx, set.tenants[slug]); err != nil {
+		t := set.tenants[slug]
+		moved, err := l.movedIntegrations(ctx, t)
+		if err == nil && len(moved) > 0 {
+			err = errors.Join(moved...)
+		}
+		if err == nil {
+			err = l.record(ctx, t)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -127,6 +135,12 @@ func (l *Live) reload(ctx context.Context) {
 		if len(errs) == 0 && p != nil && t.Slug != p.Slug {
 			errs = []error{fmt.Errorf("%s: tenant %q can't become %q while running; restart to rename it", filepath.Base(f), p.Slug, t.Slug)}
 		}
+		if len(errs) == 0 {
+			if errs, err = l.movedIntegrations(ctx, t); err != nil {
+				l.opts.Log.Error("policy reload failed"+keepingInForce, "error", err.Error())
+				return
+			}
+		}
 		if len(errs) > 0 {
 			l.reject(ctx, f, hash, errs, p)
 			keep(f)
@@ -134,21 +148,31 @@ func (l *Live) reload(ctx context.Context) {
 		}
 		changed = append(changed, t)
 	}
-	moved := map[string]bool{}
+	inChanged := map[string]bool{}
 	for _, t := range changed {
-		moved[t.Slug] = true
+		inChanged[t.Slug] = true
 	}
+	// A Tenant whose file moved is replaced by its new file, or falls back
+	// to its last good version if that is rejected.
+	movedFrom := map[string]*Tenant{}
 	for _, src := range sortedKeys(prev) {
 		switch {
 		case seen[src]:
-		case moved[prev[src].Slug]:
+		case inChanged[prev[src].Slug]:
 			l.opts.Log.Info("policy file moved", "tenant", prev[src].Slug, "from", src)
+			movedFrom[prev[src].Slug] = prev[src]
 		default:
 			l.opts.Log.Warn("policy file is missing; keeping its last good version", "source", src)
 			keep(src)
 		}
 	}
-	set, loaded := l.assembleChanges(ctx, unchanged, changed, prev)
+	lastGood := func(t *Tenant) *Tenant {
+		if p := prev[t.version.Source]; p != nil {
+			return p
+		}
+		return movedFrom[t.Slug]
+	}
+	set, loaded := l.assembleChanges(ctx, unchanged, changed, lastGood)
 	if len(loaded) == 0 {
 		return
 	}
@@ -165,8 +189,8 @@ func (l *Live) reload(ctx context.Context) {
 
 // assembleChanges builds a Set from the unchanged Tenants and the changed
 // ones that fit beside them. A changed Tenant that collides is rejected and
-// keeps its last good version. It returns the changes that went in.
-func (l *Live) assembleChanges(ctx context.Context, unchanged, changed []*Tenant, prev map[string]*Tenant) (*Set, []*Tenant) {
+// falls back to lastGood, if it had one. It returns the changes that went in.
+func (l *Live) assembleChanges(ctx context.Context, unchanged, changed []*Tenant, lastGood func(*Tenant) *Tenant) (*Set, []*Tenant) {
 	for {
 		set, rejected := assemble(append(append([]*Tenant{}, unchanged...), changed...), l.opts.DeploymentIssuer)
 		if len(rejected) == 0 {
@@ -180,8 +204,9 @@ func (l *Live) assembleChanges(ctx context.Context, unchanged, changed []*Tenant
 				fits = append(fits, t)
 				continue
 			}
-			l.reject(ctx, src, t.version.Hash, errs, prev[src])
-			if p := prev[src]; p != nil {
+			p := lastGood(t)
+			l.reject(ctx, src, t.version.Hash, errs, p)
+			if p != nil {
 				unchanged = append(unchanged, p)
 			}
 		}
@@ -231,6 +256,23 @@ func (l *Live) reject(ctx context.Context, source, hash string, errs []error, pr
 	}
 }
 
+// movedIntegrations reports each of the Tenant's Integrations that already
+// belongs to another Tenant.
+func (l *Live) movedIntegrations(ctx context.Context, t *Tenant) ([]error, error) {
+	rows, err := db.New(l.opts.Pool).IntegrationTenants(ctx, sortedKeys(t.integrations))
+	if err != nil {
+		return nil, err
+	}
+	var errs []error
+	for _, r := range rows {
+		if r.Tenant != t.Slug {
+			errs = append(errs, fmt.Errorf("%s: integration %q belongs to tenant %q; an Integration never moves to another Tenant",
+				filepath.Base(t.version.Source), r.Integration, r.Tenant))
+		}
+	}
+	return errs, nil
+}
+
 // flatten lists every Tenant's problems, in source order.
 func flatten(m map[string][]error) []error {
 	var out []error
@@ -254,6 +296,11 @@ func (l *Live) record(ctx context.Context, t *Tenant) error {
 		q := db.New(tx)
 		if err := q.LockPolicyTenant(ctx, t.Slug); err != nil {
 			return err
+		}
+		for _, id := range sortedKeys(t.integrations) {
+			if err := q.BindIntegration(ctx, db.BindIntegrationParams{Integration: id, Tenant: t.Slug, BoundAt: l.opts.Clock.Now()}); err != nil {
+				return err
+			}
 		}
 		row, err := q.FindPolicyVersion(ctx, db.FindPolicyVersionParams{Tenant: t.Slug, Hash: v.Hash})
 		if err == nil {

@@ -10,6 +10,24 @@ import (
 	"time"
 )
 
+const bindIntegration = `-- name: BindIntegration :exec
+INSERT INTO integration_tenants (integration, tenant, bound_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (integration) DO NOTHING
+`
+
+type BindIntegrationParams struct {
+	Integration string
+	Tenant      string
+	BoundAt     time.Time
+}
+
+// Binds an Integration to its first Tenant; a later binding changes nothing.
+func (q *Queries) BindIntegration(ctx context.Context, arg BindIntegrationParams) error {
+	_, err := q.db.Exec(ctx, bindIntegration, arg.Integration, arg.Tenant, arg.BoundAt)
+	return err
+}
+
 const findPolicyVersion = `-- name: FindPolicyVersion :one
 SELECT tenant, version, hash, source, document, loaded_at FROM policy_versions WHERE tenant = $1 AND hash = $2
 `
@@ -88,6 +106,30 @@ func (q *Queries) InsertPolicyVersion(ctx context.Context, arg InsertPolicyVersi
 		&i.LoadedAt,
 	)
 	return i, err
+}
+
+const integrationTenants = `-- name: IntegrationTenants :many
+SELECT integration, tenant, bound_at FROM integration_tenants WHERE integration = ANY($1::text[])
+`
+
+func (q *Queries) IntegrationTenants(ctx context.Context, integrations []string) ([]IntegrationTenant, error) {
+	rows, err := q.db.Query(ctx, integrationTenants, integrations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IntegrationTenant
+	for rows.Next() {
+		var i IntegrationTenant
+		if err := rows.Scan(&i.Integration, &i.Tenant, &i.BoundAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockPolicyTenant = `-- name: LockPolicyTenant :exec
