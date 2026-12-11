@@ -258,7 +258,7 @@ type Digest struct {
 // DigestVersion defines model for Digest.Version.
 type DigestVersion int
 
-// GrantShape `exact` authorizes one exact call (its digest); `named` an action,
+// GrantShape `exact` authorizes one exact Invocation (its digest); `named` an action,
 // once or repeatedly; `lease` a service's actions up to a Permission
 // ceiling for a time.
 type GrantShape string
@@ -268,7 +268,7 @@ type GrantSummary struct {
 	ExpiresAt time.Time          `json:"expires_at"`
 	Id        openapi_types.UUID `json:"id"`
 
-	// Shape `exact` authorizes one exact call (its digest); `named` an action,
+	// Shape `exact` authorizes one exact Invocation (its digest); `named` an action,
 	// once or repeatedly; `lease` a service's actions up to a Permission
 	// ceiling for a time.
 	Shape GrantShape `json:"shape"`
@@ -316,9 +316,9 @@ type Problem struct {
 	ApprovalRequest *ApprovalRequestRef `json:"approval_request,omitempty"`
 
 	// Code The closed set of problem codes. The first ten are the decisions and
-	// refusals an Integration acts on; the rest describe calls the service
-	// could not take: malformed, unauthenticated, unknown, or conflicting
-	// with an earlier call.
+	// refusals an Integration acts on; the rest describe API requests the
+	// service could not take: malformed, unauthenticated, unknown, or
+	// conflicting with an earlier one.
 	Code        ProblemCode `json:"code"`
 	DeniedUntil *time.Time  `json:"denied_until,omitempty"`
 	Detail      *string     `json:"detail,omitempty"`
@@ -331,9 +331,9 @@ type Problem struct {
 }
 
 // ProblemCode The closed set of problem codes. The first ten are the decisions and
-// refusals an Integration acts on; the rest describe calls the service
-// could not take: malformed, unauthenticated, unknown, or conflicting
-// with an earlier call.
+// refusals an Integration acts on; the rest describe API requests the
+// service could not take: malformed, unauthenticated, unknown, or
+// conflicting with an earlier one.
 type ProblemCode string
 
 // ReportedOutcome defines model for ReportedOutcome.

@@ -35,3 +35,6 @@ FOR UPDATE;
 UPDATE authorizations
 SET outcome = @outcome, outcome_at = @now::timestamptz
 WHERE id = @id;
+
+-- name: GetGrant :one
+SELECT * FROM grants WHERE id = @id;

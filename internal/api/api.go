@@ -131,21 +131,29 @@ func matchRoute(router routers.Router, next http.Handler) http.Handler {
 
 func validate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m := r.Context().Value(routeKey{}).(matchedRoute)
-		err := openapi3filter.ValidateRequest(r.Context(), &openapi3filter.RequestValidationInput{
-			Request: r, PathParams: m.params, Route: m.route,
-			Options: &openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
-		})
-		if err != nil {
-			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", validationDetail(err), nil)
-			return
-		}
-		if bodyHasNUL(r) {
-			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", "Strings must not contain U+0000.", nil)
+		if problem := checkRequest(r); problem != "" {
+			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", problem, nil)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// checkRequest checks the request against the API contract, leaving its
+// body readable. It returns what is wrong, or "".
+func checkRequest(r *http.Request) string {
+	m := r.Context().Value(routeKey{}).(matchedRoute)
+	err := openapi3filter.ValidateRequest(r.Context(), &openapi3filter.RequestValidationInput{
+		Request: r, PathParams: m.params, Route: m.route,
+		Options: &openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
+	})
+	switch {
+	case err != nil:
+		return validationDetail(err)
+	case bodyHasNUL(r):
+		return "Strings must not contain U+0000."
+	}
+	return ""
 }
 
 // bodyHasNUL reports whether any string in the JSON body holds U+0000, which
@@ -203,21 +211,15 @@ func validationDetail(err error) string {
 	return "The request does not match the API contract."
 }
 
-func (s *server) Authorize(w http.ResponseWriter, r *http.Request, params gen.AuthorizeParams) {
+func (s *server) Authorize(w http.ResponseWriter, r *http.Request, _ gen.AuthorizeParams) {
 	var body gen.AuthorizeRequest
 	if !decode(w, r, &body) {
 		return
 	}
-	integ, inv := integrationFrom(r.Context()), toInvocation(body.Invocation)
-	// Wait first, holding nothing, then authorize in the request's own
-	// transaction, which commits with the Idempotency-Key's stored response.
-	if wait := waitFor(params.Wait); wait > 0 {
-		if err := s.Service.AwaitDecision(r.Context(), integ, inv, wait); err != nil && r.Context().Err() == nil {
-			s.writeError(w, r, err)
-			return
-		}
-	}
-	auth, err := s.Service.Authorize(r.Context(), integ, inv)
+	// Any wait already happened, before the Idempotency-Key was claimed (see
+	// awaitBeforeClaim). This runs in the key's transaction, so the Grant's
+	// consumption commits together with the stored response.
+	auth, err := s.Service.Authorize(r.Context(), integrationFrom(r.Context()), toInvocation(body.Invocation))
 	if err != nil {
 		s.writeError(w, r, err)
 		return

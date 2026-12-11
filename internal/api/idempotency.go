@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/httpx"
 	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
@@ -63,6 +66,14 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 		integ := integrationFrom(r.Context()).ID
 		ctx := r.Context()
 
+		// A key already answered replays at once, without waiting or acting.
+		if stored, err := db.New(s.Pool).GetIdempotencyKey(ctx, db.GetIdempotencyKeyParams{Integration: integ, Key: key}); err == nil &&
+			stored.Status != nil && s.Clock.Now().Before(stored.ExpiresAt) {
+			replay(w, stored, hash)
+			return
+		}
+		s.awaitBeforeClaim(r, body)
+
 		tx, err := s.Pool.Begin(ctx)
 		if err != nil {
 			s.unavailable(w, r, "idempotency store failed", err)
@@ -84,16 +95,8 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 		case err != nil:
 			s.unavailable(w, r, "idempotency store failed", err)
 			return
-		case !claimed && !bytes.Equal(stored.RequestHash, hash):
-			httpx.WriteProblem(w, http.StatusConflict, "idempotency_conflict", "This Idempotency-Key was already used for a different request.", nil)
-			return
 		case !claimed:
-			if stored.ContentType != nil {
-				w.Header().Set("Content-Type", *stored.ContentType)
-			}
-			w.Header().Set("Idempotent-Replayed", "true")
-			w.WriteHeader(int(*stored.Status))
-			_, _ = w.Write(stored.Body)
+			replay(w, stored, hash)
 			return
 		}
 
@@ -124,6 +127,51 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 		w.WriteHeader(rec.status)
 		_, _ = w.Write(rec.body.Bytes())
 	})
+}
+
+// replay answers with a completed request's stored response, or 409 if the
+// key was used for a different request.
+func replay(w http.ResponseWriter, stored db.IdempotencyKey, hash []byte) {
+	if !bytes.Equal(stored.RequestHash, hash) {
+		httpx.WriteProblem(w, http.StatusConflict, "idempotency_conflict", "This Idempotency-Key was already used for a different request.", nil)
+		return
+	}
+	if stored.ContentType != nil {
+		w.Header().Set("Content-Type", *stored.ContentType)
+	}
+	w.Header().Set("Idempotent-Replayed", "true")
+	w.WriteHeader(int(*stored.Status))
+	_, _ = w.Write(stored.Body)
+}
+
+// awaitBeforeClaim lets an Authorization that asks to wait do its waiting
+// before its key is claimed: a claimed key holds a transaction, and so a
+// database connection, and long-polls holding those could use up the pool.
+// The wait opens (or finds) the Approval Request in a transaction of its own
+// and polls for a Decision; the Authorization then runs as usual. A request
+// the contract rejects doesn't wait: the handler answers it.
+func (s *server) awaitBeforeClaim(r *http.Request, body []byte) {
+	m := r.Context().Value(routeKey{}).(matchedRoute)
+	wait, err := strconv.Atoi(r.URL.Query().Get("wait"))
+	if m.route.Operation.OperationID != "authorize" || err != nil || wait <= 0 {
+		return
+	}
+	defer func() { r.Body = io.NopCloser(bytes.NewReader(body)) }()
+	if checkRequest(r) != "" {
+		return
+	}
+	var req gen.AuthorizeRequest
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil {
+		return
+	}
+	ctx := r.Context()
+	err = s.Service.AwaitDecision(ctx, integrationFrom(ctx), toInvocation(req.Invocation), time.Duration(wait)*time.Second)
+	if err != nil && ctx.Err() == nil {
+		// The Authorization that follows meets the same trouble and answers it.
+		s.Log.Warn("waiting for a decision failed", "request_id", httpx.RequestID(ctx), "error", err.Error())
+	}
 }
 
 // claimKey inserts the key's claim in tx, waiting for any in-flight request

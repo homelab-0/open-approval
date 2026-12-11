@@ -132,17 +132,17 @@ func (t *Tenant) Eligible(action, representedUser, handle string) bool {
 }
 
 // Unmet counts the Review Requirements for the action that none of the
-// approvers meets under the current Policy, so an approval counts only while
-// its Reviewer is still eligible. An action no rule matches has nothing left
+// Reviewers who approved meets under the current Policy, so an approval
+// counts only while its Reviewer is still eligible. An action no rule matches has nothing left
 // to meet and can't be approved: it reports -1.
-func (t *Tenant) Unmet(action, representedUser string, approvers []string) int {
+func (t *Tenant) Unmet(action, representedUser string, approved []string) int {
 	ev, ok := t.Evaluate(action)
 	if !ok {
 		return -1
 	}
 	unmet := 0
 	for _, req := range ev.Requirements {
-		if !slices.ContainsFunc(approvers, func(h string) bool { return req.satisfiedBy(representedUser, h) }) {
+		if !slices.ContainsFunc(approved, func(h string) bool { return req.satisfiedBy(representedUser, h) }) {
 			unmet++
 		}
 	}

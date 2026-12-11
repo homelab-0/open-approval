@@ -2,9 +2,13 @@ package approval
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/homelab-0/open-approval/internal/policy"
 	"github.com/homelab-0/open-approval/internal/store/db"
@@ -114,14 +118,10 @@ func summarize(tenant *policy.Tenant, row db.ApprovalRequest, decisions []db.Dec
 		Requirements: int(row.RequirementCount), State: toRequest(row, now).State,
 		ExpiresAt: row.ExpiresAt, DecidedAt: row.DecidedAt,
 	}
-	var approvers []string
 	for _, d := range decisions {
 		sum.Decisions = append(sum.Decisions, toDecision(d))
-		if d.Verdict == string(Approve) {
-			approvers = append(approvers, d.Reviewer)
-		}
 	}
-	if unmet := tenant.Unmet(row.ActionID, sum.RepresentedUser, approvers); unmet >= 0 {
+	if unmet := tenant.Unmet(row.ActionID, sum.RepresentedUser, approvedBy(decisions)); unmet >= 0 {
 		sum.Approvals = max(sum.Requirements-unmet, 0)
 	}
 	return sum
@@ -134,4 +134,65 @@ func decidedBy(decisions []Decision, handle string) bool {
 		}
 	}
 	return false
+}
+
+// Detail is everything the request page shows about an Approval Request.
+type Detail struct {
+	Summary
+	Digest             Digest
+	AccountID          string
+	AccountVerified    bool
+	ActionDescription  string
+	DeclaredPermission string
+	Resource           string
+	Preview            []PreviewEntry
+	CreatedAt          time.Time
+	Grant              *Grant
+	// CanDecide is whether the viewer may decide it now.
+	CanDecide bool
+}
+
+// Detail returns one of the Tenant's Approval Requests for the Person, or
+// ErrNotFound if they may not see it.
+func (s *Service) Detail(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID) (Detail, error) {
+	q := db.New(s.pool)
+	row, err := q.GetTenantRequest(ctx, db.GetTenantRequestParams{ID: id, Tenant: tenant.Slug})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Detail{}, ErrNotFound
+	}
+	if err != nil {
+		return Detail{}, err
+	}
+	rep := deref(row.RepresentedUser)
+	if !tenant.CanSee(row.ActionID, rep, handle) {
+		return Detail{}, ErrNotFound
+	}
+	decisions, err := q.ListDecisions(ctx, id)
+	if err != nil {
+		return Detail{}, err
+	}
+	now := s.clock.Now()
+	d := Detail{
+		Summary:            summarize(tenant, row, decisions, now),
+		Digest:             Digest{Version: int(row.DigestVersion), Value: row.Digest},
+		AccountID:          row.AccountID,
+		AccountVerified:    row.AccountVerified,
+		ActionDescription:  deref(row.ActionDescription),
+		DeclaredPermission: deref(row.DeclaredPermission),
+		Resource:           deref(row.Resource),
+		CreatedAt:          row.CreatedAt,
+	}
+	if err := json.Unmarshal(row.Preview, &d.Preview); err != nil {
+		return Detail{}, fmt.Errorf("preview of request %s: %w", id, err)
+	}
+	d.CanDecide = d.State == StatePending && !decidedBy(d.Decisions, handle) && tenant.Eligible(row.ActionID, rep, handle)
+	if d.Grant, err = requestGrant(ctx, q, id, now); err != nil {
+		return Detail{}, err
+	}
+	return d, nil
+}
+
+// toDecision presents a stored Decision.
+func toDecision(d db.Decision) Decision {
+	return Decision{Reviewer: d.Reviewer, Verdict: Verdict(d.Verdict), Shape: Shape(deref(d.Shape)), Via: d.Via, DecidedAt: d.DecidedAt}
 }

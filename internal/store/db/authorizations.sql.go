@@ -94,6 +94,37 @@ func (q *Queries) ConsumeGrant(ctx context.Context, arg ConsumeGrantParams) (uui
 	return id, err
 }
 
+const getGrant = `-- name: GetGrant :one
+SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at FROM grants WHERE id = $1
+`
+
+func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
+	row := q.db.QueryRow(ctx, getGrant, id)
+	var i Grant
+	err := row.Scan(
+		&i.ID,
+		&i.Tenant,
+		&i.Integration,
+		&i.RuntimeID,
+		&i.RepresentedUser,
+		&i.ApprovalRequestID,
+		&i.Shape,
+		&i.ConnectionID,
+		&i.AccountID,
+		&i.ActionPattern,
+		&i.Resource,
+		&i.Ceiling,
+		&i.DigestVersion,
+		&i.Digest,
+		&i.OneTime,
+		&i.State,
+		&i.IssuedAt,
+		&i.ExpiresAt,
+		&i.ConsumedAt,
+	)
+	return i, err
+}
+
 const insertAuthorization = `-- name: InsertAuthorization :one
 INSERT INTO authorizations (
     id, tenant, integration, runtime_id, grant_id, action_id, permission,

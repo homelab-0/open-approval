@@ -128,6 +128,8 @@ type viewerView struct {
 type soloPage struct {
 	Title, ID, Heading, Detail string
 	Issuer, Subject            string
+	// Back, if set, is the request a refused Decision was for.
+	Back string
 }
 
 func (s *server) inboxPage(w http.ResponseWriter, r *http.Request, v *viewer) {
@@ -185,13 +187,18 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, v *viewer) {
 		return
 	}
 	err = s.Service.Decide(r.Context(), v.tenant, v.person.Handle, id, verdict, shape)
+	back := "/requests/" + id.String()
+	var late *approval.NotPendingError
 	switch {
-	case err == nil, errors.Is(err, approval.ErrNotPending), errors.Is(err, approval.ErrAlreadyDecided):
-		// A repeated or late submission changes nothing; the page shows
-		// where the request stands.
-		http.Redirect(w, r, "/requests/"+id.String(), http.StatusSeeOther) //nolint:gosec // a local path built from a parsed UUID
+	case err == nil, errors.Is(err, approval.ErrAlreadyDecided):
+		// A repeated submission changes nothing; the page shows the Decision.
+		http.Redirect(w, r, back, http.StatusSeeOther) //nolint:gosec // a local path built from a parsed UUID
+	case errors.As(err, &late):
+		s.refused(w, http.StatusConflict, "not-pending", "This request is no longer pending",
+			"It was "+strings.ToLower(stateLabel(late.State))+" before your Decision arrived. Nothing was decided.", back)
 	case errors.Is(err, approval.ErrNotEligible):
-		s.problem(w, http.StatusForbidden, "not-eligible", "You can't decide this request", "Under the current Policy you aren't one of its Reviewers. Nothing was decided.")
+		s.refused(w, http.StatusForbidden, "not-eligible", "You can't decide this request",
+			"Under the current Policy you aren't one of its Reviewers. Nothing was decided.", back)
 	case errors.Is(err, approval.ErrNotFound):
 		s.notFound(w)
 	default:
@@ -220,6 +227,12 @@ func (v *viewer) view() viewerView {
 func (s *server) problem(w http.ResponseWriter, status int, id, heading, detail string) {
 	w.WriteHeader(status)
 	s.render(w, "problem", soloPage{Title: heading, ID: id, Heading: heading, Detail: detail})
+}
+
+// refused answers a Decision that was refused, linking back to its request.
+func (s *server) refused(w http.ResponseWriter, status int, id, heading, detail, back string) {
+	w.WriteHeader(status)
+	s.render(w, "problem", soloPage{Title: heading, ID: id, Heading: heading, Detail: detail, Back: back})
 }
 
 func (s *server) unavailable(w http.ResponseWriter, err error) {

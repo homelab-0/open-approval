@@ -26,7 +26,7 @@ var ErrOutcomeReported = errors.New("outcome already reported")
 
 // ReportOutcome records the Outcome of one of the Integration's claims. A
 // read has no claim, so it is ErrNotFound. Reporting never restores the Grant
-// the call used.
+// the Invocation used.
 func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, id uuid.UUID, outcome Outcome) error {
 	return s.inTx(ctx, func(q *db.Queries) error {
 		claim, err := q.LockClaim(ctx, db.LockClaimParams{ID: id, Integration: integ.ID})
@@ -39,6 +39,10 @@ func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, 
 		if claim.Outcome != nil {
 			return ErrOutcomeReported
 		}
+		g, err := q.GetGrant(ctx, claim.GrantID)
+		if err != nil {
+			return err
+		}
 		now := s.clock.Now()
 		if err := q.RecordOutcome(ctx, db.RecordOutcomeParams{ID: id, Outcome: (*string)(&outcome), Now: now}); err != nil {
 			return err
@@ -46,9 +50,12 @@ func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, 
 		return audit.Append(ctx, q, audit.Event{
 			Tenant: claim.Tenant, Type: audit.OutcomeReported, OccurredAt: now,
 			Actor:     audit.Actor{Kind: audit.ActorIntegration, ID: integ.ID},
-			Requester: claim.RuntimeID, Integration: claim.Integration,
-			GrantID: &claim.GrantID, AuthorizationID: &claim.ID,
-			Scope:  &audit.Scope{Action: claim.ActionID, Permission: claim.Permission},
+			Requester: claim.RuntimeID, RepresentedUser: deref(g.RepresentedUser), Integration: claim.Integration,
+			ApprovalRequestID: &g.ApprovalRequestID, GrantID: &claim.GrantID, AuthorizationID: &claim.ID,
+			Scope: &audit.Scope{
+				Connection: g.ConnectionID, Account: g.AccountID, Resource: deref(g.Resource),
+				Action: claim.ActionID, Permission: claim.Permission,
+			},
 			Digest: &audit.Digest{Version: int(claim.DigestVersion), Value: claim.Digest},
 			Data:   map[string]string{"outcome": string(outcome)},
 		})

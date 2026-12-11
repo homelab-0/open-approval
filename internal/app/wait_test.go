@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
+	"github.com/homelab-0/open-approval/internal/testsupport/pgtest"
 )
 
 // approveFromInbox waits for a request to need Alice, then approves it.
@@ -82,5 +84,33 @@ func TestWait_StatusReturnsOnceTheRequestIsDecided(t *testing.T) {
 	res.JSON(t, &got)
 	if res.Status != http.StatusOK || got.State != gen.Approved || got.Grant == nil {
 		t.Fatalf("status after waiting: %d %s", res.Status, res.Body)
+	}
+}
+
+func TestWait_WaitingCallsDoNotStarveTheService(t *testing.T) {
+	url := pgtest.NewDatabase(t)
+	sep := "?"
+	if strings.Contains(url, "?") {
+		sep = "&"
+	}
+	oa := oatest.Start(t, household, oatest.WithDatabase(url+sep+"pool_max_conns=2"))
+	gw := oa.Integration(gatewayToken)
+
+	// Twice as many long-polls as the service has database connections.
+	waiting := make(chan *oatest.Response, 4)
+	for i := range cap(waiting) {
+		go func() {
+			waiting <- gw.Post("/v1/authorizations?wait=3", map[string]any{"invocation": invocation("alice-assistant", fmt.Sprintf("wait-%d", i))}, fmt.Sprintf("w%d", i))
+		}()
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	start := time.Now()
+	pendingRef(t, authorize(gw, "alice-assistant", "dana-email", "k2"))
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("a call waited %s behind long-polls", took.Round(time.Second))
+	}
+	for range cap(waiting) {
+		pendingRef(t, <-waiting)
 	}
 }

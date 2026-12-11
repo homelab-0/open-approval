@@ -182,6 +182,39 @@ func TestAcceptance_OnlyAnEligibleReviewerCanDecide(t *testing.T) {
 	assertPending(t, oa.Integration(gatewayToken), ref)
 }
 
+func TestDecide_ALateDecisionIsRefusedAndSaysWhy(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+	alice := oa.Browser(t)
+	alice.SignIn("alice-subject")
+	form := url.Values{"verdict": {"approve"}, "shape": {"exact"}}
+
+	// Alice's page stayed open past the request's expiry.
+	oa.Clock.Advance(61 * time.Minute)
+	page := alice.PostForm(requestPath(ref)+"/decision", form, oatest.PublicURL)
+	if page.Status != http.StatusConflict || !page.Has("not-pending") || !strings.Contains(page.Text("not-pending"), "expired") {
+		t.Fatalf("a decision on an expired request: %d %q", page.Status, page.Text("not-pending"))
+	}
+	if n := len(eventsOfType(oa.AuditEvents(), "decision.recorded")); n != 0 {
+		t.Fatalf("%d Decisions were recorded", n)
+	}
+	refused := eventsOfType(oa.AuditEvents(), "decision.refused")
+	if len(refused) != 1 || refused[0]["reviewer"] != "alice" || refused[0]["code"] != "not_pending" {
+		t.Fatalf("decision.refused events = %v", refused)
+	}
+
+	// Submitting your own Decision twice is no refusal: the page shows it.
+	ref = pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k2"))
+	decide(t, oa, "alice-subject", ref, "approve")
+	if page := alice.PostForm(requestPath(ref)+"/decision", form, oatest.PublicURL); page.Status != http.StatusOK || page.Text("state") != "Approved" {
+		t.Fatalf("a repeated decision: %d, state %q", page.Status, page.Text("state"))
+	}
+	if n := len(eventsOfType(oa.AuditEvents(), "decision.refused")); n != 1 {
+		t.Fatalf("a repeated decision was refused: %d refusals", n)
+	}
+}
+
 func assertPending(t *testing.T, gw *oatest.Client, ref *gen.ApprovalRequestRef) {
 	t.Helper()
 	var status gen.ApprovalRequest
@@ -283,6 +316,21 @@ func TestAuthorize_AReadGetsNoClaim(t *testing.T) {
 	}
 	// The Grant was still for one call.
 	pendingRef(t, gw.Post("/v1/authorizations", body, "k3"))
+}
+
+func TestAuthorize_AnApprovedWriteRedeclaredAsAReadStillGetsAClaim(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+	decide(t, oa, "alice-subject", ref, "approve")
+
+	// The same input, now declared a read: it is still the write approved.
+	inv := invocation("alice-assistant", "dana-phone")
+	inv["action"].(map[string]any)["declared_permission"] = "read"
+	a := allowed(t, gw.Post("/v1/authorizations", map[string]any{"invocation": inv}, "k2"))
+	if a.OutcomeDueBy == nil {
+		t.Error("the approved write dispatched with no claim on its Outcome")
+	}
 }
 
 func hasClass(class string) func(*html.Node) bool {
@@ -456,6 +504,12 @@ func TestAudit_AnApprovalAndItsUseAreRecorded(t *testing.T) {
 		case "grant.consumed", "authorization.allowed", "outcome.reported":
 			if e["grant_id"] != grantID || e["authorization_id"] != claim.Id.String() {
 				t.Errorf("%s does not name the Grant and the Authorization: %v", e["type"], e)
+			}
+			scope, _ := e["scope"].(map[string]any)
+			if e["represented_user"] != "alice" || e["approval_request_id"] != ref.Id.String() ||
+				scope["connection"] != "conn-household-crm" || scope["account"] != "acct-42" ||
+				scope["action"] != "fakecrm.contacts.update" || scope["permission"] != "write" {
+				t.Errorf("%s does not say whose call it was, or where it went: %v", e["type"], e)
 			}
 		}
 	}

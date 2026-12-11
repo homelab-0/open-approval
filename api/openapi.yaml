@@ -25,16 +25,16 @@ paths:
       operationId: authorize
       summary: Authorize an Invocation immediately before dispatch
       description: |
-        When a Grant covers the Invocation, the call is authorized. For a
-        write or destructive Invocation the answer carries `outcome_due_by`:
-        report whether the call ran before then. A one-time Grant is used up
-        by the call.
+        When a Grant covers the Invocation, it is authorized. For a write or
+        destructive Invocation the answer carries `outcome_due_by`: report
+        its Outcome before then. A one-time Grant is used up by the
+        Invocation it authorizes.
 
         When no Grant covers the Invocation, this opens an Approval Request
         (or returns the pending one for the same Runtime and digest) and
         answers 403 `approval_pending` with the request in the
         `approval_request` extension. With `wait`, an approval during the
-        wait authorizes the call within the same request.
+        wait authorizes the Invocation within the same API request.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/Wait"
@@ -64,8 +64,8 @@ paths:
       summary: Report whether an authorized write ran
       description: |
         Records the Outcome of a write or destructive Invocation the service
-        authorized (a claim). A read has no claim to report. `not-executed`
-        never restores the Grant the call used. Once an Outcome is recorded,
+        authorized. A read has no Outcome to report. `not-executed` never
+        restores the Grant the Invocation used. Once an Outcome is recorded,
         another report is refused with 409 `outcome_reported`.
       parameters:
         - name: id
@@ -384,7 +384,7 @@ components:
     GrantShape:
       type: string
       description: |
-        `exact` authorizes one exact call (its digest); `named` an action,
+        `exact` authorizes one exact Invocation (its digest); `named` an action,
         once or repeatedly; `lease` a service's actions up to a Permission
         ceiling for a time.
       enum: [exact, named, lease]
@@ -406,9 +406,9 @@ components:
       type: string
       description: |
         The closed set of problem codes. The first ten are the decisions and
-        refusals an Integration acts on; the rest describe calls the service
-        could not take: malformed, unauthenticated, unknown, or conflicting
-        with an earlier call.
+        refusals an Integration acts on; the rest describe API requests the
+        service could not take: malformed, unauthenticated, unknown, or
+        conflicting with an earlier one.
       enum:
         - approval_pending
         - approval_denied

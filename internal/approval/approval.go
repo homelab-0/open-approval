@@ -281,17 +281,22 @@ func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth
 	if err != nil {
 		return auth, false, err
 	}
-	perm := EffectivePermission(a.inv.Action.DeclaredPermission)
 	for _, g := range grants {
+		perm := EffectivePermission(a.inv.Action.DeclaredPermission)
+		if g.Digest != nil {
+			// An exact Grant authorizes the very Invocation approved, at the
+			// Permission it was approved at, however it is declared now.
+			perm = Permission(g.Ceiling)
+		}
 		if g.OneTime {
 			_, err := q.ConsumeGrant(ctx, db.ConsumeGrantParams{ID: g.ID, Now: a.now})
 			if errors.Is(err, pgx.ErrNoRows) {
-				continue // used up by a concurrent call
+				continue // used up by a concurrent Invocation
 			}
 			if err != nil {
 				return auth, false, err
 			}
-			g.State = "consumed"
+			g.State = string(GrantConsumed)
 		}
 		row := db.InsertAuthorizationParams{
 			ID: uuid.Must(uuid.NewV7()), Tenant: a.integ.Tenant.Slug, Integration: a.integ.ID,
@@ -306,17 +311,17 @@ func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth
 		if _, err := q.InsertAuthorization(ctx, row); err != nil {
 			return auth, false, err
 		}
+		types := []audit.EventType{audit.AuthorizationAllowed}
 		if g.OneTime {
-			ev := a.event(audit.GrantConsumed)
-			ev.GrantID, ev.AuthorizationID = &g.ID, &row.ID
+			types = []audit.EventType{audit.GrantConsumed, audit.AuthorizationAllowed}
+		}
+		for _, typ := range types {
+			ev := a.event(typ)
+			ev.ApprovalRequestID, ev.GrantID, ev.AuthorizationID = &g.ApprovalRequestID, &g.ID, &row.ID
+			ev.Scope.Permission = row.Permission
 			if err := audit.Append(ctx, q, ev); err != nil {
 				return auth, false, err
 			}
-		}
-		ev := a.event(audit.AuthorizationAllowed)
-		ev.GrantID, ev.AuthorizationID = &g.ID, &row.ID
-		if err := audit.Append(ctx, q, ev); err != nil {
-			return auth, false, err
 		}
 		return Authorization{ID: row.ID, Grant: *toGrant(g, a.now), OutcomeDueBy: row.OutcomeDueBy}, true, nil
 	}
@@ -339,6 +344,8 @@ func covers(g db.Grant, inv Invocation, perm Permission) bool {
 	return true
 }
 
+// actionMatches reports whether an action id matches a Grant's action
+// pattern: an exact id, or "<service>.*".
 func actionMatches(pattern, action string) bool {
 	if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
 		return strings.HasPrefix(action, prefix)
@@ -346,6 +353,7 @@ func actionMatches(pattern, action string) bool {
 	return pattern == action
 }
 
+// rank orders Permissions: read < write < destructive.
 func rank(p Permission) int {
 	switch p {
 	case Read:
@@ -443,7 +451,7 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 		return err
 	}
 	for _, row := range expired {
-		if err := audit.Append(ctx, q, expiredEvent(row, a.now)); err != nil {
+		if err := audit.Append(ctx, q, requestEvent(row, audit.ApprovalRequestExpired, a.now, audit.Actor{Kind: audit.ActorSystem, ID: "expiry"})); err != nil {
 			return err
 		}
 	}
@@ -538,11 +546,7 @@ func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uui
 	}
 	now := s.clock.Now()
 	req := toRequest(row, now)
-	g, err := db.New(s.pool).GetRequestGrant(ctx, id)
-	switch {
-	case err == nil:
-		req.Grant = toGrant(g, now)
-	case !errors.Is(err, pgx.ErrNoRows):
+	if req.Grant, err = requestGrant(ctx, db.New(s.pool), id, now); err != nil {
 		return Request{}, err
 	}
 	return req, nil
@@ -552,11 +556,6 @@ func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uui
 // transaction when the caller supplied one (see store.WithTx).
 func (s *Service) inTx(ctx context.Context, fn func(*db.Queries) error) error {
 	return store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(db.New(tx)) })
-}
-
-// expiredEvent records that open-approval expired a pending request.
-func expiredEvent(row db.ApprovalRequest, now time.Time) audit.Event {
-	return requestEvent(row, audit.ApprovalRequestExpired, now, audit.Actor{Kind: audit.ActorSystem, ID: "expiry"})
 }
 
 // requestEvent is an event of type typ about a stored request: its scope and
@@ -654,4 +653,12 @@ func toRequest(row db.ApprovalRequest, now time.Time) Request {
 		}
 	}
 	return Request{ID: row.ID, State: state, UnmetRequirements: unmet, ExpiresAt: row.ExpiresAt}
+}
+
+// deref is *p, or "" when p is nil.
+func deref[T ~string](p *T) T {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
