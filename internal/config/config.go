@@ -25,9 +25,12 @@ type Config struct {
 	MetricsAddr          string
 	AutoMigrate          bool
 	MaxPendingPerRuntime int
-	LogLevel             slog.Level
-	OIDC                 OIDC
-	Sessions             Sessions
+	// ClaimWindow is how long an Integration has to report an authorized
+	// write's Outcome before it becomes unknown.
+	ClaimWindow time.Duration
+	LogLevel    slog.Level
+	OIDC        OIDC
+	Sessions    Sessions
 }
 
 // OIDC is the deployment's one OpenID Connect issuer and its client.
@@ -52,6 +55,7 @@ const (
 	DefaultAPIAddr              = ":8081"
 	DefaultMetricsAddr          = ":9090"
 	DefaultMaxPendingPerRuntime = 20
+	DefaultClaimWindow          = 5 * time.Minute
 	DefaultSessionIdle          = 8 * time.Hour
 	DefaultSessionAbsolute      = 24 * time.Hour
 )
@@ -69,6 +73,7 @@ func Load(getenv func(string) string) (Config, error) {
 		MetricsAddr:          r.str("OA_METRICS_ADDR", DefaultMetricsAddr),
 		AutoMigrate:          r.boolean("OA_AUTO_MIGRATE", true),
 		MaxPendingPerRuntime: r.positiveInt("OA_MAX_PENDING_PER_RUNTIME", DefaultMaxPendingPerRuntime),
+		ClaimWindow:          r.duration("OA_CLAIM_WINDOW", DefaultClaimWindow),
 		LogLevel:             r.level("OA_LOG_LEVEL"),
 		OIDC: OIDC{
 			Issuer:       r.str("OA_OIDC_ISSUER", ""),

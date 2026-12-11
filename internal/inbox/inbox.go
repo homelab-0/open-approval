@@ -6,6 +6,7 @@ package inbox
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"html/template"
@@ -17,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/homelab-0/open-approval/internal/approval"
@@ -91,6 +93,8 @@ func NewHandler(d Deps) (http.Handler, error) {
 		s.render(w, "signed-out", soloPage{Title: "Signed out"})
 	})
 	mux.HandleFunc("GET /{$}", s.signedIn(s.inboxPage))
+	mux.HandleFunc("GET /requests/{id}", s.signedIn(s.requestPage))
+	mux.HandleFunc("POST /requests/{id}/decision", s.signedIn(s.decide))
 	return s.headers(http.NewCrossOriginProtection().Handler(mux)), nil
 }
 
@@ -138,6 +142,77 @@ func (s *server) inboxPage(w http.ResponseWriter, r *http.Request, v *viewer) {
 	})
 }
 
+// requestPage is the request page: what is asked, and the decision panel.
+type requestPage struct {
+	shellPage
+	Request approval.Detail
+	// Lifetime is how long a "Just this call" Grant lasts.
+	Lifetime string
+}
+
+func (s *server) requestPage(w http.ResponseWriter, r *http.Request, v *viewer) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		s.notFound(w)
+		return
+	}
+	d, err := s.Service.Detail(r.Context(), v.tenant, v.person.Handle, id)
+	switch {
+	case errors.Is(err, approval.ErrNotFound):
+		s.notFound(w)
+		return
+	case err != nil:
+		s.unavailable(w, err)
+		return
+	}
+	s.render(w, "request", requestPage{
+		shellPage: shellPage{Title: d.Title, Nav: "inbox", Viewer: v.view(), NeedsCount: s.needsCount(r, v)},
+		Request:   d, Lifetime: span(approval.DefaultOneTimeLifetime),
+	})
+}
+
+// decide records the viewer's Decision from the decision form. Opening the
+// request page never decides anything: only this POST does.
+func (s *server) decide(w http.ResponseWriter, r *http.Request, v *viewer) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		s.notFound(w)
+		return
+	}
+	verdict, shape := approval.Verdict(r.PostFormValue("verdict")), approval.Shape(r.PostFormValue("shape"))
+	if verdict != approval.Approve && verdict != approval.Deny || verdict == approval.Approve && shape != approval.ShapeExact {
+		s.problem(w, http.StatusBadRequest, "bad-decision", "That decision isn't possible", "Choose Approve or Deny on the request page.")
+		return
+	}
+	err = s.Service.Decide(r.Context(), v.tenant, v.person.Handle, id, verdict, shape)
+	switch {
+	case err == nil, errors.Is(err, approval.ErrNotPending), errors.Is(err, approval.ErrAlreadyDecided):
+		// A repeated or late submission changes nothing; the page shows
+		// where the request stands.
+		http.Redirect(w, r, "/requests/"+id.String(), http.StatusSeeOther) //nolint:gosec // a local path built from a parsed UUID
+	case errors.Is(err, approval.ErrNotEligible):
+		s.problem(w, http.StatusForbidden, "not-eligible", "You can't decide this request", "Under the current Policy you aren't one of its Reviewers. Nothing was decided.")
+	case errors.Is(err, approval.ErrNotFound):
+		s.notFound(w)
+	default:
+		s.unavailable(w, err)
+	}
+}
+
+// needsCount is the sidebar's count of requests that need the viewer.
+func (s *server) needsCount(r *http.Request, v *viewer) int {
+	in, err := s.Service.Inbox(r.Context(), v.tenant, v.person.Handle)
+	if err != nil {
+		s.Log.Warn("needs-you count failed", "error", err.Error())
+		return 0
+	}
+	return len(in.NeedsYou)
+}
+
+func (s *server) notFound(w http.ResponseWriter) {
+	s.problem(w, http.StatusNotFound, "not-found", "No such request", "It doesn't exist, or it isn't yours to see.")
+}
+
 func (v *viewer) view() viewerView {
 	return viewerView{Handle: v.person.Handle, Tenant: v.tenant.Slug, Admin: v.tenant.IsAdmin(v.person.Handle)}
 }
@@ -162,6 +237,7 @@ func (s *server) render(w http.ResponseWriter, page string, data any) {
 // layouts names the layout each page renders in.
 var layouts = map[string]string{
 	"inbox":      "shell",
+	"request":    "shell",
 	"not-member": "solo",
 	"signed-out": "solo",
 	"problem":    "solo",
@@ -174,6 +250,7 @@ func (s *server) parsePages() error {
 		"avatarClass": avatarClass,
 		"until":       func(t time.Time) string { return until(s.Clock.Now(), t) },
 		"ago":         func(t time.Time) string { return ago(s.Clock.Now(), t) },
+		"stateLabel":  stateLabel,
 	}
 	s.pages = map[string]*template.Template{}
 	for page := range layouts {
@@ -223,6 +300,15 @@ func span(d time.Duration) string {
 	}
 }
 
+// stateLabel names a request state for people.
+func stateLabel(st approval.State) string {
+	s := string(st)
+	if s == "" {
+		return ""
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
 func initial(handle string) string {
 	r, _ := utf8.DecodeRuneInString(handle)
 	return strings.ToUpper(string(r))
@@ -252,5 +338,8 @@ var icons = map[string]string{
 	"link":     `<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>`,
 	"shield":   `<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>`,
 	"check":    `<path d="M20 6 9 17l-5-5"/>`,
+	"x":        `<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`,
+	"back":     `<path d="m15 18-6-6 6-6"/>`,
+	"clock":    `<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>`,
 	"logout":   `<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>`,
 }

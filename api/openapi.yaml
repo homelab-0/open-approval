@@ -25,10 +25,16 @@ paths:
       operationId: authorize
       summary: Authorize an Invocation immediately before dispatch
       description: |
+        When a Grant covers the Invocation, the call is authorized. For a
+        write or destructive Invocation the answer carries `outcome_due_by`:
+        report whether the call ran before then. A one-time Grant is used up
+        by the call.
+
         When no Grant covers the Invocation, this opens an Approval Request
         (or returns the pending one for the same Runtime and digest) and
         answers 403 `approval_pending` with the request in the
-        `approval_request` extension.
+        `approval_request` extension. With `wait`, an approval during the
+        wait authorizes the call within the same request.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/Wait"
@@ -39,12 +45,54 @@ paths:
             schema:
               $ref: "#/components/schemas/AuthorizeRequest"
       responses:
+        "200":
+          description: The Invocation is authorized.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Authorization"
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+  /v1/authorizations/{id}/outcome:
+    post:
+      operationId: reportOutcome
+      summary: Report whether an authorized write ran
+      description: |
+        Records the Outcome of a write or destructive Invocation the service
+        authorized (a claim). A read has no claim to report. `not-executed`
+        never restores the Grant the call used. Once an Outcome is recorded,
+        another report is refused with 409 `outcome_reported`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OutcomeReportRequest"
+      responses:
+        "200":
+          description: The Outcome was recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OutcomeReport"
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
         "503": { $ref: "#/components/responses/Problem" }
   /v1/approval-requests:
     post:
@@ -283,6 +331,63 @@ components:
         reason:
           type: string
           description: Why the request was cancelled.
+        grant:
+          $ref: "#/components/schemas/GrantSummary"
+    Authorization:
+      type: object
+      required: [id, grant]
+      properties:
+        id:
+          type: string
+          format: uuid
+        grant:
+          $ref: "#/components/schemas/GrantSummary"
+        outcome_due_by:
+          type: string
+          format: date-time
+          description: |
+            Present for a write or destructive Invocation: report its Outcome
+            before this time, or it becomes `unknown`.
+    OutcomeReportRequest:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      properties:
+        outcome:
+          $ref: "#/components/schemas/ReportedOutcome"
+    ReportedOutcome:
+      type: string
+      enum: [executed, not-executed]
+    OutcomeReport:
+      type: object
+      required: [id, outcome]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The Authorization.
+        outcome:
+          $ref: "#/components/schemas/ReportedOutcome"
+    GrantSummary:
+      type: object
+      description: The Grant an approval issued, without who decided it.
+      required: [id, shape, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        shape:
+          $ref: "#/components/schemas/GrantShape"
+        expires_at:
+          type: string
+          format: date-time
+    GrantShape:
+      type: string
+      description: |
+        `exact` authorizes one exact call (its digest); `named` an action,
+        once or repeatedly; `lease` a service's actions up to a Permission
+        ceiling for a time.
+      enum: [exact, named, lease]
     ApprovalRequestRef:
       type: object
       required: [id, state, url, expires_at]
@@ -301,7 +406,9 @@ components:
       type: string
       description: |
         The closed set of problem codes. The first ten are the decisions and
-        refusals an Integration acts on; the rest describe malformed calls.
+        refusals an Integration acts on; the rest describe calls the service
+        could not take: malformed, unauthenticated, unknown, or conflicting
+        with an earlier call.
       enum:
         - approval_pending
         - approval_denied
@@ -317,6 +424,7 @@ components:
         - invalid_request
         - not_found
         - idempotency_conflict
+        - outcome_reported
     Problem:
       type: object
       required: [type, title, status, code]

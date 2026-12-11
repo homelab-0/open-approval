@@ -57,6 +57,27 @@ func (e DigestVersion) Valid() bool {
 	}
 }
 
+// Defines values for GrantShape.
+const (
+	Exact GrantShape = "exact"
+	Lease GrantShape = "lease"
+	Named GrantShape = "named"
+)
+
+// Valid indicates whether the value is a known member of the GrantShape enum.
+func (e GrantShape) Valid() bool {
+	switch e {
+	case Exact:
+		return true
+	case Lease:
+		return true
+	case Named:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Permission.
 const (
 	Destructive Permission = "destructive"
@@ -88,6 +109,7 @@ const (
 	NoEligibleReviewer  ProblemCode = "no_eligible_reviewer"
 	NoMatchingRule      ProblemCode = "no_matching_rule"
 	NotFound            ProblemCode = "not_found"
+	OutcomeReported     ProblemCode = "outcome_reported"
 	OutcomeUnsettled    ProblemCode = "outcome_unsettled"
 	RuntimeDisabled     ProblemCode = "runtime_disabled"
 	TooManyPending      ProblemCode = "too_many_pending"
@@ -115,6 +137,8 @@ func (e ProblemCode) Valid() bool {
 		return true
 	case NotFound:
 		return true
+	case OutcomeReported:
+		return true
 	case OutcomeUnsettled:
 		return true
 	case RuntimeDisabled:
@@ -126,6 +150,24 @@ func (e ProblemCode) Valid() bool {
 	case Unavailable:
 		return true
 	case UnknownRuntime:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReportedOutcome.
+const (
+	Executed    ReportedOutcome = "executed"
+	NotExecuted ReportedOutcome = "not-executed"
+)
+
+// Valid indicates whether the value is a known member of the ReportedOutcome enum.
+func (e ReportedOutcome) Valid() bool {
+	switch e {
+	case Executed:
+		return true
+	case NotExecuted:
 		return true
 	default:
 		return false
@@ -149,8 +191,11 @@ type Action struct {
 
 // ApprovalRequest defines model for ApprovalRequest.
 type ApprovalRequest struct {
-	ExpiresAt time.Time          `json:"expires_at"`
-	Id        openapi_types.UUID `json:"id"`
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Grant The Grant an approval issued, without who decided it.
+	Grant *GrantSummary      `json:"grant,omitempty"`
+	Id    openapi_types.UUID `json:"id"`
 
 	// Reason Why the request was cancelled.
 	Reason *string              `json:"reason,omitempty"`
@@ -173,6 +218,17 @@ type ApprovalRequestRef struct {
 
 // ApprovalRequestState defines model for ApprovalRequestState.
 type ApprovalRequestState string
+
+// Authorization defines model for Authorization.
+type Authorization struct {
+	// Grant The Grant an approval issued, without who decided it.
+	Grant GrantSummary       `json:"grant"`
+	Id    openapi_types.UUID `json:"id"`
+
+	// OutcomeDueBy Present for a write or destructive Invocation: report its Outcome
+	// before this time, or it becomes `unknown`.
+	OutcomeDueBy *time.Time `json:"outcome_due_by,omitempty"`
+}
 
 // AuthorizeRequest defines model for AuthorizeRequest.
 type AuthorizeRequest struct {
@@ -202,6 +258,22 @@ type Digest struct {
 // DigestVersion defines model for Digest.Version.
 type DigestVersion int
 
+// GrantShape `exact` authorizes one exact call (its digest); `named` an action,
+// once or repeatedly; `lease` a service's actions up to a Permission
+// ceiling for a time.
+type GrantShape string
+
+// GrantSummary The Grant an approval issued, without who decided it.
+type GrantSummary struct {
+	ExpiresAt time.Time          `json:"expires_at"`
+	Id        openapi_types.UUID `json:"id"`
+
+	// Shape `exact` authorizes one exact call (its digest); `named` an action,
+	// once or repeatedly; `lease` a service's actions up to a Permission
+	// ceiling for a time.
+	Shape GrantShape `json:"shape"`
+}
+
 // Invocation The one concrete call the Integration is about to dispatch.
 type Invocation struct {
 	Action     Action     `json:"action"`
@@ -218,6 +290,18 @@ type Invocation struct {
 	RuntimeId string `json:"runtime_id"`
 }
 
+// OutcomeReport defines model for OutcomeReport.
+type OutcomeReport struct {
+	// Id The Authorization.
+	Id      openapi_types.UUID `json:"id"`
+	Outcome ReportedOutcome    `json:"outcome"`
+}
+
+// OutcomeReportRequest defines model for OutcomeReportRequest.
+type OutcomeReportRequest struct {
+	Outcome ReportedOutcome `json:"outcome"`
+}
+
 // Permission defines model for Permission.
 type Permission string
 
@@ -232,7 +316,9 @@ type Problem struct {
 	ApprovalRequest *ApprovalRequestRef `json:"approval_request,omitempty"`
 
 	// Code The closed set of problem codes. The first ten are the decisions and
-	// refusals an Integration acts on; the rest describe malformed calls.
+	// refusals an Integration acts on; the rest describe calls the service
+	// could not take: malformed, unauthenticated, unknown, or conflicting
+	// with an earlier call.
 	Code        ProblemCode `json:"code"`
 	DeniedUntil *time.Time  `json:"denied_until,omitempty"`
 	Detail      *string     `json:"detail,omitempty"`
@@ -245,8 +331,13 @@ type Problem struct {
 }
 
 // ProblemCode The closed set of problem codes. The first ten are the decisions and
-// refusals an Integration acts on; the rest describe malformed calls.
+// refusals an Integration acts on; the rest describe calls the service
+// could not take: malformed, unauthenticated, unknown, or conflicting
+// with an earlier call.
 type ProblemCode string
+
+// ReportedOutcome defines model for ReportedOutcome.
+type ReportedOutcome string
 
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
@@ -283,11 +374,24 @@ type AuthorizeParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// ReportOutcomeParams defines parameters for ReportOutcome.
+type ReportOutcomeParams struct {
+	// IdempotencyKey Scoped to the Integration and kept for 24 hours. The same key on the
+	// same endpoint with the same body replays the original response, even
+	// if `wait` differs; a concurrent duplicate waits for the original. The
+	// same key with a different endpoint or body is rejected with 409.
+	// Request bodies are limited to 1 MiB.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // CreateApprovalRequestJSONRequestBody defines body for CreateApprovalRequest for application/json ContentType.
 type CreateApprovalRequestJSONRequestBody = CreateApprovalRequestRequest
 
 // AuthorizeJSONRequestBody defines body for Authorize for application/json ContentType.
 type AuthorizeJSONRequestBody = AuthorizeRequest
+
+// ReportOutcomeJSONRequestBody defines body for ReportOutcome for application/json ContentType.
+type ReportOutcomeJSONRequestBody = OutcomeReportRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
@@ -300,6 +404,9 @@ type ServerInterface interface {
 	// Authorize Authorize an Invocation immediately before dispatch
 	// (POST /v1/authorizations)
 	Authorize(w http.ResponseWriter, r *http.Request, params AuthorizeParams)
+	// ReportOutcome Report whether an authorized write ran
+	// (POST /v1/authorizations/{id}/outcome)
+	ReportOutcome(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, params ReportOutcomeParams)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -456,6 +563,60 @@ func (siw *ServerInterfaceWrapper) Authorize(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// ReportOutcome operation middleware
+func (siw *ServerInterfaceWrapper) ReportOutcome(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ReportOutcomeParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReportOutcome(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -577,6 +738,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	}
 
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/authorizations", wrapper.Authorize)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/authorizations/{id}/outcome", wrapper.ReportOutcome)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/approval-requests", wrapper.CreateApprovalRequest)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/approval-requests/{id}", wrapper.GetApprovalRequest)
 
