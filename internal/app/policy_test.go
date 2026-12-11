@@ -467,18 +467,18 @@ func withIntegration(doc, id, token string) string {
 	return strings.Replace(doc, "integrations:\n", fmt.Sprintf("integrations:\n  %s:\n    token_sha256: [%q]\n", id, oatest.Hash(token)), 1)
 }
 
-func TestPolicy_AnUpgradeBindsIntegrationsToTheTenantOfTheirStoredRequests(t *testing.T) {
-	oa := oatest.Start(t, household, oatest.WithPolicyFile("neighbours.yaml", neighbours))
-	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
-	// Take the database back to before Integrations were bound to Tenants:
-	// migration 5 and every one after it, newest first.
+// rollBackTo takes the Instance's database back to before migration
+// version, running that migration's Down section and every later one's,
+// newest first.
+func rollBackTo(t *testing.T, oa *oatest.Instance, version int) {
+	t.Helper()
 	migrations, err := filepath.Glob("../store/migrations/*.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	slices.Reverse(migrations)
 	for _, m := range migrations {
-		if filepath.Base(m) < "00005" {
+		if filepath.Base(m) < fmt.Sprintf("%05d", version) {
 			break
 		}
 		raw, err := os.ReadFile(m) //nolint:gosec // the repository's own migrations
@@ -490,13 +490,27 @@ func TestPolicy_AnUpgradeBindsIntegrationsToTheTenantOfTheirStoredRequests(t *te
 			t.Fatalf("%s down: %v", m, err)
 		}
 	}
-	if err := oa.AsDatabaseAdmin(`DELETE FROM goose_db_version WHERE version_id >= 5`); err != nil {
+	if err := oa.AsDatabaseAdmin(`DELETE FROM goose_db_version WHERE version_id >= $1`, version); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// upgradeEnv is the environment for serving the Instance's database again,
+// migrating it as its owner.
+func upgradeEnv(t *testing.T, oa *oatest.Instance, opts ...oatest.Option) map[string]string {
+	t.Helper()
+	return oatest.Env(t, "", append([]oatest.Option{oatest.WithDatabase(oa.DatabaseURL),
+		oatest.WithEnv("OA_MIGRATION_DATABASE_URL", pgtest.OwnerURL(t, oa.DatabaseURL))}, opts...)...)
+}
+
+func TestPolicy_AnUpgradeBindsIntegrationsToTheTenantOfTheirStoredRequests(t *testing.T) {
+	oa := oatest.Start(t, household, oatest.WithPolicyFile("neighbours.yaml", neighbours))
+	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	// Take the database back to before Integrations were bound to Tenants.
+	rollBackTo(t, oa, 5)
 
 	// The upgraded service starts with the gateway given to the neighbours.
-	env := oatest.Env(t, "", oatest.WithDatabase(oa.DatabaseURL),
-		oatest.WithEnv("OA_MIGRATION_DATABASE_URL", pgtest.OwnerURL(t, oa.DatabaseURL)),
+	env := upgradeEnv(t, oa,
 		oatest.WithPolicyFile("neighbours.yaml", withIntegration(neighbours, "gateway", "oai_test-new-neighbours-token-0123")),
 		oatest.WithPolicyFile("household.yaml", strings.ReplaceAll(household, "gateway", "household-gateway")))
 	code, _, stderr := run(t, env, "serve")

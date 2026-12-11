@@ -307,7 +307,7 @@ func (s *server) parsePages() error {
 		"until":       func(t time.Time) string { return until(s.Clock.Now(), t) },
 		"ago":         func(t time.Time) string { return ago(s.Clock.Now(), t) },
 		"stateLabel":  stateLabel,
-		"span":        span,
+		"lifetime":    lifetime,
 		"cardTitle":   cardTitle,
 		"shapeLabel":  shapeLabel,
 		"service":     approval.ServiceOf,
@@ -342,12 +342,6 @@ func ago(now, t time.Time) string {
 }
 
 func span(d time.Duration) string {
-	plural := func(n int, unit string) string {
-		if n == 1 {
-			return "1 " + unit
-		}
-		return fmt.Sprintf("%d %ss", n, unit)
-	}
 	switch {
 	case d >= 48*time.Hour:
 		return plural(int(d/(24*time.Hour)), "day")
@@ -358,6 +352,29 @@ func span(d time.Duration) string {
 	default:
 		return "a moment"
 	}
+}
+
+// lifetime says exactly how long a Grant lasts, as "1 hour 30 minutes".
+func lifetime(d time.Duration) string {
+	var parts []string
+	for _, u := range []struct {
+		size time.Duration
+		name string
+	}{{24 * time.Hour, "day"}, {time.Hour, "hour"}, {time.Minute, "minute"}, {time.Second, "second"}} {
+		if n := int(d / u.size); n > 0 {
+			parts = append(parts, plural(n, u.name))
+			d -= time.Duration(n) * u.size
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// plural counts n of a unit, as "1 hour" or "3 hours".
+func plural(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit
+	}
+	return fmt.Sprintf("%d %ss", n, unit)
 }
 
 // cardTitle names a decision panel card for people.

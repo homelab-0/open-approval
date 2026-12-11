@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -687,20 +688,24 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 	return t, errs
 }
 
-// parseLifetime reads a positive lifetime: a Go duration such as "90m", or a
-// whole number of days such as "7d".
+// parseLifetime reads a positive lifetime in whole seconds: a Go duration
+// such as "90m", or a whole number of days such as "7d".
 func parseLifetime(s string) (time.Duration, error) {
+	const day = 24 * time.Hour
 	var d time.Duration
 	var err error
 	if days, ok := strings.CutSuffix(s, "d"); ok {
-		var n int
-		n, err = strconv.Atoi(days)
-		d = time.Duration(n) * 24 * time.Hour
+		var n int64
+		n, err = strconv.ParseInt(days, 10, 64)
+		if n < 1 || n > math.MaxInt64/int64(day) {
+			err = errors.New("days out of range") // checked before it could overflow
+		}
+		d = time.Duration(n) * day
 	} else {
 		d, err = time.ParseDuration(s)
 	}
-	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("invalid lifetime %q (a positive duration such as 15m, 4h or 7d)", s)
+	if err != nil || d <= 0 || d%time.Second != 0 {
+		return 0, fmt.Errorf("invalid lifetime %q (a positive duration in whole seconds, such as 15m, 4h or 7d)", s)
 	}
 	return d, nil
 }

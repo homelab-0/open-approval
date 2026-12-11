@@ -51,7 +51,7 @@
           <span class="d">{{if eq .Card "exact"}}This exact call, once.{{else if eq .Card "named-once"}}<code>{{$r.ActionID}}</code> with any input, once.{{else if eq .Card "named-reusable"}}<code>{{$r.ActionID}}</code> with any input, as often as needed.{{else}}Any <code>{{service $r.ActionID}}</code> action, up to a Permission.{{end}}</span>
           {{if .Reason}}<span class="d" id="reason-{{.Card}}">{{.Reason}}</span>{{else}}
           <span class="pickers">
-            <select name="lifetime-{{.Card}}" id="lifetime-{{.Card}}" aria-label="How long">{{range .Lifetimes}}<option value="{{.}}"{{if eq . $o.DefaultLifetime}} selected{{end}}>for {{span .}}</option>{{end}}</select>
+            <select name="lifetime-{{.Card}}" id="lifetime-{{.Card}}" aria-label="How long">{{range .Lifetimes}}<option value="{{.}}"{{if eq . $o.DefaultLifetime}} selected{{end}}>for {{lifetime .}}</option>{{end}}</select>
             {{if .Ceilings}}<select name="ceiling" id="ceiling" aria-label="Permission ceiling">{{range $i, $p := .Ceilings}}<option value="{{$p}}"{{if eq $i 0}} selected{{end}}>up to {{$p}}</option>{{end}}</select>{{end}}
           </span>{{end}}</label>
         {{end}}

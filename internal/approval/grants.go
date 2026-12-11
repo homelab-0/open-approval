@@ -33,8 +33,8 @@ const (
 // Choice is the Grant a Reviewer chose on the decision panel.
 type Choice struct {
 	Card Card
-	// Lifetime is how long the Grant lasts from the Decision; zero takes the
-	// Policy's lifetime. A negative one is refused.
+	// Lifetime is how long the Grant lasts from the Decision: one of the
+	// card's lifetimes, or zero for the Policy's. Any other is refused.
 	Lifetime time.Duration
 	// Ceiling is a lease's Permission ceiling; zero takes the Invocation's
 	// effective Permission.
@@ -145,7 +145,7 @@ func choose(on []Offer, c Choice, perm Permission) (chosenGrant, error) {
 		return chosenGrant{}, ErrNotAllowed
 	}
 	g := chosenGrant{Offer: on[i], Lifetime: cmp.Or(c.Lifetime, on[i].DefaultLifetime()), Ceiling: perm}
-	if g.Lifetime < 0 || g.Lifetime > g.DefaultLifetime() {
+	if !slices.Contains(g.Lifetimes, g.Lifetime) {
 		return chosenGrant{}, ErrNotAllowed
 	}
 	if g.Shape == ShapeLease {

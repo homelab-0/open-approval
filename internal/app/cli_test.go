@@ -166,6 +166,23 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 			func(t *testing.T, env map[string]string) {
 				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    reusable_lifetime: 169h\n")})
 			}, `rules[0].reusable_lifetime: 169h is above the hard maximum of 7d`},
+		"a sub-second lifetime": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    one_time_lifetime: 1500ms\n")})
+			}, `rules[0].one_time_lifetime: invalid lifetime "1500ms"`},
+		"an overflowing day count": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    pending_lifetime: 213504d\n")})
+			}, `rules[0].pending_lifetime: invalid lifetime "213504d"`},
+		"a day count that wraps to whole hours": {
+			func(t *testing.T, env map[string]string) {
+				// 416999965498 days in nanoseconds wraps to 17h33m52s.
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    pending_lifetime: 416999965498d\n")})
+			}, `rules[0].pending_lifetime: invalid lifetime "416999965498d"`},
+		"a negative day count": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    pending_lifetime: -213503d\n")})
+			}, `rules[0].pending_lifetime: invalid lifetime "-213503d"`},
 		"no OIDC issuer": {
 			func(t *testing.T, env map[string]string) { delete(env, "OA_OIDC_ISSUER") },
 			"OA_OIDC_ISSUER is required"},

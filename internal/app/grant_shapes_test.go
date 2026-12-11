@@ -169,6 +169,26 @@ func TestDecisionPanel_ShortensLifetimesToThePolicys(t *testing.T) {
 	}
 }
 
+func TestDecisionPanel_LabelsEachLifetimeExactly(t *testing.T) {
+	oa := oatest.Start(t, withRule("    one_time_lifetime: 90m\n"))
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	page := requestPage(t, oa, "alice-subject", ref)
+	if got := page.Text("lifetime-exact"); !strings.HasSuffix(got, "for 1 hour for 1 hour 30 minutes") {
+		t.Errorf("lifetime-exact options read %q", got)
+	}
+}
+
+func TestDecide_AnUpgradeKeepsEarlierDecisions(t *testing.T) {
+	oa := oatest.Start(t, household)
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	approveAs(t, oa, ref, nil)
+	// Back to before Decisions recorded more than their shape.
+	rollBackTo(t, oa, 6)
+	if code, _, stderr := run(t, upgradeEnv(t, oa, oatest.WithPolicyFile("tenant.yaml", household)), "serve"); code != 0 {
+		t.Fatalf("serve after the upgrade: exit %d\n%s", code, stderr)
+	}
+}
+
 func TestSuggestedShape_IsMarkedOnTheDecisionPanel(t *testing.T) {
 	oa := oatest.Start(t, household)
 	gw := oa.Integration(gatewayToken)
@@ -285,6 +305,7 @@ func TestDecide_ReviewersCannotWidenPastThePolicy(t *testing.T) {
 		"a reusable Grant when only one-time": {"shape": "named-reusable", "lifetime-named-reusable": "1h0m0s"},
 		"a lifetime above the Policy's":       {"shape": "exact", "lifetime-exact": "20m0s"},
 		"an unreadable lifetime":              {"shape": "exact", "lifetime-exact": "soon"},
+		"a lifetime not on offer":             {"shape": "exact", "lifetime-exact": "7m30s"},
 		"an unknown card":                     {"shape": "forever"},
 	} {
 		t.Run(name, func(t *testing.T) {

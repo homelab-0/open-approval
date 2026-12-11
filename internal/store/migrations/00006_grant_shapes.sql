@@ -9,14 +9,15 @@ ALTER TABLE approval_requests ADD COLUMN suggested_shape text
 
 -- What an approving Decision chose besides the shape: one-time or
 -- reusable, the Permission ceiling and the lifetime. Only the last
--- approver's choice issues a Grant.
+-- approver's choice issues a Grant. Decisions recorded before this are
+-- never edited, so the check holds for new ones only (NOT VALID).
 ALTER TABLE decisions
     ADD COLUMN one_time boolean,
     ADD COLUMN ceiling text CHECK (ceiling IN ('read', 'write', 'destructive')),
     ADD COLUMN lifetime_seconds bigint CHECK (lifetime_seconds > 0),
     ADD CONSTRAINT decisions_choice CHECK (
         (shape IS NULL) = (one_time IS NULL) AND (shape IS NULL) = (ceiling IS NULL)
-        AND (shape IS NULL) = (lifetime_seconds IS NULL));
+        AND (shape IS NULL) = (lifetime_seconds IS NULL)) NOT VALID;
 
 -- +goose Down
 ALTER TABLE decisions DROP CONSTRAINT decisions_choice,
