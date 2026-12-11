@@ -81,7 +81,7 @@ var lifetimeSteps = []time.Duration{
 // Tenant's current Policy. The Policy matches the request's action whenever
 // someone may decide it.
 func offersFor(tenant *policy.Tenant, row db.ApprovalRequest) []Offer {
-	ev, _ := tenant.Evaluate(row.ActionID)
+	ev := tenant.Evaluate(scopeOf(row))
 	return offers(ev.Bound, Permission(row.EffectivePermission), Shape(deref(row.SuggestedShape)))
 }
 
@@ -192,4 +192,13 @@ func grantFor(row db.ApprovalRequest, g chosenGrant, now time.Time, policyVersio
 		p.ActionPattern = ServiceOf(row.ActionID) + ".*"
 	}
 	return p
+}
+
+// scopeOf is the Scope the Policy evaluates a stored request under: the
+// effective Permission it was raised at.
+func scopeOf(row db.ApprovalRequest) policy.Scope {
+	return policy.Scope{
+		Integration: row.Integration, Runtime: row.RuntimeID, RepresentedUser: deref(row.RepresentedUser),
+		Connection: row.ConnectionID, Action: row.ActionID, Permission: Permission(row.EffectivePermission),
+	}
 }

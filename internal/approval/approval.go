@@ -32,6 +32,8 @@ const (
 	CodeApprovalPending Code = "approval_pending"
 	CodeApprovalDenied  Code = "approval_denied"
 	CodeNoMatchingRule  Code = "no_matching_rule"
+	CodeDeniedByRule    Code = "denied_by_rule"
+	CodeNoEligible      Code = "no_eligible_reviewer"
 	CodeUnknownRuntime  Code = "unknown_runtime"
 	CodeRuntimeDisabled Code = "runtime_disabled"
 	CodeTooManyPending  Code = "too_many_pending"
@@ -248,8 +250,8 @@ func (s *Service) Await(ctx context.Context, integ *policy.Integration, id uuid.
 	}
 }
 
-// coveringGrants are the active Grants that cover the attempt's Invocation,
-// soonest to expire first.
+// coveringGrants are the active Grants that cover the attempt's Invocation
+// and fit what the Policy allows for it now, soonest to expire first.
 func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt) ([]db.Grant, error) {
 	grants, err := q.ActiveGrants(ctx, db.ActiveGrantsParams{
 		Integration: a.integ.ID, RuntimeID: a.rt.ID, ConnectionID: a.inv.Connection.ID, Now: a.now,
@@ -259,7 +261,7 @@ func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt)
 	}
 	out := grants[:0]
 	for _, g := range grants {
-		if covers(g, a.inv, a.perm) {
+		if covers(g, a.inv, a.perm) && fits(g, a.bound) {
 			out = append(out, g)
 		}
 	}
@@ -335,6 +337,16 @@ func covers(g db.Grant, inv Invocation, perm Permission) bool {
 		return int(*g.DigestVersion) == inv.Digest.Version && *g.Digest == inv.Digest.Value
 	}
 	return true
+}
+
+// fits reports whether a Grant is within the bound the current Policy sets
+// for an Invocation: no wider a shape, reusable only where allowed, and a
+// lease's ceiling no higher. A Grant issued under a wider bound, for another
+// action or an earlier Policy, doesn't cover an Invocation a rule narrows.
+func fits(g db.Grant, b policy.Bound) bool {
+	return Shape(g.Shape).Rank() <= b.MaxShape.Rank() &&
+		(g.OneTime || b.AllowReusable) &&
+		(Shape(g.Shape) != ShapeLease || Permission(g.Ceiling).Rank() <= b.MaxCeiling.Rank())
 }
 
 // actionMatches reports whether an action id matches a Grant's action
@@ -416,9 +428,17 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	if !rt.Enabled {
 		return refuse(CodeRuntimeDisabled, "This Runtime is disabled.")
 	}
-	ev, matched := tenant.Evaluate(inv.Action.ID)
-	if !matched {
+	ev := tenant.Evaluate(policy.Scope{
+		Integration: integ.ID, Runtime: rt.ID, RepresentedUser: rt.Person,
+		Connection: inv.Connection.ID, Action: inv.Action.ID, Permission: a.perm,
+	})
+	switch ev.Verdict {
+	case policy.NoMatchingRule:
 		return refuse(CodeNoMatchingRule, "No Policy rule allows this action.")
+	case policy.DeniedByRule:
+		return refuse(CodeDeniedByRule, "A Policy rule denies this action.")
+	case policy.NoEligibleReviewer:
+		return refuse(CodeNoEligible, "No eligible Reviewers can meet every Review Requirement.")
 	}
 	a.requirements, a.bound = len(ev.Requirements), ev.Bound
 	return a, nil
@@ -540,8 +560,20 @@ func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uui
 		return Request{}, err
 	}
 	now := s.clock.Now()
+	q := db.New(s.pool)
 	req := toRequest(row, now)
-	if req.Grant, err = requestGrant(ctx, db.New(s.pool), id, now); err != nil {
+	if req.State == StatePending {
+		// Counted under the current Policy: an approval counts only while
+		// its Reviewer is still eligible.
+		decisions, err := q.ListDecisions(ctx, id)
+		if err != nil {
+			return Request{}, err
+		}
+		if r, ok := integ.Tenant.Review(scopeOf(row), approvedBy(decisions)); ok {
+			req.UnmetRequirements = r.Unmet()
+		}
+	}
+	if req.Grant, err = requestGrant(ctx, q, id, now); err != nil {
 		return Request{}, err
 	}
 	return req, nil

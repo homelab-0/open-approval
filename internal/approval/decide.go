@@ -112,8 +112,7 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		if err != nil {
 			return err
 		}
-		rep := deref(row.RepresentedUser)
-		if !tenant.CanSee(row.ActionID, rep, reviewer) {
+		if !tenant.CanSee(scopeOf(row), reviewer) {
 			return ErrNotFound
 		}
 		decisions, err := q.ListDecisions(ctx, id)
@@ -140,7 +139,7 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		if state := toRequest(row, now).State; state != StatePending {
 			return refuse(&NotPendingError{State: state}, "not_pending", "The request is no longer pending: it is "+string(state)+".")
 		}
-		if !tenant.Eligible(row.ActionID, rep, reviewer) {
+		if !tenant.Eligible(scopeOf(row), reviewer) {
 			return refuse(ErrNotEligible, "not_eligible", "The Person is not an eligible Reviewer under the current Policy.")
 		}
 		approved := approvedBy(decisions)
@@ -176,7 +175,7 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 				return err
 			}
 			return audit.Append(ctx, q, event(audit.ApprovalRequestDenied))
-		case tenant.Unmet(row.ActionID, rep, approved) != 0:
+		case !met(tenant, row, approved):
 			return nil
 		}
 		if err := q.SettleRequest(ctx, db.SettleRequestParams{ID: id, State: string(StateApproved), DecidedAt: &now}); err != nil {
@@ -201,6 +200,13 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		return refusal
 	}
 	return err
+}
+
+// met reports whether the approvals meet every Review Requirement of the
+// request under the current Policy.
+func met(tenant *policy.Tenant, row db.ApprovalRequest, approved []string) bool {
+	r, ok := tenant.Review(scopeOf(row), approved)
+	return ok && r.Unmet() == 0
 }
 
 // approvedBy lists the Reviewers whose Decisions approve.
