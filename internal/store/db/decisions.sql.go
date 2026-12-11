@@ -89,9 +89,9 @@ func (q *Queries) GetTenantRequest(ctx context.Context, arg GetTenantRequestPara
 }
 
 const insertDecision = `-- name: InsertDecision :one
-INSERT INTO decisions (id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version
+INSERT INTO decisions (id, approval_request_id, tenant, reviewer, verdict, shape, one_time, ceiling, lifetime_seconds, via, decided_at, policy_version)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+RETURNING id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds
 `
 
 type InsertDecisionParams struct {
@@ -101,6 +101,9 @@ type InsertDecisionParams struct {
 	Reviewer          string
 	Verdict           string
 	Shape             *string
+	OneTime           *bool
+	Ceiling           *string
+	LifetimeSeconds   *int64
 	Via               string
 	DecidedAt         time.Time
 	PolicyVersion     *int64
@@ -114,6 +117,9 @@ func (q *Queries) InsertDecision(ctx context.Context, arg InsertDecisionParams) 
 		arg.Reviewer,
 		arg.Verdict,
 		arg.Shape,
+		arg.OneTime,
+		arg.Ceiling,
+		arg.LifetimeSeconds,
 		arg.Via,
 		arg.DecidedAt,
 		arg.PolicyVersion,
@@ -129,6 +135,9 @@ func (q *Queries) InsertDecision(ctx context.Context, arg InsertDecisionParams) 
 		&i.Via,
 		&i.DecidedAt,
 		&i.PolicyVersion,
+		&i.OneTime,
+		&i.Ceiling,
+		&i.LifetimeSeconds,
 	)
 	return i, err
 }
@@ -215,7 +224,7 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Grant
 }
 
 const listDecisions = `-- name: ListDecisions :many
-SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version FROM decisions
+SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds FROM decisions
 WHERE approval_request_id = $1
 ORDER BY decided_at, id
 `
@@ -239,6 +248,9 @@ func (q *Queries) ListDecisions(ctx context.Context, approvalRequestID uuid.UUID
 			&i.Via,
 			&i.DecidedAt,
 			&i.PolicyVersion,
+			&i.OneTime,
+			&i.Ceiling,
+			&i.LifetimeSeconds,
 		); err != nil {
 			return nil, err
 		}
@@ -251,7 +263,7 @@ func (q *Queries) ListDecisions(ctx context.Context, approvalRequestID uuid.UUID
 }
 
 const listDecisionsFor = `-- name: ListDecisionsFor :many
-SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version FROM decisions
+SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds FROM decisions
 WHERE approval_request_id = ANY($1::uuid[])
 ORDER BY decided_at, id
 `
@@ -275,6 +287,9 @@ func (q *Queries) ListDecisionsFor(ctx context.Context, ids []uuid.UUID) ([]Deci
 			&i.Via,
 			&i.DecidedAt,
 			&i.PolicyVersion,
+			&i.OneTime,
+			&i.Ceiling,
+			&i.LifetimeSeconds,
 		); err != nil {
 			return nil, err
 		}

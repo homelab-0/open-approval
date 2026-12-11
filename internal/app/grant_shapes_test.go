@@ -77,21 +77,6 @@ func TestLifetimes_ARuleSetsThePendingLifetime(t *testing.T) {
 	}
 }
 
-func TestPolicy_ALifetimeAboveTheHardMaximumKeepsTheLastGoodVersion(t *testing.T) {
-	oa := oatest.Start(t, household, reloading())
-	writePolicy(t, oa, "tenant.yaml", withRule("    reusable_lifetime: 8d\n"))
-	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
-	ev := eventsOfType(oa.AuditEvents(), "policy.rejected")[0]
-	if !strings.Contains(ev["reason"].(string), "8d is above the hard maximum of 7d") {
-		t.Errorf("policy.rejected = %v", ev)
-	}
-	// The household's last good version, with the default pending lifetime.
-	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
-	if want := oatest.Epoch.Add(time.Hour); !ref.ExpiresAt.Equal(want) {
-		t.Errorf("expires_at = %s, want %s", ref.ExpiresAt, want)
-	}
-}
-
 // cards are the decision panel's shape cards, in order.
 var cards = []string{"exact", "named-once", "named-reusable", "lease"}
 
@@ -240,8 +225,13 @@ func TestGrant_AReusableNamedGrantAuthorizesRepeatedlyUntilItExpires(t *testing.
 	gw := oa.Integration(gatewayToken)
 	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
 	page := approveAs(t, oa, ref, map[string]string{"shape": "named-reusable", "lifetime-named-reusable": "30m0s"})
-	if page.Text("state") != "Approved" {
-		t.Fatalf("after approving: %d %q", page.Status, page.Text("state"))
+	if page.Text("state") != "Approved" || page.Text("grant-shape") != "this action" {
+		t.Fatalf("after approving: %d %q, Grant %q", page.Status, page.Text("state"), page.Text("grant-shape"))
+	}
+	// The Decision records the whole choice.
+	recorded := eventsOfType(oa.AuditEvents(), "decision.recorded")[0]["data"].(map[string]any)
+	if recorded["shape"] != "named" || recorded["one_time"] != "false" || recorded["lifetime"] != "30m0s" || recorded["ceiling"] != "write" {
+		t.Errorf("decision.recorded data = %v", recorded)
 	}
 
 	// The same action with other input, several times.
@@ -275,7 +265,7 @@ func TestGrant_AOneTimeNamedGrantAuthorizesOneCallOfTheAction(t *testing.T) {
 }
 
 func TestAcceptance_AReadGrantCannotAuthorizeAWrite(t *testing.T) {
-	oa := oatest.Start(t, household)
+	oa := oatest.Start(t, withFloors("  fakecrm.contacts.update: write\n"))
 	gw := oa.Integration(gatewayToken)
 	ref := pendingRef(t, authorizeAs(gw, "list", "fakecrm.contacts.list", "read", "k1"))
 	approveAs(t, oa, ref, map[string]string{"shape": "lease", "lifetime-lease": "1h0m0s", "ceiling": "read"})
@@ -286,7 +276,7 @@ func TestAcceptance_AReadGrantCannotAuthorizeAWrite(t *testing.T) {
 	}
 	// A write of the same service isn't covered, nor is one that declares read but a floor raises.
 	pendingRef(t, authorizeAs(gw, "update", "fakecrm.contacts.update", "write", "k3"))
-	pendingRef(t, authorizeAs(gw, "update-quietly", "fakecrm.contacts.update", "", "k4"))
+	pendingRef(t, authorizeAs(gw, "update-quietly", "fakecrm.contacts.update", "read", "k4"))
 }
 
 func TestDecide_ReviewersCannotWidenPastThePolicy(t *testing.T) {
@@ -294,7 +284,7 @@ func TestDecide_ReviewersCannotWidenPastThePolicy(t *testing.T) {
 		"a shape above max_shape":             {"shape": "lease", "ceiling": "write", "lifetime-lease": "1h0m0s"},
 		"a reusable Grant when only one-time": {"shape": "named-reusable", "lifetime-named-reusable": "1h0m0s"},
 		"a lifetime above the Policy's":       {"shape": "exact", "lifetime-exact": "20m0s"},
-		"a ceiling above max_ceiling":         {"shape": "named-once", "ceiling": "destructive"}, // ignored: not a lease
+		"an unreadable lifetime":              {"shape": "exact", "lifetime-exact": "soon"},
 		"an unknown card":                     {"shape": "forever"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -302,19 +292,30 @@ func TestDecide_ReviewersCannotWidenPastThePolicy(t *testing.T) {
 			gw := oa.Integration(gatewayToken)
 			ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
 			page := approveAs(t, oa, ref, fields)
-			if fields["ceiling"] == "destructive" {
-				// Not a widening: a named Grant carries the call's own Permission.
-				if page.Text("state") != "Approved" {
-					t.Fatalf("state %q", page.Text("state"))
-				}
-				return
-			}
-			if page.Status != http.StatusUnprocessableEntity || !page.Has("not-allowed") {
-				t.Fatalf("want a 422 problem page, got %d:\n%s", page.Status, page.Body)
-			}
-			assertPending(t, gw, ref)
+			assertNotAllowed(t, oa, gw, ref, page)
 		})
 	}
+}
+
+// assertNotAllowed checks that a Decision approving a Grant the Policy
+// doesn't allow was refused, recorded, and left the request pending.
+func assertNotAllowed(t *testing.T, oa *oatest.Instance, gw *oatest.Client, ref *gen.ApprovalRequestRef, page *oatest.Page) {
+	t.Helper()
+	if page.Status != http.StatusUnprocessableEntity || !page.Has("not-allowed") {
+		t.Fatalf("want a 422 not-allowed page, got %d:\n%s", page.Status, page.Body)
+	}
+	assertPending(t, gw, ref)
+	if refused := eventsOfType(oa.AuditEvents(), "decision.refused"); len(refused) != 1 || refused[0]["code"] != "not_allowed" {
+		t.Errorf("decision.refused = %v", refused)
+	}
+}
+
+func TestDecide_ALeaseCeilingStaysWithinThePolicy(t *testing.T) {
+	oa := oatest.Start(t, withRule("    max_ceiling: write\n"))
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorizeAs(gw, "list", "fakecrm.contacts.list", "read", "k1"))
+	page := approveAs(t, oa, ref, map[string]string{"shape": "lease", "ceiling": "destructive"})
+	assertNotAllowed(t, oa, gw, ref, page)
 }
 
 func TestDecide_TheLeaseCeilingMustCoverTheCall(t *testing.T) {
@@ -322,8 +323,5 @@ func TestDecide_TheLeaseCeilingMustCoverTheCall(t *testing.T) {
 	gw := oa.Integration(gatewayToken)
 	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1")) // a write
 	page := approveAs(t, oa, ref, map[string]string{"shape": "lease", "ceiling": "read"})
-	if page.Status != http.StatusUnprocessableEntity {
-		t.Fatalf("want 422, got %d:\n%s", page.Status, page.Body)
-	}
-	assertPending(t, gw, ref)
+	assertNotAllowed(t, oa, gw, ref, page)
 }

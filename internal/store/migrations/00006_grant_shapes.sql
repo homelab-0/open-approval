@@ -7,7 +7,20 @@ ALTER TABLE approval_requests DROP CONSTRAINT approval_requests_declared_permiss
 ALTER TABLE approval_requests ADD COLUMN suggested_shape text
     CHECK (suggested_shape IN ('exact', 'named', 'lease'));
 
+-- What an approving Decision chose besides the shape: one-time or
+-- reusable, the Permission ceiling and the lifetime. Only the last
+-- approver's choice issues a Grant.
+ALTER TABLE decisions
+    ADD COLUMN one_time boolean,
+    ADD COLUMN ceiling text CHECK (ceiling IN ('read', 'write', 'destructive')),
+    ADD COLUMN lifetime_seconds bigint CHECK (lifetime_seconds > 0),
+    ADD CONSTRAINT decisions_choice CHECK (
+        (shape IS NULL) = (one_time IS NULL) AND (shape IS NULL) = (ceiling IS NULL)
+        AND (shape IS NULL) = (lifetime_seconds IS NULL));
+
 -- +goose Down
+ALTER TABLE decisions DROP CONSTRAINT decisions_choice,
+    DROP COLUMN one_time, DROP COLUMN ceiling, DROP COLUMN lifetime_seconds;
 ALTER TABLE approval_requests DROP COLUMN suggested_shape;
 UPDATE approval_requests SET declared_permission = NULL
 WHERE declared_permission NOT IN ('read', 'write', 'destructive');

@@ -142,9 +142,16 @@ const RepresentedUser = "represented_user"
 type rule struct {
 	action       string // exact id, or "<service>.*"; empty matches any action
 	requirements []Requirement
-	// bound holds the settings the rule sets; the rest are zero.
-	bound         Bound
-	allowReusable *bool
+	limits       limits
+}
+
+// limits are the Grant settings one rule sets. A zero value, or a nil
+// allowReusable, is a setting the rule leaves to other rules or the default.
+type limits struct {
+	maxShape                   Shape
+	maxCeiling                 Permission
+	allowReusable              *bool
+	pending, oneTime, reusable time.Duration
 }
 
 // Shape is a Grant shape preset, ordered exact < named < lease.
@@ -294,18 +301,19 @@ func (t *Tenant) Evaluate(action string) (Evaluation, bool) {
 		}
 		matched = true
 		ev.Requirements = append(ev.Requirements, r.requirements...)
-		if r.bound.MaxShape != "" && (b.MaxShape == "" || r.bound.MaxShape.Rank() < b.MaxShape.Rank()) {
-			b.MaxShape = r.bound.MaxShape
+		l := r.limits
+		if l.maxShape != "" && (b.MaxShape == "" || l.maxShape.Rank() < b.MaxShape.Rank()) {
+			b.MaxShape = l.maxShape
 		}
-		if r.bound.MaxCeiling != "" && (b.MaxCeiling == "" || r.bound.MaxCeiling.Rank() < b.MaxCeiling.Rank()) {
-			b.MaxCeiling = r.bound.MaxCeiling
+		if l.maxCeiling != "" && (b.MaxCeiling == "" || l.maxCeiling.Rank() < b.MaxCeiling.Rank()) {
+			b.MaxCeiling = l.maxCeiling
 		}
-		if r.allowReusable != nil && !*r.allowReusable {
+		if l.allowReusable != nil && !*l.allowReusable {
 			b.AllowReusable = false
 		}
-		b.PendingLifetime = shortest(b.PendingLifetime, r.bound.PendingLifetime)
-		b.OneTimeLifetime = shortest(b.OneTimeLifetime, r.bound.OneTimeLifetime)
-		b.ReusableLifetime = shortest(b.ReusableLifetime, r.bound.ReusableLifetime)
+		b.PendingLifetime = shortest(b.PendingLifetime, l.pending)
+		b.OneTimeLifetime = shortest(b.OneTimeLifetime, l.oneTime)
+		b.ReusableLifetime = shortest(b.ReusableLifetime, l.reusable)
 	}
 	b.MaxShape = cmp.Or(b.MaxShape, ShapeLease)
 	b.MaxCeiling = cmp.Or(b.MaxCeiling, Destructive)
@@ -646,35 +654,35 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 			}
 			reqs = append(reqs, Requirement(slices.Clone(req)))
 		}
-		b := Bound{MaxShape: Shape(r.MaxShape), MaxCeiling: Permission(r.MaxCeiling)}
-		if r.MaxShape != "" && b.MaxShape.Rank() < 0 {
+		l := limits{maxShape: Shape(r.MaxShape), maxCeiling: Permission(r.MaxCeiling), allowReusable: r.AllowReusable}
+		if r.MaxShape != "" && l.maxShape.Rank() < 0 {
 			errs = append(errs, fail("rules[%d].max_shape: invalid shape %q (exact, named or lease)", i, r.MaxShape))
 		}
-		if r.MaxCeiling != "" && !b.MaxCeiling.known() {
+		if r.MaxCeiling != "" && !l.maxCeiling.known() {
 			errs = append(errs, fail("rules[%d].max_ceiling: invalid Permission %q (read, write or destructive)", i, r.MaxCeiling))
 		}
-		for _, l := range []struct {
+		for _, lt := range []struct {
 			key, value string
 			max        time.Duration
 			into       *time.Duration
 		}{
-			{"pending_lifetime", r.PendingLifetime, MaxPendingLifetime, &b.PendingLifetime},
-			{"one_time_lifetime", r.OneTimeLifetime, MaxOneTimeLifetime, &b.OneTimeLifetime},
-			{"reusable_lifetime", r.ReusableLifetime, MaxReusableLifetime, &b.ReusableLifetime},
+			{"pending_lifetime", r.PendingLifetime, MaxPendingLifetime, &l.pending},
+			{"one_time_lifetime", r.OneTimeLifetime, MaxOneTimeLifetime, &l.oneTime},
+			{"reusable_lifetime", r.ReusableLifetime, MaxReusableLifetime, &l.reusable},
 		} {
-			if l.value == "" {
+			if lt.value == "" {
 				continue
 			}
-			d, err := parseLifetime(l.value)
+			d, err := parseLifetime(lt.value)
 			switch {
 			case err != nil:
-				errs = append(errs, fail("rules[%d].%s: %v", i, l.key, err))
-			case d > l.max:
-				errs = append(errs, fail("rules[%d].%s: %s is above the hard maximum of %s", i, l.key, l.value, formatLifetime(l.max)))
+				errs = append(errs, fail("rules[%d].%s: %v", i, lt.key, err))
+			case d > lt.max:
+				errs = append(errs, fail("rules[%d].%s: %s is above the hard maximum of %s", i, lt.key, lt.value, formatLifetime(lt.max)))
 			}
-			*l.into = d
+			*lt.into = d
 		}
-		t.rules = append(t.rules, rule{action: r.Match.Action, requirements: reqs, bound: b, allowReusable: r.AllowReusable})
+		t.rules = append(t.rules, rule{action: r.Match.Action, requirements: reqs, limits: l})
 	}
 	return t, errs
 }

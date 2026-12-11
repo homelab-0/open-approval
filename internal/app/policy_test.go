@@ -554,3 +554,18 @@ func TestPolicy_ConcurrentReplicasBindAnIntegrationToOneTenant(t *testing.T) {
 	// The household keeps its last good version beside the neighbours' edit.
 	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
 }
+
+func TestPolicy_ALifetimeAboveTheHardMaximumKeepsTheLastGoodVersion(t *testing.T) {
+	oa := oatest.Start(t, household, reloading())
+	writePolicy(t, oa, "tenant.yaml", withRule("    reusable_lifetime: 8d\n"))
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
+	ev := eventsOfType(oa.AuditEvents(), "policy.rejected")[0]
+	if !strings.Contains(ev["reason"].(string), "8d is above the hard maximum of 7d") {
+		t.Errorf("policy.rejected = %v", ev)
+	}
+	// The household's last good version, with the default pending lifetime.
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	if want := oatest.Epoch.Add(time.Hour); !ref.ExpiresAt.Equal(want) {
+		t.Errorf("expires_at = %s, want %s", ref.ExpiresAt, want)
+	}
+}

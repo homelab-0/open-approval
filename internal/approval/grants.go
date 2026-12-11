@@ -1,8 +1,10 @@
 package approval
 
 import (
+	"cmp"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,11 +34,16 @@ const (
 type Choice struct {
 	Card Card
 	// Lifetime is how long the Grant lasts from the Decision; zero takes the
-	// Policy's lifetime.
+	// Policy's lifetime. A negative one is refused.
 	Lifetime time.Duration
-	// Ceiling is a lease's Permission ceiling; zero takes the call's own.
+	// Ceiling is a lease's Permission ceiling; zero takes the Invocation's
+	// effective Permission.
 	Ceiling Permission
 }
+
+// UnreadableLifetime stands for a duration the decision panel sent that
+// couldn't be read; Decide refuses it like any Grant the Policy disallows.
+const UnreadableLifetime time.Duration = -1
 
 // ErrNotAllowed means the Choice is wider than the Policy allows, or doesn't
 // cover the request's Invocation. The refusal is recorded; the request stays
@@ -55,18 +62,27 @@ type Offer struct {
 	// Lifetimes are the lifetimes on offer, shortest first; the last is the
 	// Policy's, and the default.
 	Lifetimes []time.Duration
-	// Ceilings are a lease's Permission ceilings, from the call's own up to
-	// the Policy's cap; the first is the default.
+	// Ceilings are a lease's Permission ceilings, from the Invocation's
+	// effective Permission up to the Policy's cap; the first is the default.
 	Ceilings []Permission
 }
 
-// DefaultLifetime is the lifetime the card offers first: the Policy's.
+// DefaultLifetime is the lifetime the card selects at first: the Policy's,
+// the longest on offer.
 func (o Offer) DefaultLifetime() time.Duration { return o.Lifetimes[len(o.Lifetimes)-1] }
 
 // lifetimeSteps are the shorter lifetimes a Reviewer may pick.
 var lifetimeSteps = []time.Duration{
 	5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour, 4 * time.Hour, 8 * time.Hour,
 	24 * time.Hour, 72 * time.Hour,
+}
+
+// offersFor lays out the decision panel's cards for a request under the
+// Tenant's current Policy. The Policy matches the request's action whenever
+// someone may decide it.
+func offersFor(tenant *policy.Tenant, row db.ApprovalRequest) []Offer {
+	ev, _ := tenant.Evaluate(row.ActionID)
+	return offers(ev.Bound, Permission(row.EffectivePermission), Shape(deref(row.SuggestedShape)))
 }
 
 // offers lays out the decision panel's cards for an Invocation whose
@@ -112,54 +128,68 @@ func offers(b policy.Bound, perm Permission, suggested Shape) []Offer {
 	return out
 }
 
-// choose checks the Reviewer's Choice against the cards on offer, giving the
-// card and the lifetime and ceiling it fixes. A Choice the Policy doesn't
-// allow, or that wouldn't cover the call, is ErrNotAllowed.
-func choose(on []Offer, c Choice, perm Permission) (Offer, time.Duration, Permission, error) {
+// chosenGrant is a Reviewer's Choice once checked against the cards on
+// offer: the card, and the lifetime and ceiling it fixes.
+type chosenGrant struct {
+	Offer
+	Lifetime time.Duration
+	Ceiling  Permission
+}
+
+// choose checks the Reviewer's Choice against the cards on offer for an
+// Invocation whose effective Permission is perm. A Choice the Policy doesn't
+// allow, or that wouldn't cover the Invocation, is ErrNotAllowed.
+func choose(on []Offer, c Choice, perm Permission) (chosenGrant, error) {
 	i := slices.IndexFunc(on, func(o Offer) bool { return o.Card == c.Card })
 	if i < 0 || on[i].Reason != "" {
-		return Offer{}, 0, "", ErrNotAllowed
+		return chosenGrant{}, ErrNotAllowed
 	}
-	o := on[i]
-	max := o.DefaultLifetime()
-	lifetime := c.Lifetime
-	if lifetime == 0 {
-		lifetime = max
+	g := chosenGrant{Offer: on[i], Lifetime: cmp.Or(c.Lifetime, on[i].DefaultLifetime()), Ceiling: perm}
+	if g.Lifetime < 0 || g.Lifetime > g.DefaultLifetime() {
+		return chosenGrant{}, ErrNotAllowed
 	}
-	if lifetime < 0 || lifetime > max {
-		return Offer{}, 0, "", ErrNotAllowed
-	}
-	ceiling := perm
-	if o.Shape == ShapeLease {
-		if c.Ceiling != "" {
-			ceiling = c.Ceiling
-		}
-		if !slices.Contains(o.Ceilings, ceiling) {
-			return Offer{}, 0, "", ErrNotAllowed
+	if g.Shape == ShapeLease {
+		g.Ceiling = cmp.Or(c.Ceiling, perm)
+		if !slices.Contains(g.Ceilings, g.Ceiling) {
+			return chosenGrant{}, ErrNotAllowed
 		}
 	}
-	return o, lifetime, ceiling, nil
+	return g, nil
+}
+
+// data describes the chosen Grant for the audit trail.
+func (g chosenGrant) data() map[string]string {
+	return map[string]string{
+		"shape": string(g.Shape), "one_time": strconv.FormatBool(!g.Reusable),
+		"lifetime": g.Lifetime.String(), "ceiling": string(g.Ceiling),
+	}
+}
+
+// ServiceOf is the service an action id belongs to: its first segment, as in
+// a lease's "<service>.*".
+func ServiceOf(action string) string {
+	service, _, _ := strings.Cut(action, ".")
+	return service
 }
 
 // grantFor is the Grant the chosen card issues for the request's Invocation,
 // from now under the given Policy version. An exact Grant is bound to the
 // Invocation's digest; a named one to its action; a lease to every action of
 // the action's service. Each keeps the request's resource.
-func grantFor(row db.ApprovalRequest, o Offer, lifetime time.Duration, ceiling Permission, now time.Time, policyVersion *int64) db.InsertGrantParams {
-	g := db.InsertGrantParams{
+func grantFor(row db.ApprovalRequest, g chosenGrant, now time.Time, policyVersion *int64) db.InsertGrantParams {
+	p := db.InsertGrantParams{
 		ID: uuid.Must(uuid.NewV7()), Tenant: row.Tenant, Integration: row.Integration,
 		RuntimeID: row.RuntimeID, RepresentedUser: row.RepresentedUser, ApprovalRequestID: row.ID,
-		Shape: string(o.Shape), ConnectionID: row.ConnectionID, AccountID: row.AccountID,
-		ActionPattern: row.ActionID, Resource: row.Resource, Ceiling: string(ceiling),
-		OneTime: !o.Reusable, IssuedAt: now, ExpiresAt: now.Add(lifetime), PolicyVersion: policyVersion,
+		Shape: string(g.Shape), ConnectionID: row.ConnectionID, AccountID: row.AccountID,
+		ActionPattern: row.ActionID, Resource: row.Resource, Ceiling: string(g.Ceiling),
+		OneTime: !g.Reusable, IssuedAt: now, ExpiresAt: now.Add(g.Lifetime), PolicyVersion: policyVersion,
 	}
-	switch o.Shape {
+	switch g.Shape {
 	case ShapeExact:
 		version := row.DigestVersion
-		g.DigestVersion, g.Digest = &version, &row.Digest
+		p.DigestVersion, p.Digest = &version, &row.Digest
 	case ShapeLease:
-		service, _, _ := strings.Cut(row.ActionID, ".")
-		g.ActionPattern = service + ".*"
+		p.ActionPattern = ServiceOf(row.ActionID) + ".*"
 	}
-	return g
+	return p
 }

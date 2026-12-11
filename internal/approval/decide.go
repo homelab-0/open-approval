@@ -3,6 +3,7 @@ package approval
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -143,32 +144,28 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 			return refuse(ErrNotEligible, "not_eligible", "The Person is not an eligible Reviewer under the current Policy.")
 		}
 		approved := approvedBy(decisions)
-		var shapeCol *string
-		var chosen Offer
-		var lifetime time.Duration
-		var ceiling Permission
+		insert := db.InsertDecisionParams{
+			ID: uuid.Must(uuid.NewV7()), ApprovalRequestID: id, Tenant: tenant.Slug,
+			Reviewer: reviewer, Verdict: string(verdict), Via: viaInbox, DecidedAt: now,
+			PolicyVersion: policyVersion(tenant),
+		}
+		var chosen chosenGrant
 		if verdict == Approve {
-			perm := Permission(row.EffectivePermission)
-			ev, _ := tenant.Evaluate(row.ActionID) // it matches: the Reviewer is eligible
-			if chosen, lifetime, ceiling, err = choose(offers(ev.Bound, perm, Shape(deref(row.SuggestedShape))), choice, perm); err != nil {
-				return refuse(err, "not_allowed", "The chosen Grant is wider than the Policy allows, or doesn't cover the call.")
+			if chosen, err = choose(offersFor(tenant, row), choice, Permission(row.EffectivePermission)); err != nil {
+				return refuse(err, "not_allowed", "The chosen Grant is wider than the Policy allows, or doesn't cover the Invocation.")
 			}
-			sh := string(chosen.Shape)
-			shapeCol = &sh
+			sh, oneTime, ceiling, seconds := string(chosen.Shape), !chosen.Reusable, string(chosen.Ceiling), int64(chosen.Lifetime/time.Second)
+			insert.Shape, insert.OneTime, insert.Ceiling, insert.LifetimeSeconds = &sh, &oneTime, &ceiling, &seconds
 			approved = append(approved, reviewer)
 		}
-		if _, err := q.InsertDecision(ctx, db.InsertDecisionParams{
-			ID: uuid.Must(uuid.NewV7()), ApprovalRequestID: id, Tenant: tenant.Slug,
-			Reviewer: reviewer, Verdict: string(verdict), Shape: shapeCol, Via: viaInbox, DecidedAt: now,
-			PolicyVersion: policyVersion(tenant),
-		}); err != nil {
+		if _, err := q.InsertDecision(ctx, insert); err != nil {
 			return err
 		}
 		recorded := event(audit.DecisionRecorded)
 		recorded.Provenance = &audit.Provenance{Via: viaInbox}
 		recorded.Data = map[string]string{"verdict": string(verdict)}
-		if shapeCol != nil {
-			recorded.Data["shape"] = *shapeCol
+		if verdict == Approve {
+			maps.Copy(recorded.Data, chosen.data())
 		}
 		if err := audit.Append(ctx, q, recorded); err != nil {
 			return err
@@ -188,7 +185,7 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		if err := audit.Append(ctx, q, event(audit.ApprovalRequestApproved)); err != nil {
 			return err
 		}
-		g, err := q.InsertGrant(ctx, grantFor(row, chosen, lifetime, ceiling, now, policyVersion(tenant)))
+		g, err := q.InsertGrant(ctx, grantFor(row, chosen, now, policyVersion(tenant)))
 		if err != nil {
 			return err
 		}

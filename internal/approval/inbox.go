@@ -213,8 +213,7 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 	}
 	d.CanDecide = d.State == StatePending && !decidedBy(d.Decisions, handle) && tenant.Eligible(row.ActionID, rep, handle)
 	if d.CanDecide {
-		ev, _ := tenant.Evaluate(row.ActionID) // it matches: the viewer is eligible
-		d.Offers = offers(ev.Bound, Permission(row.EffectivePermission), Shape(deref(row.SuggestedShape)))
+		d.Offers = offersFor(tenant, row)
 	}
 	if d.Grant, err = requestGrant(ctx, q, id, now); err != nil {
 		return Detail{}, err

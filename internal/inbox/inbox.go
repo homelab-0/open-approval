@@ -204,12 +204,7 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, v *viewer) {
 		return
 	}
 	back := "/requests/" + id.String()
-	choice, ok := choiceFrom(r)
-	if verdict == approval.Approve && !ok {
-		s.notAllowed(w, back)
-		return
-	}
-	err = s.Service.Decide(r.Context(), v.tenant, v.person.Handle, id, verdict, choice)
+	err = s.Service.Decide(r.Context(), v.tenant, v.person.Handle, id, verdict, choiceFrom(r))
 	var late *approval.NotPendingError
 	switch {
 	case err == nil, errors.Is(err, approval.ErrAlreadyDecided):
@@ -231,27 +226,26 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, v *viewer) {
 }
 
 // choiceFrom reads the Grant chosen on the decision panel: the card, its
-// duration picker and, for a lease, the ceiling picker. ok is false when a
-// duration can't be read.
-func choiceFrom(r *http.Request) (c approval.Choice, ok bool) {
-	c.Card = approval.Card(r.PostFormValue("shape"))
+// duration picker and, for a lease, the ceiling picker.
+func choiceFrom(r *http.Request) approval.Choice {
+	c := approval.Choice{Card: approval.Card(r.PostFormValue("shape"))}
 	if c.Card == approval.CardLease {
 		c.Ceiling = approval.Permission(r.PostFormValue("ceiling"))
 	}
 	if v := r.PostFormValue("lifetime-" + string(c.Card)); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
-			return c, false
+			d = approval.UnreadableLifetime
 		}
 		c.Lifetime = d
 	}
-	return c, true
+	return c
 }
 
 // notAllowed refuses a Grant wider than the Policy allows.
 func (s *server) notAllowed(w http.ResponseWriter, back string) {
 	s.refused(w, http.StatusUnprocessableEntity, "not-allowed", "That Grant isn't allowed",
-		"The Policy doesn't allow that Grant for this request, or it wouldn't cover the call. Nothing was decided.", back)
+		"The Policy doesn't allow that Grant for this request, or it wouldn't cover what was asked. Nothing was decided.", back)
 }
 
 // needsCount is the sidebar's count of requests that need the viewer.
@@ -316,7 +310,7 @@ func (s *server) parsePages() error {
 		"span":        span,
 		"cardTitle":   cardTitle,
 		"shapeLabel":  shapeLabel,
-		"service":     func(action string) string { s, _, _ := strings.Cut(action, "."); return s },
+		"service":     approval.ServiceOf,
 	}
 	s.pages = map[string]*template.Template{}
 	for page := range layouts {
