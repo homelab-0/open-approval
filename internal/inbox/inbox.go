@@ -149,8 +149,6 @@ func (s *server) inboxPage(w http.ResponseWriter, r *http.Request, v *viewer) {
 type requestPage struct {
 	shellPage
 	Request approval.Detail
-	// Lifetime is how long a "Just this call" Grant lasts.
-	Lifetime string
 }
 
 func (s *server) requestPage(w http.ResponseWriter, r *http.Request, v *viewer) {
@@ -170,7 +168,7 @@ func (s *server) requestPage(w http.ResponseWriter, r *http.Request, v *viewer) 
 	}
 	s.render(w, "request", requestPage{
 		shellPage: shellPage{Title: d.Title, Nav: "inbox", Viewer: v.view(), NeedsCount: s.needsCount(r, v)},
-		Request:   d, Lifetime: span(approval.DefaultOneTimeLifetime),
+		Request:   d,
 	})
 }
 
@@ -200,13 +198,13 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, v *viewer) {
 		s.notFound(w)
 		return
 	}
-	verdict, shape := approval.Verdict(r.PostFormValue("verdict")), approval.Shape(r.PostFormValue("shape"))
-	if verdict != approval.Approve && verdict != approval.Deny || verdict == approval.Approve && shape != approval.ShapeExact {
+	verdict := approval.Verdict(r.PostFormValue("verdict"))
+	if verdict != approval.Approve && verdict != approval.Deny {
 		s.problem(w, http.StatusBadRequest, "bad-decision", "That decision isn't possible", "Choose Approve or Deny on the request page.")
 		return
 	}
-	err = s.Service.Decide(r.Context(), v.tenant, v.person.Handle, id, verdict, shape)
 	back := "/requests/" + id.String()
+	err = s.Service.Decide(r.Context(), v.tenant, v.person.Handle, id, verdict, choiceFrom(r))
 	var late *approval.NotPendingError
 	switch {
 	case err == nil, errors.Is(err, approval.ErrAlreadyDecided):
@@ -215,6 +213,8 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, v *viewer) {
 	case errors.As(err, &late):
 		s.refused(w, http.StatusConflict, "not-pending", "This request is no longer pending",
 			"It was "+strings.ToLower(stateLabel(late.State))+" before your Decision arrived. Nothing was decided.", back)
+	case errors.Is(err, approval.ErrNotAllowed):
+		s.notAllowed(w, back)
 	case errors.Is(err, approval.ErrNotEligible):
 		s.refused(w, http.StatusForbidden, "not-eligible", "You can't decide this request",
 			"Under the current Policy you aren't one of its Reviewers. Nothing was decided.", back)
@@ -223,6 +223,29 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, v *viewer) {
 	default:
 		s.unavailable(w, err)
 	}
+}
+
+// choiceFrom reads the Grant chosen on the decision panel: the card, its
+// duration picker and, for a lease, the ceiling picker.
+func choiceFrom(r *http.Request) approval.Choice {
+	c := approval.Choice{Card: approval.Card(r.PostFormValue("shape"))}
+	if c.Card == approval.CardLease {
+		c.Ceiling = approval.Permission(r.PostFormValue("ceiling"))
+	}
+	if v := r.PostFormValue("lifetime-" + string(c.Card)); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			d = approval.UnreadableLifetime
+		}
+		c.Lifetime = d
+	}
+	return c
+}
+
+// notAllowed refuses a Grant wider than the Policy allows.
+func (s *server) notAllowed(w http.ResponseWriter, back string) {
+	s.refused(w, http.StatusUnprocessableEntity, "not-allowed", "That Grant isn't allowed",
+		"The Policy doesn't allow that Grant for this request, or it wouldn't cover what was asked. Nothing was decided.", back)
 }
 
 // needsCount is the sidebar's count of requests that need the viewer.
@@ -284,6 +307,10 @@ func (s *server) parsePages() error {
 		"until":       func(t time.Time) string { return until(s.Clock.Now(), t) },
 		"ago":         func(t time.Time) string { return ago(s.Clock.Now(), t) },
 		"stateLabel":  stateLabel,
+		"lifetime":    lifetime,
+		"cardTitle":   cardTitle,
+		"shapeLabel":  shapeLabel,
+		"service":     approval.ServiceOf,
 	}
 	s.pages = map[string]*template.Template{}
 	for page := range layouts {
@@ -315,12 +342,6 @@ func ago(now, t time.Time) string {
 }
 
 func span(d time.Duration) string {
-	plural := func(n int, unit string) string {
-		if n == 1 {
-			return "1 " + unit
-		}
-		return fmt.Sprintf("%d %ss", n, unit)
-	}
 	switch {
 	case d >= 48*time.Hour:
 		return plural(int(d/(24*time.Hour)), "day")
@@ -331,6 +352,48 @@ func span(d time.Duration) string {
 	default:
 		return "a moment"
 	}
+}
+
+// lifetime says exactly how long a Grant lasts, as "1 hour 30 minutes".
+func lifetime(d time.Duration) string {
+	var parts []string
+	for _, u := range []struct {
+		size time.Duration
+		name string
+	}{{24 * time.Hour, "day"}, {time.Hour, "hour"}, {time.Minute, "minute"}, {time.Second, "second"}} {
+		if n := int(d / u.size); n > 0 {
+			parts = append(parts, plural(n, u.name))
+			d -= time.Duration(n) * u.size
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// plural counts n of a unit, as "1 hour" or "3 hours".
+func plural(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit
+	}
+	return fmt.Sprintf("%d %ss", n, unit)
+}
+
+// cardTitle names a decision panel card for people.
+func cardTitle(c approval.Card) string {
+	return map[approval.Card]string{
+		approval.CardExact:         "Just this call",
+		approval.CardNamedOnce:     "This action, once",
+		approval.CardNamedReusable: "This action, repeatedly",
+		approval.CardLease:         "A time-boxed lease",
+	}[c]
+}
+
+// shapeLabel names an issued Grant's shape for people.
+func shapeLabel(s approval.Shape) string {
+	return map[approval.Shape]string{
+		approval.ShapeExact: "just this call",
+		approval.ShapeNamed: "this action",
+		approval.ShapeLease: "a time-boxed lease",
+	}[s]
 }
 
 // stateLabel names a request state for people.

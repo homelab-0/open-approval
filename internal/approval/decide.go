@@ -3,7 +3,9 @@ package approval
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,13 +26,14 @@ const (
 )
 
 // Shape is a Grant shape: the preset an approving Decision chose.
-type Shape string
+type Shape = policy.Shape
 
-// ShapeExact authorizes one exact Invocation, once: an Exact-Action Grant.
-const ShapeExact Shape = "exact"
-
-// DefaultOneTimeLifetime is how long a one-time Grant lasts from its Decision.
-const DefaultOneTimeLifetime = 15 * time.Minute
+// Grant shapes.
+const (
+	ShapeExact = policy.ShapeExact
+	ShapeNamed = policy.ShapeNamed
+	ShapeLease = policy.ShapeLease
+)
 
 // Decide errors. A request the Person may not see is ErrNotFound.
 var (
@@ -90,14 +93,16 @@ const viaInbox = "inbox"
 // Decide records the Person's Decision on one of the Tenant's Approval
 // Requests, re-checking their eligibility under the current Policy. Once
 // every Review Requirement is met by an eligible Reviewer's approval, the
-// request is approved and the chosen Grant issued, its lifetime starting
-// now; a denial denies it at once.
+// request is approved and the Grant the last approver chose is issued, its
+// lifetime starting now; a denial denies it at once. A denial's choice is
+// ignored.
 //
-// A Decision on a request no longer pending (*NotPendingError), or by a
-// Person no longer eligible (ErrNotEligible), is refused: the refusal is
-// recorded as decision.refused. A Person's second Decision on the same
-// request is ErrAlreadyDecided, and changes nothing.
-func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer string, id uuid.UUID, verdict Verdict, shape Shape) error {
+// A Decision on a request no longer pending (*NotPendingError), by a Person
+// no longer eligible (ErrNotEligible), or approving a Grant wider than the
+// Policy allows or that wouldn't cover the call (ErrNotAllowed), is refused:
+// the refusal is recorded as decision.refused. A Person's second Decision on
+// the same request is ErrAlreadyDecided, and changes nothing.
+func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer string, id uuid.UUID, verdict Verdict, choice Choice) error {
 	var refusal error
 	err := s.inTx(ctx, func(q *db.Queries) error {
 		row, err := q.LockTenantRequest(ctx, db.LockTenantRequestParams{ID: id, Tenant: tenant.Slug})
@@ -139,24 +144,28 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 			return refuse(ErrNotEligible, "not_eligible", "The Person is not an eligible Reviewer under the current Policy.")
 		}
 		approved := approvedBy(decisions)
-		var shapeCol *string
+		insert := db.InsertDecisionParams{
+			ID: uuid.Must(uuid.NewV7()), ApprovalRequestID: id, Tenant: tenant.Slug,
+			Reviewer: reviewer, Verdict: string(verdict), Via: viaInbox, DecidedAt: now,
+			PolicyVersion: policyVersion(tenant),
+		}
+		var chosen chosenGrant
 		if verdict == Approve {
-			sh := string(shape)
-			shapeCol = &sh
+			if chosen, err = choose(offersFor(tenant, row), choice, Permission(row.EffectivePermission)); err != nil {
+				return refuse(err, "not_allowed", "The chosen Grant is wider than the Policy allows, or doesn't cover the Invocation.")
+			}
+			sh, oneTime, ceiling, seconds := string(chosen.Shape), !chosen.Reusable, string(chosen.Ceiling), int64(chosen.Lifetime/time.Second)
+			insert.Shape, insert.OneTime, insert.Ceiling, insert.LifetimeSeconds = &sh, &oneTime, &ceiling, &seconds
 			approved = append(approved, reviewer)
 		}
-		if _, err := q.InsertDecision(ctx, db.InsertDecisionParams{
-			ID: uuid.Must(uuid.NewV7()), ApprovalRequestID: id, Tenant: tenant.Slug,
-			Reviewer: reviewer, Verdict: string(verdict), Shape: shapeCol, Via: viaInbox, DecidedAt: now,
-			PolicyVersion: policyVersion(tenant),
-		}); err != nil {
+		if _, err := q.InsertDecision(ctx, insert); err != nil {
 			return err
 		}
 		recorded := event(audit.DecisionRecorded)
 		recorded.Provenance = &audit.Provenance{Via: viaInbox}
 		recorded.Data = map[string]string{"verdict": string(verdict)}
-		if shapeCol != nil {
-			recorded.Data["shape"] = *shapeCol
+		if verdict == Approve {
+			maps.Copy(recorded.Data, chosen.data())
 		}
 		if err := audit.Append(ctx, q, recorded); err != nil {
 			return err
@@ -176,13 +185,16 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		if err := audit.Append(ctx, q, event(audit.ApprovalRequestApproved)); err != nil {
 			return err
 		}
-		g, err := q.InsertGrant(ctx, exactGrant(row, now, policyVersion(tenant)))
+		g, err := q.InsertGrant(ctx, grantFor(row, chosen, now, policyVersion(tenant)))
 		if err != nil {
 			return err
 		}
 		issued := event(audit.GrantIssued)
 		issued.GrantID = &g.ID
-		issued.Data = map[string]string{"shape": g.Shape, "expires_at": g.ExpiresAt.UTC().Format(time.RFC3339)}
+		issued.Data = map[string]string{
+			"shape": g.Shape, "action": g.ActionPattern, "ceiling": g.Ceiling,
+			"one_time": strconv.FormatBool(g.OneTime), "expires_at": g.ExpiresAt.UTC().Format(time.RFC3339),
+		}
 		return audit.Append(ctx, q, issued)
 	})
 	if err == nil {
@@ -200,20 +212,6 @@ func approvedBy(decisions []db.Decision) []string {
 		}
 	}
 	return approved
-}
-
-// exactGrant is the Exact-Action Grant for the request's one Invocation,
-// issued now under the given Policy version.
-func exactGrant(row db.ApprovalRequest, now time.Time, policyVersion *int64) db.InsertGrantParams {
-	version := row.DigestVersion
-	return db.InsertGrantParams{
-		ID: uuid.Must(uuid.NewV7()), Tenant: row.Tenant, Integration: row.Integration,
-		RuntimeID: row.RuntimeID, RepresentedUser: row.RepresentedUser, ApprovalRequestID: row.ID,
-		Shape: string(ShapeExact), ConnectionID: row.ConnectionID, AccountID: row.AccountID,
-		ActionPattern: row.ActionID, Resource: row.Resource, Ceiling: row.EffectivePermission,
-		DigestVersion: &version, Digest: &row.Digest, OneTime: true,
-		IssuedAt: now, ExpiresAt: now.Add(DefaultOneTimeLifetime), PolicyVersion: policyVersion,
-	}
 }
 
 // toGrant presents a stored Grant. An active Grant past its expiry is

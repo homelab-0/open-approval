@@ -177,7 +177,7 @@ func (s *server) awaitBeforeClaim(r *http.Request, body []byte, key string, hash
 		return
 	}
 	ctx, integ := r.Context(), integrationFrom(r.Context())
-	id, ok, err := s.reserveAndOpen(ctx, integ, key, hash, toInvocation(req.Invocation))
+	id, ok, err := s.reserveAndOpen(ctx, integ, key, hash, toInvocation(req.Invocation, req.SuggestedShape))
 	if err == nil && ok {
 		_, err = s.Service.Await(ctx, integ, id, time.Duration(wait)*time.Second)
 	}

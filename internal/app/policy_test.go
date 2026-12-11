@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -466,22 +467,50 @@ func withIntegration(doc, id, token string) string {
 	return strings.Replace(doc, "integrations:\n", fmt.Sprintf("integrations:\n  %s:\n    token_sha256: [%q]\n", id, oatest.Hash(token)), 1)
 }
 
+// rollBackTo takes the Instance's database back to before migration
+// version, running that migration's Down section and every later one's,
+// newest first.
+func rollBackTo(t *testing.T, oa *oatest.Instance, version int) {
+	t.Helper()
+	migrations, err := filepath.Glob("../store/migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(migrations)
+	for _, m := range migrations {
+		if filepath.Base(m) < fmt.Sprintf("%05d", version) {
+			break
+		}
+		raw, err := os.ReadFile(m) //nolint:gosec // the repository's own migrations
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, down, _ := strings.Cut(string(raw), "-- +goose Down")
+		if err := oa.AsDatabaseAdmin(down); err != nil {
+			t.Fatalf("%s down: %v", m, err)
+		}
+	}
+	if err := oa.AsDatabaseAdmin(`DELETE FROM goose_db_version WHERE version_id >= $1`, version); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// upgradeEnv is the environment for serving the Instance's database again,
+// migrating it as its owner.
+func upgradeEnv(t *testing.T, oa *oatest.Instance, opts ...oatest.Option) map[string]string {
+	t.Helper()
+	return oatest.Env(t, "", append([]oatest.Option{oatest.WithDatabase(oa.DatabaseURL),
+		oatest.WithEnv("OA_MIGRATION_DATABASE_URL", pgtest.OwnerURL(t, oa.DatabaseURL))}, opts...)...)
+}
+
 func TestPolicy_AnUpgradeBindsIntegrationsToTheTenantOfTheirStoredRequests(t *testing.T) {
 	oa := oatest.Start(t, household, oatest.WithPolicyFile("neighbours.yaml", neighbours))
 	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
 	// Take the database back to before Integrations were bound to Tenants.
-	migration, err := os.ReadFile("../store/migrations/00005_policy_versions.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, down, _ := strings.Cut(string(migration), "-- +goose Down")
-	if err := oa.AsDatabaseAdmin(down + "; DELETE FROM goose_db_version WHERE version_id = 5"); err != nil {
-		t.Fatal(err)
-	}
+	rollBackTo(t, oa, 5)
 
 	// The upgraded service starts with the gateway given to the neighbours.
-	env := oatest.Env(t, "", oatest.WithDatabase(oa.DatabaseURL),
-		oatest.WithEnv("OA_MIGRATION_DATABASE_URL", pgtest.OwnerURL(t, oa.DatabaseURL)),
+	env := upgradeEnv(t, oa,
 		oatest.WithPolicyFile("neighbours.yaml", withIntegration(neighbours, "gateway", "oai_test-new-neighbours-token-0123")),
 		oatest.WithPolicyFile("household.yaml", strings.ReplaceAll(household, "gateway", "household-gateway")))
 	code, _, stderr := run(t, env, "serve")
@@ -538,4 +567,19 @@ func TestPolicy_ConcurrentReplicasBindAnIntegrationToOneTenant(t *testing.T) {
 	}
 	// The household keeps its last good version beside the neighbours' edit.
 	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+}
+
+func TestPolicy_ALifetimeAboveTheHardMaximumKeepsTheLastGoodVersion(t *testing.T) {
+	oa := oatest.Start(t, household, reloading())
+	writePolicy(t, oa, "tenant.yaml", withRule("    reusable_lifetime: 8d\n"))
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
+	ev := eventsOfType(oa.AuditEvents(), "policy.rejected")[0]
+	if !strings.Contains(ev["reason"].(string), "8d is above the hard maximum of 7d") {
+		t.Errorf("policy.rejected = %v", ev)
+	}
+	// The household's last good version, with the default pending lifetime.
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	if want := oatest.Epoch.Add(time.Hour); !ref.ExpiresAt.Equal(want) {
+		t.Errorf("expires_at = %s, want %s", ref.ExpiresAt, want)
+	}
 }

@@ -219,8 +219,11 @@ func TestIntegrationAPI_ValidatesAgainstTheContract(t *testing.T) {
 		"unknown field":          withField(func(inv map[string]any) { inv["effective_permission"] = "read" }),
 		"malformed digest":       withField(func(inv map[string]any) { inv["digest"] = map[string]any{"version": 1, "value": "abc"} }),
 		"unknown digest version": withField(func(inv map[string]any) { inv["digest"] = map[string]any{"version": 2, "value": oatest.Hash("x")} }),
-		"bad permission":         withField(func(inv map[string]any) { inv["action"].(map[string]any)["declared_permission"] = "admin" }),
-		"too many previews":      withField(func(inv map[string]any) { inv["preview"] = tooMany }),
+		"overlong permission": withField(func(inv map[string]any) {
+			inv["action"].(map[string]any)["declared_permission"] = strings.Repeat("w", 33)
+		}),
+		"unknown suggested shape": map[string]any{"invocation": invocation("alice-assistant", "x"), "suggested_shape": "forever"},
+		"too many previews":       withField(func(inv map[string]any) { inv["preview"] = tooMany }),
 		"long preview value": withField(func(inv map[string]any) {
 			inv["preview"] = []map[string]any{{"label": "f", "value": strings.Repeat("v", 201)}}
 		}),

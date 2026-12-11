@@ -36,6 +36,7 @@ type ApprovalRequest struct {
 	ExpiresAt           time.Time
 	DecidedAt           *time.Time
 	PolicyVersion       *int64
+	SuggestedShape      *string
 }
 
 type AuditEvent struct {
@@ -76,6 +77,9 @@ type Decision struct {
 	Via               string
 	DecidedAt         time.Time
 	PolicyVersion     *int64
+	OneTime           *bool
+	Ceiling           *string
+	LifetimeSeconds   *int64
 }
 
 type Grant struct {

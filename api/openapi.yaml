@@ -194,6 +194,11 @@ components:
       properties:
         invocation:
           $ref: "#/components/schemas/Invocation"
+        suggested_shape:
+          $ref: "#/components/schemas/GrantShape"
+          description: |
+            The Grant shape the Requester suggests. Reviewers see it marked
+            as suggested and may choose any shape the Policy allows.
     CreateApprovalRequestRequest:
       type: object
       additionalProperties: false
@@ -201,6 +206,11 @@ components:
       properties:
         invocation:
           $ref: "#/components/schemas/Invocation"
+        suggested_shape:
+          $ref: "#/components/schemas/GrantShape"
+          description: |
+            The Grant shape the Requester suggests. Reviewers see it marked
+            as suggested and may choose any shape the Policy allows.
     Invocation:
       type: object
       additionalProperties: false
@@ -283,7 +293,14 @@ components:
           type: string
           maxLength: 2000
         declared_permission:
-          $ref: "#/components/schemas/Permission"
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: |
+            The Permission the Integration declares: `read`, `write` or
+            `destructive`. A missing or unrecognized level counts as
+            `destructive`. The service raises it to the Policy's floors and
+            never accepts an effective level from the Integration.
         declared_scopes:
           type: array
           maxItems: 50
@@ -291,9 +308,6 @@ components:
             type: string
             minLength: 1
             maxLength: 256
-    Permission:
-      type: string
-      enum: [read, write, destructive]
     PreviewEntry:
       type: object
       additionalProperties: false

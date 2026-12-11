@@ -10,8 +10,8 @@ SELECT * FROM approval_requests
 WHERE id = @id AND tenant = @tenant;
 
 -- name: InsertDecision :one
-INSERT INTO decisions (id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version)
-VALUES (@id, @approval_request_id, @tenant, @reviewer, @verdict, @shape, @via, @decided_at, @policy_version)
+INSERT INTO decisions (id, approval_request_id, tenant, reviewer, verdict, shape, one_time, ceiling, lifetime_seconds, via, decided_at, policy_version)
+VALUES (@id, @approval_request_id, @tenant, @reviewer, @verdict, @shape, @one_time, @ceiling, @lifetime_seconds, @via, @decided_at, @policy_version)
 RETURNING *;
 
 -- name: ListDecisions :many

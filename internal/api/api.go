@@ -219,7 +219,7 @@ func (s *server) Authorize(w http.ResponseWriter, r *http.Request, _ gen.Authori
 	// Any wait already happened, before the Idempotency-Key was claimed (see
 	// awaitBeforeClaim). This runs in the key's transaction, so the Grant's
 	// consumption commits together with the stored response.
-	auth, err := s.Service.Authorize(r.Context(), integrationFrom(r.Context()), toInvocation(body.Invocation))
+	auth, err := s.Service.Authorize(r.Context(), integrationFrom(r.Context()), toInvocation(body.Invocation, body.SuggestedShape))
 	if err != nil {
 		s.writeError(w, r, err)
 		return
@@ -254,7 +254,7 @@ func (s *server) CreateApprovalRequest(w http.ResponseWriter, r *http.Request, _
 	if !decode(w, r, &body) {
 		return
 	}
-	req, created, err := s.Service.OpenRequest(r.Context(), integrationFrom(r.Context()), toInvocation(body.Invocation))
+	req, created, err := s.Service.OpenRequest(r.Context(), integrationFrom(r.Context()), toInvocation(body.Invocation, body.SuggestedShape))
 	if err != nil {
 		s.writeError(w, r, err)
 		return
@@ -354,7 +354,9 @@ func (s *server) requestURL(req *approval.Request) string {
 	return s.PublicURL.JoinPath("requests", req.ID.String()).String() //nolint:gosec // a UUID has no path separators
 }
 
-func toInvocation(in gen.Invocation) approval.Invocation {
+// toInvocation reads the Invocation, and the Grant shape the Requester
+// suggests for it, if any.
+func toInvocation(in gen.Invocation, suggested *gen.GrantShape) approval.Invocation {
 	inv := approval.Invocation{
 		RuntimeID: in.RuntimeId,
 		Digest:    approval.Digest{Version: int(in.Digest.Version), Value: in.Digest.Value},
@@ -369,6 +371,10 @@ func toInvocation(in gen.Invocation) approval.Invocation {
 			Description: in.Action.Description,
 		},
 		Resource: in.Resource,
+	}
+	if suggested != nil {
+		sh := approval.Shape(*suggested)
+		inv.SuggestedShape = &sh
 	}
 	if in.Action.DeclaredPermission != nil {
 		p := approval.Permission(*in.Action.DeclaredPermission)

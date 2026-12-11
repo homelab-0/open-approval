@@ -9,17 +9,21 @@ package policy
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -48,6 +52,7 @@ type Tenant struct {
 	integrations map[string]*Integration
 	runtimes     map[string]map[string]*Runtime
 	rules        []rule
+	floors       []floor
 	hashes       map[string][]string // integration id -> token hashes
 	version      Version
 }
@@ -75,6 +80,59 @@ type Runtime struct {
 	Enabled bool
 }
 
+// Permission is how much an action may change provider state.
+type Permission string
+
+// Permission levels, in rising order.
+const (
+	Read        Permission = "read"
+	Write       Permission = "write"
+	Destructive Permission = "destructive"
+)
+
+// Rank orders Permissions: read < write < destructive. A level that is none
+// of these ranks as destructive.
+func (p Permission) Rank() int {
+	switch p {
+	case Read:
+		return 0
+	case Write:
+		return 1
+	}
+	return 2
+}
+
+// known reports whether p is one of the three levels.
+func (p Permission) known() bool { return p == Read || p == Write || p == Destructive }
+
+// floor raises the effective Permission of the actions it matches: by action
+// pattern, or every action of one Integration.
+type floor struct {
+	action      string // exact id or "<service>.*"; empty when integration is set
+	integration string
+	level       Permission
+}
+
+// floorIntegration prefixes a floor that covers every action of an Integration.
+const floorIntegration = "integration:"
+
+// EffectivePermission is the higher of the declared level and every floor
+// matching the action. A missing or unrecognized declared level is
+// destructive. The Integration never supplies the effective level.
+func (t *Tenant) EffectivePermission(integration, action string, declared *Permission) Permission {
+	p := Destructive
+	if declared != nil && declared.known() {
+		p = *declared
+	}
+	for _, f := range t.floors {
+		matches := f.integration == integration || f.integration == "" && actionMatches(f.action, action)
+		if matches && f.level.Rank() > p.Rank() {
+			p = f.level
+		}
+	}
+	return p
+}
+
 // Requirement is one Review Requirement: a set of eligible Persons, of which
 // any one may approve.
 type Requirement []string
@@ -85,11 +143,62 @@ const RepresentedUser = "represented_user"
 type rule struct {
 	action       string // exact id, or "<service>.*"; empty matches any action
 	requirements []Requirement
+	limits       limits
+}
+
+// limits are the Grant settings one rule sets. A zero value, or a nil
+// allowReusable, is a setting the rule leaves to other rules or the default.
+type limits struct {
+	maxShape                   Shape
+	maxCeiling                 Permission
+	allowReusable              *bool
+	pending, oneTime, reusable time.Duration
+}
+
+// Shape is a Grant shape preset, ordered exact < named < lease.
+type Shape string
+
+// Grant shapes.
+const (
+	// ShapeExact authorizes one exact Invocation, once: an Exact-Action Grant.
+	ShapeExact Shape = "exact"
+	// ShapeNamed authorizes one action, once or repeatedly.
+	ShapeNamed Shape = "named"
+	// ShapeLease authorizes a service's actions up to a Permission ceiling.
+	ShapeLease Shape = "lease"
+)
+
+// Rank orders shapes: exact < named < lease. Anything else is -1.
+func (s Shape) Rank() int { return slices.Index([]Shape{ShapeExact, ShapeNamed, ShapeLease}, s) }
+
+// Built-in lifetimes. A rule may set a lifetime up to its hard maximum;
+// one it doesn't set is the default.
+const (
+	DefaultPendingLifetime  = time.Hour
+	MaxPendingLifetime      = 24 * time.Hour
+	DefaultOneTimeLifetime  = 15 * time.Minute
+	MaxOneTimeLifetime      = 24 * time.Hour
+	DefaultReusableLifetime = time.Hour
+	MaxReusableLifetime     = 7 * 24 * time.Hour
+)
+
+// Bound is the widest Grant the Policy allows for an Invocation, and how
+// long its Approval Request waits. Reviewers may narrow it, never widen it.
+type Bound struct {
+	MaxShape Shape
+	// MaxCeiling caps a lease's Permission ceiling. Exact and named Grants
+	// carry the Invocation's own effective Permission.
+	MaxCeiling       Permission
+	AllowReusable    bool
+	PendingLifetime  time.Duration
+	OneTimeLifetime  time.Duration
+	ReusableLifetime time.Duration
 }
 
 // Evaluation is the combined result of every rule matching an Invocation.
 type Evaluation struct {
 	Requirements []Requirement
+	Bound        Bound
 }
 
 // IntegrationByToken resolves an Integration from the bearer token it
@@ -179,9 +288,13 @@ func (t *Tenant) Runtime(integration, id string) (*Runtime, bool) {
 }
 
 // Evaluate combines every rule that matches the action. It reports false when
-// no rule matches, which means the Invocation is denied.
+// no rule matches, which means the Invocation is denied. For each setting the
+// most restrictive value any matching rule sets wins; a setting no matching
+// rule sets is the widest shape and ceiling, reusable allowed, or the
+// built-in default lifetime.
 func (t *Tenant) Evaluate(action string) (Evaluation, bool) {
 	var ev Evaluation
+	b := Bound{AllowReusable: true}
 	matched := false
 	for _, r := range t.rules {
 		if !actionMatches(r.action, action) {
@@ -189,8 +302,35 @@ func (t *Tenant) Evaluate(action string) (Evaluation, bool) {
 		}
 		matched = true
 		ev.Requirements = append(ev.Requirements, r.requirements...)
+		l := r.limits
+		if l.maxShape != "" && (b.MaxShape == "" || l.maxShape.Rank() < b.MaxShape.Rank()) {
+			b.MaxShape = l.maxShape
+		}
+		if l.maxCeiling != "" && (b.MaxCeiling == "" || l.maxCeiling.Rank() < b.MaxCeiling.Rank()) {
+			b.MaxCeiling = l.maxCeiling
+		}
+		if l.allowReusable != nil && !*l.allowReusable {
+			b.AllowReusable = false
+		}
+		b.PendingLifetime = shortest(b.PendingLifetime, l.pending)
+		b.OneTimeLifetime = shortest(b.OneTimeLifetime, l.oneTime)
+		b.ReusableLifetime = shortest(b.ReusableLifetime, l.reusable)
 	}
+	b.MaxShape = cmp.Or(b.MaxShape, ShapeLease)
+	b.MaxCeiling = cmp.Or(b.MaxCeiling, Destructive)
+	b.PendingLifetime = cmp.Or(b.PendingLifetime, DefaultPendingLifetime)
+	b.OneTimeLifetime = cmp.Or(b.OneTimeLifetime, DefaultOneTimeLifetime)
+	b.ReusableLifetime = cmp.Or(b.ReusableLifetime, DefaultReusableLifetime)
+	ev.Bound = b
 	return ev, matched
+}
+
+// shortest is the shorter of two lifetimes, where zero means unset.
+func shortest(a, b time.Duration) time.Duration {
+	if a == 0 || b != 0 && b < a {
+		return b
+	}
+	return a
 }
 
 func actionMatches(pattern, action string) bool {
@@ -211,6 +351,7 @@ type document struct {
 	Admins       []string                         `yaml:"admins"`
 	Integrations map[string]integrationDoc        `yaml:"integrations"`
 	Runtimes     map[string]map[string]runtimeDoc `yaml:"runtimes"`
+	Floors       map[string]string                `yaml:"floors"`
 	Rules        []ruleDoc                        `yaml:"rules"`
 }
 
@@ -229,8 +370,14 @@ type runtimeDoc struct {
 }
 
 type ruleDoc struct {
-	Match        matchDoc   `yaml:"match"`
-	Requirements [][]string `yaml:"requirements"`
+	Match            matchDoc   `yaml:"match"`
+	Requirements     [][]string `yaml:"requirements"`
+	MaxShape         string     `yaml:"max_shape"`
+	MaxCeiling       string     `yaml:"max_ceiling"`
+	AllowReusable    *bool      `yaml:"allow_reusable"`
+	PendingLifetime  string     `yaml:"pending_lifetime"`
+	OneTimeLifetime  string     `yaml:"one_time_lifetime"`
+	ReusableLifetime string     `yaml:"reusable_lifetime"`
 }
 
 type matchDoc struct {
@@ -469,6 +616,26 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 		}
 	}
 
+	for _, pat := range sortedKeys(doc.Floors) {
+		level := Permission(doc.Floors[pat])
+		if !level.known() {
+			errs = append(errs, fail("floors.%s: invalid Permission %q (read, write or destructive)", pat, doc.Floors[pat]))
+		}
+		f := floor{level: level}
+		if id, ok := strings.CutPrefix(pat, floorIntegration); ok {
+			if _, known := t.integrations[id]; !known {
+				errs = append(errs, fail("floors: unknown integration %q", id))
+			}
+			f.integration = id
+		} else {
+			if !actionPatRe.MatchString(pat) {
+				errs = append(errs, fail("floors: invalid action pattern %q", pat))
+			}
+			f.action = pat
+		}
+		t.floors = append(t.floors, f)
+	}
+
 	for i, r := range doc.Rules {
 		if r.Match.Action != "" && !actionPatRe.MatchString(r.Match.Action) {
 			errs = append(errs, fail("rules[%d].match.action: invalid pattern %q", i, r.Match.Action))
@@ -488,9 +655,69 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 			}
 			reqs = append(reqs, Requirement(slices.Clone(req)))
 		}
-		t.rules = append(t.rules, rule{action: r.Match.Action, requirements: reqs})
+		l := limits{maxShape: Shape(r.MaxShape), maxCeiling: Permission(r.MaxCeiling), allowReusable: r.AllowReusable}
+		if r.MaxShape != "" && l.maxShape.Rank() < 0 {
+			errs = append(errs, fail("rules[%d].max_shape: invalid shape %q (exact, named or lease)", i, r.MaxShape))
+		}
+		if r.MaxCeiling != "" && !l.maxCeiling.known() {
+			errs = append(errs, fail("rules[%d].max_ceiling: invalid Permission %q (read, write or destructive)", i, r.MaxCeiling))
+		}
+		for _, lt := range []struct {
+			key, value string
+			max        time.Duration
+			into       *time.Duration
+		}{
+			{"pending_lifetime", r.PendingLifetime, MaxPendingLifetime, &l.pending},
+			{"one_time_lifetime", r.OneTimeLifetime, MaxOneTimeLifetime, &l.oneTime},
+			{"reusable_lifetime", r.ReusableLifetime, MaxReusableLifetime, &l.reusable},
+		} {
+			if lt.value == "" {
+				continue
+			}
+			d, err := parseLifetime(lt.value)
+			switch {
+			case err != nil:
+				errs = append(errs, fail("rules[%d].%s: %v", i, lt.key, err))
+			case d > lt.max:
+				errs = append(errs, fail("rules[%d].%s: %s is above the hard maximum of %s", i, lt.key, lt.value, formatLifetime(lt.max)))
+			}
+			*lt.into = d
+		}
+		t.rules = append(t.rules, rule{action: r.Match.Action, requirements: reqs, limits: l})
 	}
 	return t, errs
+}
+
+// parseLifetime reads a positive lifetime in whole seconds: a Go duration
+// such as "90m", or a whole number of days such as "7d".
+func parseLifetime(s string) (time.Duration, error) {
+	const day = 24 * time.Hour
+	var d time.Duration
+	var err error
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		var n int64
+		n, err = strconv.ParseInt(days, 10, 64)
+		if n < 1 || n > math.MaxInt64/int64(day) {
+			err = errors.New("days out of range") // checked before it could overflow
+		}
+		d = time.Duration(n) * day
+	} else {
+		d, err = time.ParseDuration(s)
+	}
+	if err != nil || d <= 0 || d%time.Second != 0 {
+		return 0, fmt.Errorf("invalid lifetime %q (a positive duration in whole seconds, such as 15m, 4h or 7d)", s)
+	}
+	return d, nil
+}
+
+// formatLifetime writes a hard maximum as Policy authors would: whole days
+// beyond one day, hours otherwise.
+func formatLifetime(d time.Duration) string {
+	const day = 24 * time.Hour
+	if d > day && d%day == 0 {
+		return fmt.Sprintf("%dd", d/day)
+	}
+	return fmt.Sprintf("%dh", d/time.Hour)
 }
 
 func sortedKeys[V any](m map[string]V) []string {

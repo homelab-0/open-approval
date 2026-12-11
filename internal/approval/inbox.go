@@ -166,6 +166,8 @@ type Detail struct {
 	Grant         *Grant
 	// CanDecide is whether the viewer may decide it now.
 	CanDecide bool
+	// Offers are the Grants the viewer may choose from, when they can decide.
+	Offers []Offer
 }
 
 // Detail returns one of the Tenant's Approval Requests for the Person, or
@@ -210,6 +212,9 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 		return Detail{}, fmt.Errorf("preview of request %s: %w", id, err)
 	}
 	d.CanDecide = d.State == StatePending && !decidedBy(d.Decisions, handle) && tenant.Eligible(row.ActionID, rep, handle)
+	if d.CanDecide {
+		d.Offers = offersFor(tenant, row)
+	}
 	if d.Grant, err = requestGrant(ctx, q, id, now); err != nil {
 		return Detail{}, err
 	}

@@ -269,6 +269,36 @@ func (p *Page) RowIDs(tableID string) []string {
 	return ids
 }
 
+// HasAttr reports whether the element with the id has the attribute.
+func (p *Page) HasAttr(id, key string) bool {
+	n := p.ByID(id)
+	return n != nil && hasAttr(n, key)
+}
+
+// Options lists the values of the select with the id, and the value a
+// browser would submit: the selected option's, or else the first's. ok is
+// false when there is no such select.
+func (p *Page) Options(id string) (values []string, selected string, ok bool) {
+	n := p.ByID(id)
+	if n == nil || n.Data != "select" {
+		return nil, "", false
+	}
+	return selectValues(n)
+}
+
+func selectValues(sel *html.Node) (values []string, selected string, ok bool) {
+	for _, o := range (&Page{doc: sel}).All(func(n *html.Node) bool { return n.Data == "option" }) {
+		values = append(values, attr(o, "value"))
+		if hasAttr(o, "selected") {
+			selected = attr(o, "value")
+		}
+	}
+	if selected == "" && len(values) > 0 {
+		selected = values[0]
+	}
+	return values, selected, true
+}
+
 // Form returns the form with the id, ready to fill in, or nil.
 func (p *Page) Form(id string) *Form {
 	n := p.ByID(id)
@@ -284,7 +314,11 @@ func (p *Page) Form(id string) *Form {
 		if t := attr(in, "type"); (t == "radio" || t == "checkbox") && !hasAttr(in, "checked") {
 			continue
 		}
-		f.values.Set(name, attr(in, "value"))
+		value := attr(in, "value")
+		if in.Data == "select" {
+			_, value, _ = selectValues(in)
+		}
+		f.values.Set(name, value)
 	}
 	return f
 }

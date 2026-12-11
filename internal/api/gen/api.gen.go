@@ -78,27 +78,6 @@ func (e GrantShape) Valid() bool {
 	}
 }
 
-// Defines values for Permission.
-const (
-	Destructive Permission = "destructive"
-	Read        Permission = "read"
-	Write       Permission = "write"
-)
-
-// Valid indicates whether the value is a known member of the Permission enum.
-func (e Permission) Valid() bool {
-	switch e {
-	case Destructive:
-		return true
-	case Read:
-		return true
-	case Write:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for ProblemCode.
 const (
 	ApprovalDenied      ProblemCode = "approval_denied"
@@ -182,11 +161,15 @@ type Account struct {
 
 // Action defines model for Action.
 type Action struct {
-	DeclaredPermission *Permission `json:"declared_permission,omitempty"`
-	DeclaredScopes     *[]string   `json:"declared_scopes,omitempty"`
-	Description        *string     `json:"description,omitempty"`
-	Id                 string      `json:"id"`
-	Title              string      `json:"title"`
+	// DeclaredPermission The Permission the Integration declares: `read`, `write` or
+	// `destructive`. A missing or unrecognized level counts as
+	// `destructive`. The service raises it to the Policy's floors and
+	// never accepts an effective level from the Integration.
+	DeclaredPermission *string   `json:"declared_permission,omitempty"`
+	DeclaredScopes     *[]string `json:"declared_scopes,omitempty"`
+	Description        *string   `json:"description,omitempty"`
+	Id                 string    `json:"id"`
+	Title              string    `json:"title"`
 }
 
 // ApprovalRequest defines model for ApprovalRequest.
@@ -234,6 +217,11 @@ type Authorization struct {
 type AuthorizeRequest struct {
 	// Invocation The one concrete call the Integration is about to dispatch.
 	Invocation Invocation `json:"invocation"`
+
+	// SuggestedShape `exact` authorizes one exact Invocation (its digest); `named` an action,
+	// once or repeatedly; `lease` a service's actions up to a Permission
+	// ceiling for a time.
+	SuggestedShape *GrantShape `json:"suggested_shape,omitempty"`
 }
 
 // Connection defines model for Connection.
@@ -247,6 +235,11 @@ type Connection struct {
 type CreateApprovalRequestRequest struct {
 	// Invocation The one concrete call the Integration is about to dispatch.
 	Invocation Invocation `json:"invocation"`
+
+	// SuggestedShape `exact` authorizes one exact Invocation (its digest); `named` an action,
+	// once or repeatedly; `lease` a service's actions up to a Permission
+	// ceiling for a time.
+	SuggestedShape *GrantShape `json:"suggested_shape,omitempty"`
 }
 
 // Digest SHA-256 over the JCS form of the canonical Invocation, computed by the Integration.
@@ -301,9 +294,6 @@ type OutcomeReport struct {
 type OutcomeReportRequest struct {
 	Outcome ReportedOutcome `json:"outcome"`
 }
-
-// Permission defines model for Permission.
-type Permission string
 
 // PreviewEntry defines model for PreviewEntry.
 type PreviewEntry struct {
