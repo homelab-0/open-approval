@@ -34,6 +34,7 @@ type ApprovalRequest struct {
 	State               string
 	CreatedAt           time.Time
 	ExpiresAt           time.Time
+	DecidedAt           *time.Time
 }
 
 type AuditEvent struct {
@@ -46,6 +47,55 @@ type AuditEvent struct {
 	Event             []byte
 	PrevHash          []byte
 	Hash              []byte
+}
+
+type Authorization struct {
+	ID            uuid.UUID
+	Tenant        string
+	Integration   string
+	RuntimeID     string
+	GrantID       uuid.UUID
+	ActionID      string
+	Permission    string
+	DigestVersion int32
+	Digest        string
+	AuthorizedAt  time.Time
+	OutcomeDueBy  *time.Time
+	Outcome       *string
+	OutcomeAt     *time.Time
+}
+
+type Decision struct {
+	ID                uuid.UUID
+	ApprovalRequestID uuid.UUID
+	Tenant            string
+	Reviewer          string
+	Verdict           string
+	Shape             *string
+	Via               string
+	DecidedAt         time.Time
+}
+
+type Grant struct {
+	ID                uuid.UUID
+	Tenant            string
+	Integration       string
+	RuntimeID         string
+	RepresentedUser   *string
+	ApprovalRequestID uuid.UUID
+	Shape             string
+	ConnectionID      string
+	AccountID         string
+	ActionPattern     string
+	Resource          *string
+	Ceiling           string
+	DigestVersion     *int32
+	Digest            *string
+	OneTime           bool
+	State             string
+	IssuedAt          time.Time
+	ExpiresAt         time.Time
+	ConsumedAt        *time.Time
 }
 
 type IdempotencyKey struct {

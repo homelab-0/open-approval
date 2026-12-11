@@ -43,3 +43,13 @@ WHERE id = @id AND integration = @integration;
 SELECT * FROM approval_requests
 WHERE tenant = @tenant AND state = 'pending' AND expires_at > @now
 ORDER BY expires_at;
+
+-- name: FindDenied :one
+-- A denied request for the same Runtime and digest whose pending lifetime
+-- has not yet ended: an identical request returns its denial until then.
+SELECT * FROM approval_requests
+WHERE integration = @integration AND runtime_id = @runtime_id
+  AND digest_version = @digest_version AND digest = @digest
+  AND state = 'denied' AND expires_at > @now
+ORDER BY expires_at DESC
+LIMIT 1;

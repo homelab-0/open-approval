@@ -2,6 +2,7 @@
 <div id="{{.ID}}">
 <h1>{{.Heading}}</h1>
 <p>{{.Detail}}</p>
-<p><a class="btn btn-sm" href="/login">Sign in again</a></p>
+{{if .Back}}<p><a class="btn btn-sm" href="{{.Back}}">Back to the request</a></p>
+{{else}}<p><a class="btn btn-sm" href="/login">Sign in again</a></p>{{end}}
 </div>
 {{end}}

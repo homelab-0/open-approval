@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
 )
@@ -25,10 +25,13 @@ var migrations embed.FS
 // role what the service needs and no more: on audit_events, only INSERT and
 // SELECT (ADR-0004).
 func Migrate(ctx context.Context, ownerURL, serviceURL string) error {
-	db, err := sql.Open("pgx", ownerURL)
+	// Parsed as a pool's URL, so pool settings such as pool_max_conns are
+	// understood rather than sent to Postgres as runtime parameters.
+	owner, err := pgxpool.ParseConfig(ownerURL)
 	if err != nil {
-		return fmt.Errorf("open database: %w", err)
+		return fmt.Errorf("database URL: %w", err)
 	}
+	db := stdlib.OpenDB(*owner.ConnConfig)
 	defer db.Close()
 	fsys, err := fs.Sub(migrations, "migrations")
 	if err != nil {
@@ -51,10 +54,11 @@ func Migrate(ctx context.Context, ownerURL, serviceURL string) error {
 // grantService gives the service's role its privileges on every table, which
 // it does after each migration so new tables are covered too.
 func grantService(ctx context.Context, db *sql.DB, serviceURL string) error {
-	cfg, err := pgx.ParseConfig(serviceURL)
+	service, err := pgxpool.ParseConfig(serviceURL)
 	if err != nil {
 		return fmt.Errorf("database URL: %w", err)
 	}
+	cfg := service.ConnConfig
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

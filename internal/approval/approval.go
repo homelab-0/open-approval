@@ -1,5 +1,5 @@
 // Package approval is open-approval's domain core: the only writer of
-// Approval Requests (and, later, Decisions, Grants and Outcomes). Every
+// Approval Requests, Decisions, Grants, Authorizations and Outcomes. Every
 // operation evaluates the Integration's Tenant Policy, takes time from the
 // injected Clock and runs in one database transaction, which also records
 // the operation's audit events.
@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,6 +30,7 @@ type Code string
 // Refusal codes.
 const (
 	CodeApprovalPending Code = "approval_pending"
+	CodeApprovalDenied  Code = "approval_denied"
 	CodeNoMatchingRule  Code = "no_matching_rule"
 	CodeUnknownRuntime  Code = "unknown_runtime"
 	CodeRuntimeDisabled Code = "runtime_disabled"
@@ -41,6 +43,9 @@ type Refusal struct {
 	Detail string
 	// Request is the Approval Request the refusal refers to, if any.
 	Request *Request
+	// DeniedUntil is when an identical request may be asked again, for
+	// approval_denied.
+	DeniedUntil *time.Time
 }
 
 func (r *Refusal) Error() string { return string(r.Code) + ": " + r.Detail }
@@ -114,17 +119,23 @@ type PreviewEntry struct {
 	Value string `json:"value"`
 }
 
-// Request is an Approval Request as an Integration sees it.
+// Request is an Approval Request as an Integration sees it: never who
+// decided it.
 type Request struct {
 	ID                uuid.UUID
 	State             State
 	UnmetRequirements int
 	ExpiresAt         time.Time
+	// Grant is the Grant its approval issued, once approved.
+	Grant *Grant
 }
 
 // Options tune the Service.
 type Options struct {
 	MaxPendingPerRuntime int
+	// ClaimWindow is how long an Integration has to report an authorized
+	// write's Outcome.
+	ClaimWindow time.Duration
 }
 
 // DefaultPendingLifetime is how long an Approval Request waits for Decisions.
@@ -142,16 +153,37 @@ func New(pool *pgxpool.Pool, clk clock.Clock, opts Options) *Service {
 	return &Service{pool: pool, clock: clk, opts: opts}
 }
 
+// Authorization is an Invocation authorized under a Grant.
+type Authorization struct {
+	ID    uuid.UUID
+	Grant Grant
+	// OutcomeDueBy is set for a write or destructive Invocation: a claim
+	// whose Outcome the Integration reports.
+	OutcomeDueBy *time.Time
+}
+
 // Authorize checks, immediately before dispatch, whether a Grant covers the
-// Invocation. No Grant exists yet, so it always opens (or returns) the
-// Approval Request and refuses with approval_pending. Every refusal is
-// recorded as authorization.denied.
-func (s *Service) Authorize(ctx context.Context, integ *policy.Integration, inv Invocation) error {
+// Invocation. If one does, the Invocation is authorized: a one-time Grant is
+// consumed, and a write or destructive Invocation becomes a claim, all in
+// one transaction. Otherwise it opens (or returns) the Approval Request and
+// refuses with approval_pending. Every refusal is recorded as
+// authorization.denied.
+func (s *Service) Authorize(ctx context.Context, integ *policy.Integration, inv Invocation) (Authorization, error) {
 	var refusal *Refusal
+	var auth Authorization
 	err := s.inTx(ctx, func(q *db.Queries) error {
-		a, err := s.open(ctx, q, integ, inv)
+		a, err := s.admit(ctx, q, integ, inv)
 		if err != nil {
 			return err
+		}
+		if a.refusal == nil {
+			var ok bool
+			if auth, ok, err = s.useGrant(ctx, q, a); err != nil || ok {
+				return err
+			}
+			if err := s.open(ctx, q, a); err != nil {
+				return err
+			}
 		}
 		if a.refusal == nil {
 			a.refusal = &Refusal{Code: CodeApprovalPending, Detail: "Approval was requested.", Request: a.req}
@@ -159,10 +191,171 @@ func (s *Service) Authorize(ctx context.Context, integ *policy.Integration, inv 
 		refusal = a.refusal
 		return a.recordRefusal(ctx, q, audit.AuthorizationDenied)
 	})
-	if err != nil {
-		return err
+	switch {
+	case err != nil:
+		return Authorization{}, err
+	case refusal != nil:
+		return Authorization{}, refusal
 	}
-	return refusal
+	return auth, nil
+}
+
+// pollInterval is how often a long-poll looks for a Decision.
+const pollInterval = 200 * time.Millisecond
+
+// OpenToWait opens (or finds) the Approval Request an Authorization that
+// waits for a Decision would wait on (see Await). ok is false when there is
+// none: a Grant already covers the Invocation, or it would be refused. It
+// authorizes nothing, and leaves any refusal to the Authorization that
+// follows to record.
+func (s *Service) OpenToWait(ctx context.Context, integ *policy.Integration, inv Invocation) (id uuid.UUID, ok bool, err error) {
+	err = s.inTx(ctx, func(q *db.Queries) error {
+		a, err := s.admit(ctx, q, integ, inv)
+		if err != nil || a.refusal != nil {
+			return err
+		}
+		if g, err := s.coveringGrants(ctx, q, a); err != nil || len(g) > 0 {
+			return err
+		}
+		if err := s.open(ctx, q, a); err != nil || a.refusal != nil {
+			return err
+		}
+		id, ok = a.req.ID, true
+		return nil
+	})
+	return id, ok && err == nil, err
+}
+
+// Await returns one of the Integration's Approval Requests once it is no
+// longer pending, or as it stands when wait ends.
+func (s *Service) Await(ctx context.Context, integ *policy.Integration, id uuid.UUID, wait time.Duration) (Request, error) {
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(pollInterval)
+	defer tick.Stop()
+	for {
+		req, err := s.Request(ctx, integ, id)
+		if err != nil || req.State != StatePending {
+			return req, err
+		}
+		select {
+		case <-deadline.C:
+			return req, nil
+		case <-ctx.Done():
+			return req, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// coveringGrants are the active Grants that cover the attempt's Invocation,
+// soonest to expire first.
+func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt) ([]db.Grant, error) {
+	grants, err := q.ActiveGrants(ctx, db.ActiveGrantsParams{
+		Integration: a.integ.ID, RuntimeID: a.rt.ID, ConnectionID: a.inv.Connection.ID, Now: a.now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	perm := EffectivePermission(a.inv.Action.DeclaredPermission)
+	out := grants[:0]
+	for _, g := range grants {
+		if covers(g, a.inv, perm) {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+// useGrant authorizes the attempt's Invocation under the first active Grant
+// that covers it, consuming the Grant if it is one-time. ok is false when no
+// Grant covers it.
+func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth Authorization, ok bool, err error) {
+	grants, err := s.coveringGrants(ctx, q, a)
+	if err != nil {
+		return auth, false, err
+	}
+	for _, g := range grants {
+		perm := EffectivePermission(a.inv.Action.DeclaredPermission)
+		if g.Digest != nil {
+			// An exact Grant authorizes the very Invocation approved, at the
+			// Permission it was approved at, however it is declared now.
+			perm = Permission(g.Ceiling)
+		}
+		if g.OneTime {
+			_, err := q.ConsumeGrant(ctx, db.ConsumeGrantParams{ID: g.ID, Now: a.now})
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue // used up by a concurrent Invocation
+			}
+			if err != nil {
+				return auth, false, err
+			}
+			g.State = string(GrantConsumed)
+		}
+		row := db.InsertAuthorizationParams{
+			ID: uuid.Must(uuid.NewV7()), Tenant: a.integ.Tenant.Slug, Integration: a.integ.ID,
+			RuntimeID: a.rt.ID, GrantID: g.ID, ActionID: a.inv.Action.ID, Permission: string(perm),
+			DigestVersion: int32(a.inv.Digest.Version), Digest: a.inv.Digest.Value, //nolint:gosec // the contract allows only version 1
+			AuthorizedAt: a.now,
+		}
+		if perm != Read {
+			due := a.now.Add(s.opts.ClaimWindow)
+			row.OutcomeDueBy = &due
+		}
+		if _, err := q.InsertAuthorization(ctx, row); err != nil {
+			return auth, false, err
+		}
+		types := []audit.EventType{audit.AuthorizationAllowed}
+		if g.OneTime {
+			types = []audit.EventType{audit.GrantConsumed, audit.AuthorizationAllowed}
+		}
+		for _, typ := range types {
+			ev := a.event(typ)
+			ev.ApprovalRequestID, ev.GrantID, ev.AuthorizationID = &g.ApprovalRequestID, &g.ID, &row.ID
+			ev.Scope.Permission = row.Permission
+			if err := audit.Append(ctx, q, ev); err != nil {
+				return auth, false, err
+			}
+		}
+		return Authorization{ID: row.ID, Grant: *toGrant(g, a.now), OutcomeDueBy: row.OutcomeDueBy}, true, nil
+	}
+	return auth, false, nil
+}
+
+// covers reports whether a Grant's shape covers the Invocation, whose
+// effective Permission is perm. The Grant's Runtime and connection already
+// match.
+func covers(g db.Grant, inv Invocation, perm Permission) bool {
+	switch {
+	case g.AccountID != inv.Connection.Account.ID,
+		!actionMatches(g.ActionPattern, inv.Action.ID),
+		deref(g.Resource) != deref(inv.Resource),
+		rank(perm) > rank(Permission(g.Ceiling)):
+		return false
+	case g.Digest != nil:
+		return int(*g.DigestVersion) == inv.Digest.Version && *g.Digest == inv.Digest.Value
+	}
+	return true
+}
+
+// actionMatches reports whether an action id matches a Grant's action
+// pattern: an exact id, or "<service>.*".
+func actionMatches(pattern, action string) bool {
+	if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+		return strings.HasPrefix(action, prefix)
+	}
+	return pattern == action
+}
+
+// rank orders Permissions: read < write < destructive.
+func rank(p Permission) int {
+	switch p {
+	case Read:
+		return 0
+	case Write:
+		return 1
+	}
+	return 2
 }
 
 // OpenRequest opens an Approval Request for the Invocation, or returns the
@@ -172,8 +365,13 @@ func (s *Service) OpenRequest(ctx context.Context, integ *policy.Integration, in
 	var a *attempt
 	err = s.inTx(ctx, func(q *db.Queries) error {
 		var err error
-		if a, err = s.open(ctx, q, integ, inv); err != nil || a.refusal == nil {
+		if a, err = s.admit(ctx, q, integ, inv); err != nil {
 			return err
+		}
+		if a.refusal == nil {
+			if err := s.open(ctx, q, a); err != nil || a.refusal == nil {
+				return err
+			}
 		}
 		return a.recordRefusal(ctx, q, audit.ApprovalRequestRefused)
 	})
@@ -192,18 +390,19 @@ type attempt struct {
 	integ *policy.Integration
 	inv   Invocation
 	// rt is nil when the Runtime is not registered to the Integration.
-	rt      *policy.Runtime
-	now     time.Time
-	req     *Request
-	created bool
-	refusal *Refusal
+	rt  *policy.Runtime
+	now time.Time
+	// requirements counts the Review Requirements the Policy sets.
+	requirements int
+	req          *Request
+	created      bool
+	refusal      *Refusal
 }
 
-// open evaluates the Policy and opens, or finds, the Approval Request in q's
-// transaction, recording approval_request.created when it opens one. A
-// refusal is returned in the attempt, not as an error, so the caller can
-// record it in the same transaction and commit.
-func (s *Service) open(ctx context.Context, q *db.Queries, integ *policy.Integration, inv Invocation) (*attempt, error) {
+// admit resolves the Invocation's Runtime, takes its lock and evaluates the
+// Policy in q's transaction. A refusal is returned in the attempt, not as an
+// error, so the caller can record it in the same transaction and commit.
+func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integration, inv Invocation) (*attempt, error) {
 	tenant := integ.Tenant
 	a := &attempt{integ: integ, inv: inv}
 	refuse := func(code Code, detail string) (*attempt, error) {
@@ -228,13 +427,26 @@ func (s *Service) open(ctx context.Context, q *db.Queries, integ *policy.Integra
 	if !matched {
 		return refuse(CodeNoMatchingRule, "No Policy rule allows this action.")
 	}
+	a.requirements = len(ev.Requirements)
+	return a, nil
+}
+
+// open opens, or finds, the Approval Request for an admitted attempt,
+// recording approval_request.created when it opens one. A refusal is left in
+// the attempt.
+func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
+	integ, inv, rt := a.integ, a.inv, a.rt
+	refuse := func(code Code, detail string) error {
+		a.refusal = &Refusal{Code: code, Detail: detail, Request: a.req}
+		return nil
+	}
 	expired, err := q.ExpireDuePending(ctx, db.ExpireDuePendingParams{Integration: integ.ID, RuntimeID: rt.ID, Now: a.now})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, row := range expired {
-		if err := audit.Append(ctx, q, expiredEvent(row, a.now)); err != nil {
-			return nil, err
+		if err := audit.Append(ctx, q, requestEvent(row, audit.ApprovalRequestExpired, a.now, audit.Actor{Kind: audit.ActorSystem, ID: "expiry"})); err != nil {
+			return err
 		}
 	}
 	existing, err := q.FindPending(ctx, db.FindPendingParams{
@@ -245,24 +457,38 @@ func (s *Service) open(ctx context.Context, q *db.Queries, integ *policy.Integra
 	case err == nil:
 		req := toRequest(existing, a.now)
 		a.req = &req
-		return a, nil
+		return nil
 	case !errors.Is(err, pgx.ErrNoRows):
-		return nil, err
+		return err
+	}
+	denied, err := q.FindDenied(ctx, db.FindDeniedParams{
+		Integration: integ.ID, RuntimeID: rt.ID,
+		DigestVersion: int32(inv.Digest.Version), Digest: inv.Digest.Value, //nolint:gosec // the contract allows only version 1
+		Now: a.now,
+	})
+	switch {
+	case err == nil:
+		req := toRequest(denied, a.now)
+		a.req = &req
+		a.refusal = &Refusal{Code: CodeApprovalDenied, Detail: "A Reviewer denied this request.", Request: a.req, DeniedUntil: &denied.ExpiresAt}
+		return nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
 	}
 	pending, err := q.CountPending(ctx, db.CountPendingParams{Integration: integ.ID, RuntimeID: rt.ID})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if pending >= int64(s.opts.MaxPendingPerRuntime) {
 		return refuse(CodeTooManyPending, fmt.Sprintf("This Runtime already has %d pending Approval Requests.", pending))
 	}
-	row, err := q.InsertApprovalRequest(ctx, insertParams(tenant.Slug, integ.ID, rt, inv, len(ev.Requirements), a.now))
+	row, err := q.InsertApprovalRequest(ctx, insertParams(integ.Tenant.Slug, integ.ID, rt, inv, a.requirements, a.now))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req := toRequest(row, a.now)
 	a.req, a.created = &req, true
-	return a, audit.Append(ctx, q, a.event(audit.ApprovalRequestCreated))
+	return audit.Append(ctx, q, a.event(audit.ApprovalRequestCreated))
 }
 
 // recordRefusal appends the attempt's refusal as an event of type typ.
@@ -312,7 +538,12 @@ func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uui
 	if err != nil {
 		return Request{}, err
 	}
-	return toRequest(row, s.clock.Now()), nil
+	now := s.clock.Now()
+	req := toRequest(row, now)
+	if req.Grant, err = requestGrant(ctx, db.New(s.pool), id, now); err != nil {
+		return Request{}, err
+	}
+	return req, nil
 }
 
 // inTx runs fn in a transaction, or in a savepoint of the request's
@@ -321,13 +552,14 @@ func (s *Service) inTx(ctx context.Context, fn func(*db.Queries) error) error {
 	return store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(db.New(tx)) })
 }
 
-// expiredEvent records that open-approval expired a pending request.
-func expiredEvent(row db.ApprovalRequest, now time.Time) audit.Event {
+// requestEvent is an event of type typ about a stored request: its scope and
+// digest identify the Invocation without its input or preview.
+func requestEvent(row db.ApprovalRequest, typ audit.EventType, now time.Time, actor audit.Actor) audit.Event {
 	ev := audit.Event{
 		Tenant:            row.Tenant,
-		Type:              audit.ApprovalRequestExpired,
+		Type:              typ,
 		OccurredAt:        now,
-		Actor:             audit.Actor{Kind: audit.ActorSystem, ID: "expiry"},
+		Actor:             actor,
 		Requester:         row.RuntimeID,
 		Integration:       row.Integration,
 		ApprovalRequestID: &row.ID,
@@ -415,4 +647,12 @@ func toRequest(row db.ApprovalRequest, now time.Time) Request {
 		}
 	}
 	return Request{ID: row.ID, State: state, UnmetRequirements: unmet, ExpiresAt: row.ExpiresAt}
+}
+
+// deref is *p, or "" when p is nil.
+func deref[T ~string](p *T) T {
+	if p == nil {
+		return ""
+	}
+	return *p
 }

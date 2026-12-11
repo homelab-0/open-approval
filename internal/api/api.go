@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -130,21 +131,29 @@ func matchRoute(router routers.Router, next http.Handler) http.Handler {
 
 func validate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m := r.Context().Value(routeKey{}).(matchedRoute)
-		err := openapi3filter.ValidateRequest(r.Context(), &openapi3filter.RequestValidationInput{
-			Request: r, PathParams: m.params, Route: m.route,
-			Options: &openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
-		})
-		if err != nil {
-			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", validationDetail(err), nil)
-			return
-		}
-		if bodyHasNUL(r) {
-			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", "Strings must not contain U+0000.", nil)
+		if problem := checkRequest(r); problem != "" {
+			httpx.WriteProblem(w, http.StatusUnprocessableEntity, "invalid_request", problem, nil)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// checkRequest checks the request against the API contract, leaving its
+// body readable. It returns what is wrong, or "".
+func checkRequest(r *http.Request) string {
+	m := r.Context().Value(routeKey{}).(matchedRoute)
+	err := openapi3filter.ValidateRequest(r.Context(), &openapi3filter.RequestValidationInput{
+		Request: r, PathParams: m.params, Route: m.route,
+		Options: &openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
+	})
+	switch {
+	case err != nil:
+		return validationDetail(err)
+	case bodyHasNUL(r):
+		return "Strings must not contain U+0000."
+	}
+	return ""
 }
 
 // bodyHasNUL reports whether any string in the JSON body holds U+0000, which
@@ -207,8 +216,37 @@ func (s *server) Authorize(w http.ResponseWriter, r *http.Request, _ gen.Authori
 	if !decode(w, r, &body) {
 		return
 	}
-	err := s.Service.Authorize(r.Context(), integrationFrom(r.Context()), toInvocation(body.Invocation))
-	s.writeError(w, r, err)
+	// Any wait already happened, before the Idempotency-Key was claimed (see
+	// awaitBeforeClaim). This runs in the key's transaction, so the Grant's
+	// consumption commits together with the stored response.
+	auth, err := s.Service.Authorize(r.Context(), integrationFrom(r.Context()), toInvocation(body.Invocation))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, gen.Authorization{
+		Id:           auth.ID,
+		Grant:        grantSummary(auth.Grant),
+		OutcomeDueBy: auth.OutcomeDueBy,
+	})
+}
+
+func (s *server) ReportOutcome(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, _ gen.ReportOutcomeParams) {
+	var body gen.OutcomeReportRequest
+	if !decode(w, r, &body) {
+		return
+	}
+	err := s.Service.ReportOutcome(r.Context(), integrationFrom(r.Context()), id, approval.Outcome(body.Outcome))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, gen.OutcomeReport{Id: id, Outcome: body.Outcome})
+}
+
+// grantSummary presents a Grant to its Integration: never who decided it.
+func grantSummary(g approval.Grant) gen.GrantSummary {
+	return gen.GrantSummary{Id: g.ID, Shape: gen.GrantShape(g.Shape), ExpiresAt: g.ExpiresAt}
 }
 
 func (s *server) CreateApprovalRequest(w http.ResponseWriter, r *http.Request, _ gen.CreateApprovalRequestParams) {
@@ -228,13 +266,21 @@ func (s *server) CreateApprovalRequest(w http.ResponseWriter, r *http.Request, _
 	httpx.WriteJSON(w, status, s.approvalRequest(req))
 }
 
-func (s *server) GetApprovalRequest(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, _ gen.GetApprovalRequestParams) {
-	req, err := s.Service.Request(r.Context(), integrationFrom(r.Context()), id)
+func (s *server) GetApprovalRequest(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, params gen.GetApprovalRequestParams) {
+	req, err := s.Service.Await(r.Context(), integrationFrom(r.Context()), id, waitFor(params.Wait))
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, s.approvalRequest(req))
+}
+
+// waitFor is how long a long-poll may wait; the contract bounds it to 50 s.
+func waitFor(seconds *int) time.Duration {
+	if seconds == nil {
+		return 0
+	}
+	return time.Duration(*seconds) * time.Second
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -259,19 +305,24 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		if !ok {
 			status = http.StatusForbidden
 		}
-		var extra map[string]any
+		extra := map[string]any{}
+		if refusal.DeniedUntil != nil {
+			extra["denied_until"] = *refusal.DeniedUntil
+		}
 		if refusal.Request != nil {
-			extra = map[string]any{"approval_request": gen.ApprovalRequestRef{
+			extra["approval_request"] = gen.ApprovalRequestRef{
 				Id:        refusal.Request.ID,
 				State:     gen.ApprovalRequestState(refusal.Request.State),
 				Url:       s.requestURL(refusal.Request),
 				ExpiresAt: refusal.Request.ExpiresAt,
-			}}
+			}
 		}
 		httpx.AddLogAttrs(r.Context(), "code", string(refusal.Code))
 		httpx.WriteProblem(w, status, string(refusal.Code), refusal.Detail, extra)
 	case errors.Is(err, approval.ErrNotFound):
-		httpx.WriteProblem(w, http.StatusNotFound, "not_found", "No such Approval Request.", nil)
+		httpx.WriteProblem(w, http.StatusNotFound, "not_found", "No such object for this Integration.", nil)
+	case errors.Is(err, approval.ErrOutcomeReported):
+		httpx.WriteProblem(w, http.StatusConflict, "outcome_reported", "This Authorization's Outcome was already reported.", nil)
 	default:
 		s.unavailable(w, r, "integration API request failed", err)
 	}
@@ -285,13 +336,18 @@ func (s *server) unavailable(w http.ResponseWriter, r *http.Request, msg string,
 }
 
 func (s *server) approvalRequest(req approval.Request) gen.ApprovalRequest {
-	return gen.ApprovalRequest{
+	out := gen.ApprovalRequest{
 		Id:                req.ID,
 		State:             gen.ApprovalRequestState(req.State),
 		UnmetRequirements: req.UnmetRequirements,
 		ExpiresAt:         req.ExpiresAt,
 		Url:               s.requestURL(&req),
 	}
+	if req.Grant != nil {
+		g := grantSummary(*req.Grant)
+		out.Grant = &g
+	}
+	return out
 }
 
 func (s *server) requestURL(req *approval.Request) string {

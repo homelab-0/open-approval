@@ -1,5 +1,7 @@
 -- Claims are inserted in a transaction held open for the whole request, so a
--- row is only ever visible to others together with its stored response.
+-- claim is only ever visible to others together with its stored response.
+-- The exception is a reservation: a committed row with no response yet, made
+-- by an Authorization that waits for a Decision before it claims its key.
 
 -- name: DeleteExpiredIdempotencyKey :exec
 DELETE FROM idempotency_keys
@@ -14,6 +16,12 @@ ON CONFLICT (integration, key) DO NOTHING;
 -- name: GetIdempotencyKey :one
 SELECT * FROM idempotency_keys
 WHERE integration = @integration AND key = @key;
+
+-- name: LockIdempotencyKey :one
+-- Waits for whoever holds the key, then locks it.
+SELECT * FROM idempotency_keys
+WHERE integration = @integration AND key = @key
+FOR UPDATE;
 
 -- name: CompleteIdempotencyKey :exec
 UPDATE idempotency_keys

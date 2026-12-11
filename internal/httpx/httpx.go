@@ -160,6 +160,7 @@ var titles = map[string]string{
 	"invalid_request":      "Invalid request",
 	"not_found":            "Not found",
 	"idempotency_conflict": "Idempotency conflict",
+	"outcome_reported":     "Outcome already reported",
 }
 
 // WriteProblem writes an RFC 9457 problem. extra adds extension members.

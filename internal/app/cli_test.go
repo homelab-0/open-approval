@@ -117,6 +117,9 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 		"unreadable session timeout": {
 			func(t *testing.T, env map[string]string) { env["OA_SESSION_ABSOLUTE_TIMEOUT"] = "a day" },
 			"OA_SESSION_ABSOLUTE_TIMEOUT must be a positive duration"},
+		"unreadable claim window": {
+			func(t *testing.T, env map[string]string) { env["OA_CLAIM_WINDOW"] = "0s" },
+			"OA_CLAIM_WINDOW must be a positive duration"},
 		"plain http public URL": {
 			func(t *testing.T, env map[string]string) { env["OA_PUBLIC_URL"] = "http://approvals.example.test" },
 			"OA_PUBLIC_URL must use https"},

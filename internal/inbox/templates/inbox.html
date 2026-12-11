@@ -2,7 +2,7 @@
 
 {{define "row"}}
 <tr id="request-{{.ID}}">
-  <td><span class="t">{{.Title}}</span>
+  <td><a class="t" href="/requests/{{.ID}}">{{.Title}}</a>
     <div class="row small muted">{{if .RepresentedUser}}{{template "avatar" .RepresentedUser}}{{end}}<span>{{.RuntimeID}}</span>{{if .RepresentedUser}}<span class="faint">for</span> <span>{{.RepresentedUser}}</span>{{end}}</div></td>
   <td class="hide-sm"><code>{{.ActionID}}</code><div class="small faint">{{.ConnectionLabel}}</div></td>
   <td>{{template "permission" .Permission}}</td>
@@ -37,7 +37,19 @@
 
 <section class="card" aria-labelledby="recent-h">
   <div class="card-h"><h2 id="recent-h">Recently decided</h2></div>
-  <div class="empty small" id="nothing-decided">Nothing has been decided yet.</div>
+  {{if .Inbox.Recent}}
+  <table class="table" id="recent">
+    <thead><tr><th>Request</th><th class="hide-sm">Action</th><th>State</th><th class="hide-sm">Decided by</th><th class="hide-sm">When</th></tr></thead>
+    <tbody>{{range .Inbox.Recent}}
+    <tr id="request-{{.ID}}">
+      <td><a class="t" href="/requests/{{.ID}}">{{.Title}}</a><div class="small faint">{{.RuntimeID}}</div></td>
+      <td class="hide-sm"><code>{{.ActionID}}</code></td>
+      <td><span class="badge b-{{.State}}">{{stateLabel .State}}</span></td>
+      <td class="hide-sm">{{range .Decisions}}<div class="row small">{{template "avatar" .Reviewer}}<span>{{.Reviewer}} <span class="faint">via {{.Via}}</span></span></div>{{end}}</td>
+      <td class="hide-sm small muted">{{with .DecidedAt}}{{ago .}}{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  {{else}}<div class="empty small" id="nothing-decided">Nothing has been decided yet.</div>{{end}}
 </section>
 </div>
 {{end}}

@@ -35,13 +35,21 @@ type EventType string
 
 // Event types recorded so far. Later work adds its own through Append.
 const (
-	ApprovalRequestCreated EventType = "approval_request.created"
-	ApprovalRequestRefused EventType = "approval_request.refused"
-	ApprovalRequestExpired EventType = "approval_request.expired"
-	AuthorizationDenied    EventType = "authorization.denied"
-	SessionLogin           EventType = "session.login"
-	SessionLoginRefused    EventType = "session.login_refused"
-	SessionLogout          EventType = "session.logout"
+	ApprovalRequestCreated  EventType = "approval_request.created"
+	ApprovalRequestRefused  EventType = "approval_request.refused"
+	ApprovalRequestExpired  EventType = "approval_request.expired"
+	AuthorizationDenied     EventType = "authorization.denied"
+	AuthorizationAllowed    EventType = "authorization.allowed"
+	ApprovalRequestApproved EventType = "approval_request.approved"
+	ApprovalRequestDenied   EventType = "approval_request.denied"
+	DecisionRecorded        EventType = "decision.recorded"
+	DecisionRefused         EventType = "decision.refused"
+	GrantIssued             EventType = "grant.issued"
+	GrantConsumed           EventType = "grant.consumed"
+	OutcomeReported         EventType = "outcome.reported"
+	SessionLogin            EventType = "session.login"
+	SessionLoginRefused     EventType = "session.login_refused"
+	SessionLogout           EventType = "session.logout"
 )
 
 // DeploymentChain is the chain for events that belong to no Tenant, such as
@@ -94,6 +102,9 @@ type Event struct {
 	Reason string  `json:"reason,omitempty"`
 
 	Provenance *Provenance `json:"provenance,omitempty"`
+	// Data holds what is particular to the event's type, such as a
+	// Decision's verdict or a reported Outcome.
+	Data map[string]string `json:"data,omitempty"`
 }
 
 // Actor is who caused the event.
