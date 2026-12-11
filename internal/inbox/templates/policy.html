@@ -1,0 +1,22 @@
+{{define "content"}}{{with .Policy}}
+<div class="page-h"><div>
+  <h1>Policy</h1>
+  <p>The Policy in force for <b id="tenant">{{$.Viewer.Tenant}}</b>. It changes only when its file does: this page can't edit it.</p>
+</div></div>
+
+<div class="stack">
+  <section class="card" aria-labelledby="version-h">
+    <div class="card-h"><h2 id="version-h">Version</h2></div>
+    <dl class="kv">
+      <dt>Version</dt><dd id="version">{{.Number}}</dd>
+      <dt>Loaded</dt><dd><time id="loaded-at" datetime="{{.LoadedAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{ago .LoadedAt}}</time></dd>
+      <dt>Source</dt><dd><code id="source">{{.Source}}</code></dd>
+      <dt>SHA-256</dt><dd><span class="mono small" id="hash">{{.Hash}}</span></dd>
+    </dl>
+  </section>
+  <section class="card" aria-labelledby="document-h">
+    <div class="card-h"><h2 id="document-h">Document</h2></div>
+    <pre class="document" id="document">{{.Document}}</pre>
+  </section>
+</div>
+{{end}}{{end}}

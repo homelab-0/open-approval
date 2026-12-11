@@ -17,6 +17,7 @@
       <dt>Connection</dt><dd id="connection"><span class="row wrap">{{.ConnectionLabel}} <span class="faint">·</span> <span id="account">{{.AccountID}}</span> {{if .AccountVerified}}<span class="badge b-approved">verified</span>{{else}}<span class="badge b-pending">unverified</span>{{end}}</span></dd>
       {{with .Resource}}<dt>Resource</dt><dd><code id="resource">{{.}}</code></dd>{{end}}
       <dt>Permission</dt><dd id="permission">{{template "permission" .Permission}}</dd>
+      {{with .PolicyVersion}}<dt>Policy</dt><dd>version <span id="policy-version">{{.}}</span></dd>{{end}}
       <dt>Exact call</dt><dd><span class="mono small" id="digest">{{.Digest.Value}}</span></dd>
     </dl>
   </section>
@@ -31,7 +32,7 @@
   <section class="card" aria-labelledby="reviews-h">
     <div class="card-h"><h2 id="reviews-h">Reviews</h2><span class="muted small" id="approvals">{{.Approvals}} of {{.Requirements}} approved</span></div>
     <ul class="timeline" id="reviews">
-      {{range .Decisions}}<li class="decision-{{.Verdict}}"><span class="dot">{{if eq .Verdict "approve"}}{{icon "check"}}{{else}}{{icon "x"}}{{end}}</span><div><div class="strong">{{if eq .Verdict "approve"}}Approved{{else}}Denied{{end}} by {{.Reviewer}}</div><div class="small muted">via {{.Via}} · {{ago .DecidedAt}}</div></div></li>
+      {{range .Decisions}}<li class="decision-{{.Verdict}}"><span class="dot">{{if eq .Verdict "approve"}}{{icon "check"}}{{else}}{{icon "x"}}{{end}}</span><div><div class="strong">{{if eq .Verdict "approve"}}Approved{{else}}Denied{{end}} by {{.Reviewer}}</div><div class="small muted">via {{.Via}} · {{ago .DecidedAt}}{{with .PolicyVersion}} · Policy version <span class="review-policy-version">{{.}}</span>{{end}}</div></div></li>
       {{else}}<li class="muted small">No one has decided yet.</li>{{end}}
     </ul>
   </section>
@@ -56,7 +57,7 @@
   {{else}}
     <div class="card-h"><h2 id="decision-h">Decision</h2></div>
     <div class="card-b" id="decision-state">
-      {{if .Grant}}<p>Approved for <b>just this call</b>.</p><p class="small muted" id="grant">Grant {{.Grant.State}}{{if eq .Grant.State "active"}}, expires {{until .Grant.ExpiresAt}}{{end}}.</p>
+      {{if .Grant}}<p>Approved for <b>just this call</b>.</p><p class="small muted" id="grant">Grant {{.Grant.State}}{{if eq .Grant.State "active"}}, expires {{until .Grant.ExpiresAt}}{{end}}.{{with .Grant.PolicyVersion}} Issued under Policy version <span id="grant-policy-version">{{.}}</span>.{{end}}</p>
       {{else if eq .State "pending"}}<p class="muted">{{if .Decisions}}Waiting on the other Reviewers.{{else}}Waiting on a Reviewer. You can't decide this one.{{end}}</p>
       {{else}}<p><span class="badge b-{{.State}}">{{stateLabel .State}}</span></p>{{end}}
     </div>

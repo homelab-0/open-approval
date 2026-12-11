@@ -56,8 +56,9 @@ func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, 
 				Connection: g.ConnectionID, Account: g.AccountID, Resource: deref(g.Resource),
 				Action: claim.ActionID, Permission: claim.Permission,
 			},
-			Digest: &audit.Digest{Version: int(claim.DigestVersion), Value: claim.Digest},
-			Data:   map[string]string{"outcome": string(outcome)},
+			Digest:        &audit.Digest{Version: int(claim.DigestVersion), Value: claim.Digest},
+			PolicyVersion: policyVersion(integ.Tenant),
+			Data:          map[string]string{"outcome": string(outcome)},
 		})
 	})
 }

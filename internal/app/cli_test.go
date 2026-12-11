@@ -104,7 +104,22 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 				twice := strings.Replace(neighbours, "  carol:\n    subject: carol-subject", "  carol:\n    issuer: https://issuer.example.test\n    subject: alice-subject", 1)
 				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"household.yaml": household, "neighbours.yaml": twice})
 			},
-			`subject "alice-subject" is already a Person in tenant`},
+			`people.carol: the subject is already a Person in tenant "household"`},
+		"a handle twice in a Tenant": {
+			func(t *testing.T, env map[string]string) {
+				twice := strings.Replace(household, "  sam:\n    subject: sam-subject", "  sam:\n    subject: sam-subject\n  bob:\n    subject: bob-2", 1)
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": twice})
+			}, `mapping key "bob" already defined`},
+		"a runtime id twice in an Integration": {
+			func(t *testing.T, env map[string]string) {
+				twice := strings.Replace(household, "    bob-assistant:\n      person: bob", "    bob-assistant:\n      person: bob\n    alice-assistant:\n      person: bob", 1)
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": twice})
+			}, `mapping key "alice-assistant" already defined`},
+		"a Tenant in two files": {
+			func(t *testing.T, env map[string]string) {
+				again := strings.ReplaceAll(strings.Replace(neighbours, "tenant: neighbours", "tenant: household", 1), "carol", "dave")
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"a.yaml": household, "b.yaml": again})
+			}, `b.yaml: tenant "household" is defined twice`},
 		"no OIDC issuer": {
 			func(t *testing.T, env map[string]string) { delete(env, "OA_OIDC_ISSUER") },
 			"OA_OIDC_ISSUER is required"},
@@ -117,6 +132,9 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 		"unreadable session timeout": {
 			func(t *testing.T, env map[string]string) { env["OA_SESSION_ABSOLUTE_TIMEOUT"] = "a day" },
 			"OA_SESSION_ABSOLUTE_TIMEOUT must be a positive duration"},
+		"unreadable Policy reload interval": {
+			func(t *testing.T, env map[string]string) { env["OA_POLICY_RELOAD_INTERVAL"] = "often" },
+			"OA_POLICY_RELOAD_INTERVAL must be a positive duration"},
 		"unreadable claim window": {
 			func(t *testing.T, env map[string]string) { env["OA_CLAIM_WINDOW"] = "0s" },
 			"OA_CLAIM_WINDOW must be a positive duration"},

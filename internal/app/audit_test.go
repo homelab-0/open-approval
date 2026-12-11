@@ -28,11 +28,23 @@ func eventsOfType(events []map[string]any, typ string) []map[string]any {
 	return out
 }
 
+// withoutPolicyEvents drops the policy.* events every start records, for
+// tests about the events that follow.
+func withoutPolicyEvents(events []map[string]any) []map[string]any {
+	var out []map[string]any
+	for _, e := range events {
+		if !strings.HasPrefix(e["type"].(string), "policy.") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func TestAudit_OpeningARequestRecordsWhoAskedForWhom(t *testing.T) {
 	oa := oatest.Start(t, household)
 	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
 
-	events := oa.AuditEvents()
+	events := withoutPolicyEvents(oa.AuditEvents())
 	created := eventsOfType(events, "approval_request.created")
 	denied := eventsOfType(events, "authorization.denied")
 	if len(created) != 1 || len(denied) != 1 || len(events) != 2 {
@@ -40,7 +52,7 @@ func TestAudit_OpeningARequestRecordsWhoAskedForWhom(t *testing.T) {
 	}
 	e := created[0]
 	want := map[string]any{
-		"tenant": "household", "schema_version": float64(1), "seq": float64(1),
+		"tenant": "household", "schema_version": float64(1), "seq": float64(2), // after policy.loaded
 		"requester": "alice-assistant", "represented_user": "alice", "integration": "gateway",
 		"approval_request_id": ref.Id.String(),
 		"occurred_at":         oatest.Epoch.Format("2006-01-02T15:04:05Z"),
@@ -67,7 +79,7 @@ func TestAudit_OpeningARequestRecordsWhoAskedForWhom(t *testing.T) {
 
 	d := denied[0]
 	if d["code"] != "approval_pending" || d["reason"] != "Approval was requested." ||
-		d["approval_request_id"] != ref.Id.String() || d["seq"] != float64(2) {
+		d["approval_request_id"] != ref.Id.String() || d["seq"] != float64(3) {
 		t.Errorf("authorization.denied = %v", d)
 	}
 }
@@ -108,7 +120,7 @@ func TestAudit_RefusalsAreRecordedButDedupeHitsAndBadTokensAreNot(t *testing.T) 
 	authorize(oa.Integration("oai_wrong"), "alice-assistant", "x", "k5")                                    // 401
 
 	var got []string
-	for _, e := range oa.AuditEvents() {
+	for _, e := range withoutPolicyEvents(oa.AuditEvents()) {
 		got = append(got, fmt.Sprintf("%s %v", e["type"], e["code"]))
 	}
 	want := []string{
@@ -163,7 +175,7 @@ func TestAudit_AFailedChangeWritesNoEvent(t *testing.T) {
 	if res.Status != http.StatusServiceUnavailable {
 		t.Fatalf("with the change failing: %d %s", res.Status, res.Body)
 	}
-	if events := oa.AuditEvents(); len(events) != 0 {
+	if events := withoutPolicyEvents(oa.AuditEvents()); len(events) != 0 {
 		t.Fatalf("a failed change left events: %v", events)
 	}
 }
@@ -192,8 +204,8 @@ func TestAudit_TheServiceCannotRewriteTheTrail(t *testing.T) {
 	if err := oa.AsDatabaseAdmin(`DELETE FROM audit_events`); err == nil {
 		t.Error("the trigger let a database admin delete events")
 	}
-	if n := len(oa.AuditEvents()); n != 2 {
-		t.Fatalf("%d events left, want 2", n)
+	if n := len(oa.AuditEvents()); n != 3 { // the Policy load, then the call's two
+		t.Fatalf("%d events left, want 3", n)
 	}
 }
 
@@ -202,20 +214,21 @@ func TestAuditVerify_DetectsTampering(t *testing.T) {
 		tamper string
 		at     string // the first broken link verify must name
 	}{
-		"edited event":  {`UPDATE audit_events SET event = jsonb_set(event, '{code}', '"approval_denied"') WHERE seq = 2`, "seq 2"},
-		"edited column": {`UPDATE audit_events SET type = 'approval_request.cancelled' WHERE seq = 2`, "seq 2"},
-		"deleted event": {`DELETE FROM audit_events WHERE seq = 2`, "seq 2"},
-		"forged hash":   {`UPDATE audit_events SET hash = sha256('forged') WHERE seq = 3`, "seq 3"},
-		"relinked":      {`UPDATE audit_events SET prev_hash = sha256('forged') WHERE seq = 3`, "seq 3"},
+		"edited event":  {`UPDATE audit_events SET event = jsonb_set(event, '{code}', '"approval_denied"') WHERE seq = 3`, "seq 3"},
+		"edited column": {`UPDATE audit_events SET type = 'approval_request.cancelled' WHERE seq = 3`, "seq 3"},
+		"deleted event": {`DELETE FROM audit_events WHERE seq = 3`, "seq 3"},
+		"forged hash":   {`UPDATE audit_events SET hash = sha256('forged') WHERE seq = 4`, "seq 4"},
+		"relinked":      {`UPDATE audit_events SET prev_hash = sha256('forged') WHERE seq = 4`, "seq 4"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			oa := oatest.Start(t, household)
 			gw := oa.Integration(gatewayToken)
-			authorize(gw, "alice-assistant", "one", "k1") // seq 1, 2
-			authorize(gw, "alice-assistant", "two", "k2") // seq 3, 4
+			// seq 1 is policy.loaded.
+			authorize(gw, "alice-assistant", "one", "k1") // seq 2, 3
+			authorize(gw, "alice-assistant", "two", "k2") // seq 4, 5
 			env := map[string]string{"OA_DATABASE_URL": oa.DatabaseURL}
 
-			if code, out, stderr := run(t, env, "audit", "verify"); code != 0 || !strings.Contains(out, "4 events") {
+			if code, out, stderr := run(t, env, "audit", "verify"); code != 0 || !strings.Contains(out, "5 events") {
 				t.Fatalf("before tampering: exit %d\n%s%s", code, out, stderr)
 			}
 			if err := oa.AsDatabaseAdmin(`ALTER TABLE audit_events DISABLE TRIGGER USER`); err != nil {
@@ -241,8 +254,8 @@ func TestAudit_ChainFollowsThePublishedFormula(t *testing.T) {
 	authorize(gw, "alice-assistant", "two", "k2")
 
 	links := oa.AuditChain()
-	if len(links) != 4 {
-		t.Fatalf("%d events, want 4", len(links))
+	if len(links) != 5 { // the Policy load, then two per call
+		t.Fatalf("%d events, want 5", len(links))
 	}
 	prev := make([]byte, 32)
 	for _, l := range links {
@@ -281,8 +294,8 @@ func TestAudit_ConcurrentAppendsKeepOneValidChain(t *testing.T) {
 	wg.Wait()
 
 	events := oa.AuditEvents()
-	if len(events) != 40 { // a created and a denied event per authorization
-		t.Fatalf("%d events, want 40: concurrent appends were lost", len(events))
+	if len(events) != 42 { // a Policy load per Tenant, then a created and a denied event per authorization
+		t.Fatalf("%d events, want 42: concurrent appends were lost", len(events))
 	}
 	seqs := map[string][]float64{}
 	for _, e := range events {
@@ -326,7 +339,7 @@ func TestAPI_RejectsNULInStrings(t *testing.T) {
 			}
 		}
 	}
-	if events := oa.AuditEvents(); len(events) != 0 {
+	if events := withoutPolicyEvents(oa.AuditEvents()); len(events) != 0 {
 		t.Fatalf("events = %v", events)
 	}
 }

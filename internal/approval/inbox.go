@@ -161,7 +161,9 @@ type Detail struct {
 	Resource           string
 	Preview            []PreviewEntry
 	CreatedAt          time.Time
-	Grant              *Grant
+	// PolicyVersion is the version in force when the request was opened.
+	PolicyVersion *int64
+	Grant         *Grant
 	// CanDecide is whether the viewer may decide it now.
 	CanDecide bool
 }
@@ -202,6 +204,7 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 		DeclaredPermission: deref(row.DeclaredPermission),
 		Resource:           deref(row.Resource),
 		CreatedAt:          row.CreatedAt,
+		PolicyVersion:      row.PolicyVersion,
 	}
 	if err := json.Unmarshal(row.Preview, &d.Preview); err != nil {
 		return Detail{}, fmt.Errorf("preview of request %s: %w", id, err)
@@ -215,5 +218,8 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 
 // toDecision presents a stored Decision.
 func toDecision(d db.Decision) Decision {
-	return Decision{Reviewer: d.Reviewer, Verdict: Verdict(d.Verdict), Shape: Shape(deref(d.Shape)), Via: d.Via, DecidedAt: d.DecidedAt}
+	return Decision{
+		Reviewer: d.Reviewer, Verdict: Verdict(d.Verdict), Shape: Shape(deref(d.Shape)), Via: d.Via,
+		DecidedAt: d.DecidedAt, PolicyVersion: d.PolicyVersion,
+	}
 }

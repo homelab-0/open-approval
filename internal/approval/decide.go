@@ -59,6 +59,8 @@ type Decision struct {
 	Shape     Shape
 	Via       string
 	DecidedAt time.Time
+	// PolicyVersion is the version in force when it was recorded.
+	PolicyVersion *int64
 }
 
 // GrantState is where a Grant stands.
@@ -78,6 +80,8 @@ type Grant struct {
 	Shape     Shape
 	State     GrantState
 	ExpiresAt time.Time
+	// PolicyVersion is the version in force when it was issued.
+	PolicyVersion *int64
 }
 
 // viaInbox is the provenance of a Decision made in the inbox.
@@ -117,7 +121,7 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		now := s.clock.Now()
 		person := audit.Actor{Kind: audit.ActorPerson, ID: reviewer}
 		event := func(typ audit.EventType) audit.Event {
-			ev := requestEvent(row, typ, now, person)
+			ev := requestEvent(row, typ, now, person, tenant)
 			ev.Reviewer = reviewer
 			return ev
 		}
@@ -144,6 +148,7 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		if _, err := q.InsertDecision(ctx, db.InsertDecisionParams{
 			ID: uuid.Must(uuid.NewV7()), ApprovalRequestID: id, Tenant: tenant.Slug,
 			Reviewer: reviewer, Verdict: string(verdict), Shape: shapeCol, Via: viaInbox, DecidedAt: now,
+			PolicyVersion: policyVersion(tenant),
 		}); err != nil {
 			return err
 		}
@@ -171,7 +176,7 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		if err := audit.Append(ctx, q, event(audit.ApprovalRequestApproved)); err != nil {
 			return err
 		}
-		g, err := q.InsertGrant(ctx, exactGrant(row, now))
+		g, err := q.InsertGrant(ctx, exactGrant(row, now, policyVersion(tenant)))
 		if err != nil {
 			return err
 		}
@@ -197,8 +202,9 @@ func approvedBy(decisions []db.Decision) []string {
 	return approved
 }
 
-// exactGrant is the Exact-Action Grant for the request's one Invocation.
-func exactGrant(row db.ApprovalRequest, now time.Time) db.InsertGrantParams {
+// exactGrant is the Exact-Action Grant for the request's one Invocation,
+// issued now under the given Policy version.
+func exactGrant(row db.ApprovalRequest, now time.Time, policyVersion *int64) db.InsertGrantParams {
 	version := row.DigestVersion
 	return db.InsertGrantParams{
 		ID: uuid.Must(uuid.NewV7()), Tenant: row.Tenant, Integration: row.Integration,
@@ -206,7 +212,7 @@ func exactGrant(row db.ApprovalRequest, now time.Time) db.InsertGrantParams {
 		Shape: string(ShapeExact), ConnectionID: row.ConnectionID, AccountID: row.AccountID,
 		ActionPattern: row.ActionID, Resource: row.Resource, Ceiling: row.EffectivePermission,
 		DigestVersion: &version, Digest: &row.Digest, OneTime: true,
-		IssuedAt: now, ExpiresAt: now.Add(DefaultOneTimeLifetime),
+		IssuedAt: now, ExpiresAt: now.Add(DefaultOneTimeLifetime), PolicyVersion: policyVersion,
 	}
 }
 
@@ -217,7 +223,7 @@ func toGrant(g db.Grant, now time.Time) *Grant {
 	if state == GrantActive && !now.Before(g.ExpiresAt) {
 		state = GrantExpired
 	}
-	return &Grant{ID: g.ID, Shape: Shape(g.Shape), State: state, ExpiresAt: g.ExpiresAt}
+	return &Grant{ID: g.ID, Shape: Shape(g.Shape), State: state, ExpiresAt: g.ExpiresAt, PolicyVersion: g.PolicyVersion}
 }
 
 // requestGrant is the Grant the request issued, if any.

@@ -1,0 +1,256 @@
+package policy
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"os"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/homelab-0/open-approval/internal/audit"
+	"github.com/homelab-0/open-approval/internal/clock"
+	"github.com/homelab-0/open-approval/internal/store/db"
+)
+
+// Version is one of a Tenant's Policy documents, as stored: identified by
+// the SHA-256 of the document and numbered per Tenant in the order first
+// loaded.
+type Version struct {
+	Number   int64
+	Hash     string
+	Source   string
+	Document string
+	LoadedAt time.Time
+}
+
+// Version is the Tenant's Policy version.
+func (t *Tenant) Version() Version { return t.version }
+
+// Live is the Policy in force. Each request takes the Set it uses from
+// Current once, so it sees one version of each Tenant's Policy throughout.
+type Live struct {
+	LiveOptions
+	cur atomic.Pointer[Set]
+	// logged is the invalid document last logged per source, so each is
+	// logged once. Only Reload uses it.
+	logged map[string]string
+}
+
+// LiveOptions are what Live needs to reload the Policy directory.
+type LiveOptions struct {
+	Dir              string
+	DeploymentIssuer string
+	Pool             *pgxpool.Pool
+	Clock            clock.Clock
+	Log              *slog.Logger
+}
+
+// NewLive stores each Tenant's document as a version, unless that document
+// is already stored, and puts set, as Load read it from opts.Dir, in force.
+func NewLive(ctx context.Context, set *Set, opts LiveOptions) (*Live, error) {
+	l := &Live{LiveOptions: opts, logged: map[string]string{}}
+	for _, slug := range sortedKeys(set.tenants) {
+		if err := l.record(ctx, set.tenants[slug]); err != nil {
+			return nil, err
+		}
+	}
+	l.cur.Store(set)
+	return l, nil
+}
+
+// Current is the Set in force.
+func (l *Live) Current() *Set { return l.cur.Load() }
+
+// Run reloads the Policy directory every interval until ctx ends.
+func (l *Live) Run(ctx context.Context, interval time.Duration) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			l.Reload(ctx)
+		}
+	}
+}
+
+// Reload reads the Policy directory again. Each Tenant whose document
+// changed is checked on its own and, if valid, stored as a version and put
+// in force. A Tenant whose document is invalid, collides with another
+// Tenant's, or is missing keeps its last good version.
+func (l *Live) Reload(ctx context.Context) {
+	files, err := policyFiles(l.Dir)
+	if err != nil {
+		l.Log.Error("policy reload failed; keeping the Policy in force", "error", err.Error())
+		return
+	}
+	prev := map[string]*Tenant{}
+	for _, t := range l.Current().tenants {
+		prev[t.version.Source] = t
+	}
+	var unchanged, changed []*Tenant
+	seen := map[string]bool{}
+	for _, f := range files {
+		seen[f] = true
+		raw, err := os.ReadFile(f) //nolint:gosec // files come from the operator's Policy directory
+		if err != nil {
+			l.Log.Error("policy file unreadable; keeping its last good version", "source", f, "error", err.Error())
+			if p := prev[f]; p != nil {
+				unchanged = append(unchanged, p)
+			}
+			continue
+		}
+		if p := prev[f]; p != nil && p.version.Hash == hashOf(raw) {
+			unchanged = append(unchanged, p)
+			continue
+		}
+		t, errs := parse(f, raw)
+		if len(errs) > 0 {
+			l.reject(ctx, f, hashOf(raw), errs, prev[f])
+			if p := prev[f]; p != nil {
+				unchanged = append(unchanged, p)
+			}
+			continue
+		}
+		changed = append(changed, t)
+	}
+	for _, src := range sortedKeys(prev) {
+		if !seen[src] {
+			l.Log.Warn("policy file is missing; keeping its last good version", "source", src)
+			unchanged = append(unchanged, prev[src])
+		}
+	}
+	set, changed := l.assembleChanges(ctx, unchanged, changed, prev)
+	if len(changed) == 0 {
+		return
+	}
+	for _, t := range changed {
+		if err := l.record(ctx, t); err != nil {
+			l.Log.Error("policy reload failed; keeping the Policy in force", "error", err.Error())
+			return
+		}
+		delete(l.logged, t.version.Source)
+		l.Log.Info("policy loaded", "tenant", t.Slug, "version", t.version.Number, "source", t.version.Source)
+	}
+	l.cur.Store(set)
+}
+
+// assembleChanges builds a Set from the unchanged Tenants and the changed
+// ones that fit beside them. A changed Tenant that collides is rejected and
+// keeps its last good version. It returns the changes that went in.
+func (l *Live) assembleChanges(ctx context.Context, unchanged, changed []*Tenant, prev map[string]*Tenant) (*Set, []*Tenant) {
+	for {
+		set, rejected := assemble(append(append([]*Tenant{}, unchanged...), changed...), l.DeploymentIssuer)
+		if len(rejected) == 0 {
+			return set, changed
+		}
+		var kept []*Tenant
+		for _, t := range changed {
+			errs, ok := rejected[t.version.Source]
+			if !ok {
+				kept = append(kept, t)
+				continue
+			}
+			l.reject(ctx, t.version.Source, t.version.Hash, errs, prev[t.version.Source])
+			if p := prev[t.version.Source]; p != nil {
+				unchanged = append(unchanged, p)
+			}
+		}
+		if len(kept) == len(changed) {
+			// Only unchanged Tenants collide, which the Set in force rules out.
+			l.Log.Error("policy reload failed; keeping the Policy in force", "error", errors.Join(flatten(rejected)...).Error())
+			return nil, nil
+		}
+		changed = kept
+	}
+}
+
+// reject reports an invalid Policy document, which hashes to hash: logged
+// once, and recorded once as policy.rejected on its Tenant's chain, or the
+// deployment's if it never had a valid version. Its Tenant keeps its last
+// good version.
+func (l *Live) reject(ctx context.Context, source, hash string, errs []error, prev *Tenant) {
+	reason := errors.Join(errs...).Error()
+	if l.logged[source] != hash {
+		msg := "policy file rejected; it never had a valid version"
+		if prev != nil {
+			msg = "policy file rejected; keeping its last good version"
+		}
+		l.Log.Error(msg, "source", source, "error", reason)
+		l.logged[source] = hash
+	}
+	chain := audit.DeploymentChain
+	if prev != nil {
+		chain = prev.Slug
+	}
+	now := l.Clock.Now()
+	err := pgx.BeginFunc(ctx, l.Pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		n, err := q.InsertPolicyRejection(ctx, db.InsertPolicyRejectionParams{Source: source, Hash: hash, RejectedAt: now})
+		if err != nil || n == 0 {
+			return err
+		}
+		return audit.Append(ctx, q, audit.Event{
+			Tenant: chain, Type: audit.PolicyRejected, OccurredAt: now,
+			Actor:  audit.Actor{Kind: audit.ActorSystem, ID: "policy"},
+			Reason: reason,
+			Data:   map[string]string{"hash": hash, "source": source},
+		})
+	})
+	if err != nil {
+		l.Log.Error("recording a policy rejection failed", "source", source, "error", err.Error())
+	}
+}
+
+func flatten(m map[string][]error) []error {
+	var out []error
+	for _, k := range sortedKeys(m) {
+		out = append(out, m[k]...)
+	}
+	return out
+}
+
+func hashOf(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// record numbers the Tenant's document: the version already stored for it,
+// or the next one, recorded as policy.loaded.
+func (l *Live) record(ctx context.Context, t *Tenant) error {
+	v := &t.version
+	return pgx.BeginFunc(ctx, l.Pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		if err := q.LockPolicyTenant(ctx, t.Slug); err != nil {
+			return err
+		}
+		row, err := q.FindPolicyVersion(ctx, db.FindPolicyVersionParams{Tenant: t.Slug, Hash: v.Hash})
+		if err == nil {
+			v.Number, v.LoadedAt = row.Version, row.LoadedAt
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		row, err = q.InsertPolicyVersion(ctx, db.InsertPolicyVersionParams{
+			Tenant: t.Slug, Hash: v.Hash, Source: v.Source, Document: v.Document, LoadedAt: l.Clock.Now(),
+		})
+		if err != nil {
+			return err
+		}
+		v.Number, v.LoadedAt = row.Version, row.LoadedAt
+		return audit.Append(ctx, q, audit.Event{
+			Tenant: t.Slug, Type: audit.PolicyLoaded, OccurredAt: row.LoadedAt,
+			Actor:         audit.Actor{Kind: audit.ActorSystem, ID: "policy"},
+			PolicyVersion: &v.Number,
+			Data:          map[string]string{"hash": v.Hash, "source": v.Source},
+		})
+	})
+}

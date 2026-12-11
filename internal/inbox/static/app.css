@@ -215,3 +215,6 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 }
 .facts dt { color: var(--text-2); }
 .facts dd { margin: 0; font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+
+/* Policy page */
+.document { margin: 0; padding: 16px 18px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; white-space: pre; }

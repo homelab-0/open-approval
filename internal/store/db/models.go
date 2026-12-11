@@ -35,6 +35,7 @@ type ApprovalRequest struct {
 	CreatedAt           time.Time
 	ExpiresAt           time.Time
 	DecidedAt           *time.Time
+	PolicyVersion       *int64
 }
 
 type AuditEvent struct {
@@ -74,6 +75,7 @@ type Decision struct {
 	Shape             *string
 	Via               string
 	DecidedAt         time.Time
+	PolicyVersion     *int64
 }
 
 type Grant struct {
@@ -96,6 +98,7 @@ type Grant struct {
 	IssuedAt          time.Time
 	ExpiresAt         time.Time
 	ConsumedAt        *time.Time
+	PolicyVersion     *int64
 }
 
 type IdempotencyKey struct {
@@ -107,6 +110,21 @@ type IdempotencyKey struct {
 	Body        []byte
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
+}
+
+type PolicyRejection struct {
+	Source     string
+	Hash       string
+	RejectedAt time.Time
+}
+
+type PolicyVersion struct {
+	Tenant   string
+	Version  int64
+	Hash     string
+	Source   string
+	Document string
+	LoadedAt time.Time
 }
 
 type Session struct {

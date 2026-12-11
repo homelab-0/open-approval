@@ -13,7 +13,7 @@ import (
 )
 
 const getRequestGrant = `-- name: GetRequestGrant :one
-SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at FROM grants WHERE approval_request_id = $1
+SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version FROM grants WHERE approval_request_id = $1
 `
 
 func (q *Queries) GetRequestGrant(ctx context.Context, approvalRequestID uuid.UUID) (Grant, error) {
@@ -39,12 +39,13 @@ func (q *Queries) GetRequestGrant(ctx context.Context, approvalRequestID uuid.UU
 		&i.IssuedAt,
 		&i.ExpiresAt,
 		&i.ConsumedAt,
+		&i.PolicyVersion,
 	)
 	return i, err
 }
 
 const getTenantRequest = `-- name: GetTenantRequest :one
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version FROM approval_requests
 WHERE id = $1 AND tenant = $2
 `
 
@@ -81,14 +82,15 @@ func (q *Queries) GetTenantRequest(ctx context.Context, arg GetTenantRequestPara
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.DecidedAt,
+		&i.PolicyVersion,
 	)
 	return i, err
 }
 
 const insertDecision = `-- name: InsertDecision :one
-INSERT INTO decisions (id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at
+INSERT INTO decisions (id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+RETURNING id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version
 `
 
 type InsertDecisionParams struct {
@@ -100,6 +102,7 @@ type InsertDecisionParams struct {
 	Shape             *string
 	Via               string
 	DecidedAt         time.Time
+	PolicyVersion     *int64
 }
 
 func (q *Queries) InsertDecision(ctx context.Context, arg InsertDecisionParams) (Decision, error) {
@@ -112,6 +115,7 @@ func (q *Queries) InsertDecision(ctx context.Context, arg InsertDecisionParams) 
 		arg.Shape,
 		arg.Via,
 		arg.DecidedAt,
+		arg.PolicyVersion,
 	)
 	var i Decision
 	err := row.Scan(
@@ -123,6 +127,7 @@ func (q *Queries) InsertDecision(ctx context.Context, arg InsertDecisionParams) 
 		&i.Shape,
 		&i.Via,
 		&i.DecidedAt,
+		&i.PolicyVersion,
 	)
 	return i, err
 }
@@ -131,13 +136,13 @@ const insertGrant = `-- name: InsertGrant :one
 INSERT INTO grants (
     id, tenant, integration, runtime_id, represented_user, approval_request_id,
     shape, connection_id, account_id, action_pattern, resource, ceiling,
-    digest_version, digest, one_time, state, issued_at, expires_at
+    digest_version, digest, one_time, state, issued_at, expires_at, policy_version
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11, $12,
-    $13, $14, $15, 'active', $16, $17
+    $13, $14, $15, 'active', $16, $17, $18
 )
-RETURNING id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at
+RETURNING id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version
 `
 
 type InsertGrantParams struct {
@@ -158,6 +163,7 @@ type InsertGrantParams struct {
 	OneTime           bool
 	IssuedAt          time.Time
 	ExpiresAt         time.Time
+	PolicyVersion     *int64
 }
 
 func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Grant, error) {
@@ -179,6 +185,7 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Grant
 		arg.OneTime,
 		arg.IssuedAt,
 		arg.ExpiresAt,
+		arg.PolicyVersion,
 	)
 	var i Grant
 	err := row.Scan(
@@ -201,12 +208,13 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Grant
 		&i.IssuedAt,
 		&i.ExpiresAt,
 		&i.ConsumedAt,
+		&i.PolicyVersion,
 	)
 	return i, err
 }
 
 const listDecisions = `-- name: ListDecisions :many
-SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at FROM decisions
+SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version FROM decisions
 WHERE approval_request_id = $1
 ORDER BY decided_at, id
 `
@@ -229,6 +237,7 @@ func (q *Queries) ListDecisions(ctx context.Context, approvalRequestID uuid.UUID
 			&i.Shape,
 			&i.Via,
 			&i.DecidedAt,
+			&i.PolicyVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -241,7 +250,7 @@ func (q *Queries) ListDecisions(ctx context.Context, approvalRequestID uuid.UUID
 }
 
 const listDecisionsFor = `-- name: ListDecisionsFor :many
-SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at FROM decisions
+SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version FROM decisions
 WHERE approval_request_id = ANY($1::uuid[])
 ORDER BY decided_at, id
 `
@@ -264,6 +273,7 @@ func (q *Queries) ListDecisionsFor(ctx context.Context, ids []uuid.UUID) ([]Deci
 			&i.Shape,
 			&i.Via,
 			&i.DecidedAt,
+			&i.PolicyVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -276,7 +286,7 @@ func (q *Queries) ListDecisionsFor(ctx context.Context, ids []uuid.UUID) ([]Deci
 }
 
 const listTenantDecided = `-- name: ListTenantDecided :many
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version FROM approval_requests
 WHERE tenant = $1 AND state IN ('approved', 'denied') AND decided_at > $2::timestamptz
 ORDER BY decided_at DESC, id
 `
@@ -321,6 +331,7 @@ func (q *Queries) ListTenantDecided(ctx context.Context, arg ListTenantDecidedPa
 			&i.CreatedAt,
 			&i.ExpiresAt,
 			&i.DecidedAt,
+			&i.PolicyVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -333,7 +344,7 @@ func (q *Queries) ListTenantDecided(ctx context.Context, arg ListTenantDecidedPa
 }
 
 const lockTenantRequest = `-- name: LockTenantRequest :one
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version FROM approval_requests
 WHERE id = $1 AND tenant = $2
 FOR UPDATE
 `
@@ -373,6 +384,7 @@ func (q *Queries) LockTenantRequest(ctx context.Context, arg LockTenantRequestPa
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.DecidedAt,
+		&i.PolicyVersion,
 	)
 	return i, err
 }

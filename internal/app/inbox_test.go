@@ -178,7 +178,7 @@ func TestSignIn_RecordsSessionEvents(t *testing.T) {
 	page.Form("logout").Submit()
 
 	var got []string
-	for _, e := range oa.AuditEvents() {
+	for _, e := range withoutPolicyEvents(oa.AuditEvents()) {
 		actor, _ := e["actor"].(map[string]any)
 		got = append(got, fmt.Sprintf("%s %s %s:%s", e["tenant"], e["type"], actor["kind"], actor["id"]))
 	}

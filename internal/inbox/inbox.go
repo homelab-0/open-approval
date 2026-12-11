@@ -36,7 +36,7 @@ var staticFS embed.FS
 
 // Deps are what the inbox needs.
 type Deps struct {
-	Policies  *policy.Set
+	Policies  *policy.Live
 	Service   *approval.Service
 	Pool      *pgxpool.Pool
 	Clock     clock.Clock
@@ -95,6 +95,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /{$}", s.signedIn(s.inboxPage))
 	mux.HandleFunc("GET /requests/{id}", s.signedIn(s.requestPage))
 	mux.HandleFunc("POST /requests/{id}/decision", s.signedIn(s.decide))
+	mux.HandleFunc("GET /policy", s.signedIn(s.policyPage))
 	return s.headers(http.NewCrossOriginProtection().Handler(mux)), nil
 }
 
@@ -171,6 +172,24 @@ func (s *server) requestPage(w http.ResponseWriter, r *http.Request, v *viewer) 
 		shellPage: shellPage{Title: d.Title, Nav: "inbox", Viewer: v.view(), NeedsCount: s.needsCount(r, v)},
 		Request:   d, Lifetime: span(approval.DefaultOneTimeLifetime),
 	})
+}
+
+// policyPage shows a Tenant admin the Policy in force, read-only.
+func (s *server) policyPage(w http.ResponseWriter, r *http.Request, v *viewer) {
+	if !v.tenant.IsAdmin(v.person.Handle) {
+		s.problem(w, http.StatusForbidden, "not-admin", "Only admins can see the Policy", "Ask one of your Tenant's admins.")
+		return
+	}
+	s.render(w, "policy", policyPage{
+		shellPage: shellPage{Title: "Policy", Nav: "policy", Viewer: v.view(), NeedsCount: s.needsCount(r, v)},
+		Policy:    v.tenant.Version(),
+	})
+}
+
+// policyPage is the Policy page: the Tenant's Policy version in force.
+type policyPage struct {
+	shellPage
+	Policy policy.Version
 }
 
 // decide records the viewer's Decision from the decision form. Opening the
@@ -251,6 +270,7 @@ func (s *server) render(w http.ResponseWriter, page string, data any) {
 var layouts = map[string]string{
 	"inbox":      "shell",
 	"request":    "shell",
+	"policy":     "shell",
 	"not-member": "solo",
 	"signed-out": "solo",
 	"problem":    "solo",

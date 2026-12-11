@@ -49,6 +49,7 @@ type Tenant struct {
 	runtimes     map[string]map[string]*Runtime
 	rules        []rule
 	hashes       map[string][]string // integration id -> token hashes
+	version      Version
 }
 
 // Person is a human known to the Tenant, named in Policy by a handle.
@@ -249,6 +250,31 @@ var (
 // deployment trusts. The whole Set is rejected if any document is invalid;
 // every problem is reported.
 func Load(dir, deploymentIssuer string) (*Set, error) {
+	files, err := policyFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	var tenants []*Tenant
+	var errs []error
+	for _, f := range files {
+		t, ferrs := loadFile(f)
+		errs = append(errs, ferrs...)
+		if t != nil && len(ferrs) == 0 {
+			tenants = append(tenants, t)
+		}
+	}
+	set, rejected := assemble(tenants, deploymentIssuer)
+	for _, t := range tenants {
+		errs = append(errs, rejected[t.version.Source]...)
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return set, nil
+}
+
+// policyFiles lists the Policy files in dir, in name order.
+func policyFiles(dir string) ([]string, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil {
 		return nil, err
@@ -257,27 +283,26 @@ func Load(dir, deploymentIssuer string) (*Set, error) {
 	if len(files) == 0 {
 		return nil, fmt.Errorf("policy: no *.yaml files in %s", dir)
 	}
+	return files, nil
+}
+
+// assemble builds a Set from Tenants that are each valid on their own,
+// checking what must be unique across the deployment. A Tenant that collides
+// with one before it is left out, its problems reported by its source.
+func assemble(tenants []*Tenant, deploymentIssuer string) (*Set, map[string][]error) {
 	set := &Set{tenants: map[string]*Tenant{}, byHash: map[[sha256.Size]byte]*Integration{}, bySubject: map[subjectKey]personRef{}}
 	integrationOwner := map[string]string{}
-	var errs []error
-	for _, f := range files {
-		t, ferrs := loadFile(f)
-		if len(ferrs) > 0 {
-			errs = append(errs, ferrs...)
-			continue
-		}
-		name := filepath.Base(f)
+	rejected := map[string][]error{}
+	for _, t := range tenants {
+		name := filepath.Base(t.version.Source)
+		var errs []error
 		if _, dup := set.tenants[t.Slug]; dup {
 			errs = append(errs, fmt.Errorf("%s: tenant %q is defined twice", name, t.Slug))
-			continue
 		}
-		set.tenants[t.Slug] = t
-		for id := range t.integrations {
+		for _, id := range sortedKeys(t.integrations) {
 			if other, dup := integrationOwner[id]; dup {
 				errs = append(errs, fmt.Errorf("%s: integration %q is already defined by tenant %q", name, id, other))
-				continue
 			}
-			integrationOwner[id] = t.Slug
 		}
 		for _, h := range sortedKeys(t.people) {
 			p := t.people[h]
@@ -285,40 +310,60 @@ func Load(dir, deploymentIssuer string) (*Set, error) {
 				p.Issuer = deploymentIssuer
 				t.people[h] = p
 			}
-			key := subjectKey{p.Issuer, p.Subject}
-			if other, dup := set.bySubject[key]; dup {
-				errs = append(errs, fmt.Errorf("%s: people.%s: subject %q is already a Person in tenant %q", name, h, p.Subject, other.tenant.Slug))
-				continue
+			if other, dup := set.bySubject[subjectKey{p.Issuer, p.Subject}]; dup {
+				// Subjects stay out of logs and the audit trail.
+				errs = append(errs, fmt.Errorf("%s: people.%s: the subject is already a Person in tenant %q", name, h, other.tenant.Slug))
 			}
-			set.bySubject[key] = personRef{tenant: t, handle: h}
+		}
+		for _, id := range sortedKeys(t.hashes) {
+			for _, h := range t.hashes[id] {
+				if prev, dup := set.byHash[tokenKey(h)]; dup {
+					errs = append(errs, fmt.Errorf("%s: integration %q reuses a token hash of integration %q", name, id, prev.ID))
+				}
+			}
+		}
+		if len(errs) > 0 {
+			rejected[t.version.Source] = errs
+			continue
+		}
+		set.tenants[t.Slug] = t
+		for id := range t.integrations {
+			integrationOwner[id] = t.Slug
+		}
+		for h, p := range t.people {
+			set.bySubject[subjectKey{p.Issuer, p.Subject}] = personRef{tenant: t, handle: h}
 		}
 		for id, hashes := range t.hashes {
 			for _, h := range hashes {
-				var key [sha256.Size]byte
-				_, _ = hex.Decode(key[:], []byte(h))
-				if prev, dup := set.byHash[key]; dup {
-					errs = append(errs, fmt.Errorf("%s: integration %q reuses a token hash of integration %q", name, id, prev.ID))
-					continue
-				}
-				set.byHash[key] = t.integrations[id]
+				set.byHash[tokenKey(h)] = t.integrations[id]
 			}
 		}
 	}
-	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
-	}
-	return set, nil
+	return set, rejected
 }
 
+// tokenKey is a validated token hash as a map key.
+func tokenKey(h string) (key [sha256.Size]byte) {
+	_, _ = hex.Decode(key[:], []byte(h))
+	return key
+}
+
+// loadFile reads and validates one Tenant's Policy file.
 func loadFile(path string) (*Tenant, []error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // files come from the operator's Policy directory
+	if err != nil {
+		return nil, []error{fmt.Errorf("%s: %w", filepath.Base(path), err)}
+	}
+	return parse(path, raw)
+}
+
+// parse validates one Tenant's Policy document, read from path.
+func parse(path string, raw []byte) (*Tenant, []error) {
 	name := filepath.Base(path)
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("%s: "+format, append([]any{name}, args...)...)
 	}
-	raw, err := os.ReadFile(path) //nolint:gosec // files come from the operator's Policy directory
-	if err != nil {
-		return nil, []error{fail("%v", err)}
-	}
+	sum := sha256.Sum256(raw)
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	var doc document
@@ -340,6 +385,7 @@ func loadFile(path string) (*Tenant, []error) {
 		integrations: map[string]*Integration{},
 		runtimes:     map[string]map[string]*Runtime{},
 		hashes:       map[string][]string{},
+		version:      Version{Hash: hex.EncodeToString(sum[:]), Source: path, Document: string(raw)},
 	}
 
 	for _, h := range sortedKeys(doc.People) {

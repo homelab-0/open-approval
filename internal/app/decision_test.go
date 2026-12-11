@@ -487,7 +487,7 @@ func TestAudit_AnApprovalAndItsUseAreRecorded(t *testing.T) {
 	var types []string
 	var grantID string
 	for _, e := range oa.AuditEvents() {
-		if strings.HasPrefix(e["type"].(string), "session.") {
+		if strings.HasPrefix(e["type"].(string), "session.") || strings.HasPrefix(e["type"].(string), "policy.") {
 			continue
 		}
 		types = append(types, e["type"].(string))

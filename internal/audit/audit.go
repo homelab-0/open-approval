@@ -50,6 +50,8 @@ const (
 	SessionLogin            EventType = "session.login"
 	SessionLoginRefused     EventType = "session.login_refused"
 	SessionLogout           EventType = "session.logout"
+	PolicyLoaded            EventType = "policy.loaded"
+	PolicyRejected          EventType = "policy.rejected"
 )
 
 // DeploymentChain is the chain for events that belong to no Tenant, such as
