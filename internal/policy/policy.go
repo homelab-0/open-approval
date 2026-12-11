@@ -342,6 +342,16 @@ func assemble(tenants []*Tenant, deploymentIssuer string) (*Set, map[string][]er
 	return set, rejected
 }
 
+// quotedValue is a value the YAML decoder quotes in an error, such as
+// "cannot unmarshal !!str `alice-s...`".
+var quotedValue = regexp.MustCompile("`[^`]*`")
+
+// withoutValues is a YAML error without the document's values, which may be
+// Policy subjects: logs and the audit trail never hold those.
+func withoutValues(err error) string {
+	return quotedValue.ReplaceAllString(err.Error(), "a value")
+}
+
 // tokenKey is a validated token hash as a map key.
 func tokenKey(h string) (key [sha256.Size]byte) {
 	_, _ = hex.Decode(key[:], []byte(h))
@@ -363,12 +373,11 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("%s: "+format, append([]any{name}, args...)...)
 	}
-	sum := sha256.Sum256(raw)
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	var doc document
 	if err := dec.Decode(&doc); err != nil {
-		return nil, []error{fail("%v", err)}
+		return nil, []error{fail("%s", withoutValues(err))}
 	}
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
 		return nil, []error{fail("a Policy file must hold exactly one YAML document")}
@@ -385,7 +394,7 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 		integrations: map[string]*Integration{},
 		runtimes:     map[string]map[string]*Runtime{},
 		hashes:       map[string][]string{},
-		version:      Version{Hash: hex.EncodeToString(sum[:]), Source: path, Document: string(raw)},
+		version:      Version{Hash: hashOf(raw), Source: path, Document: string(raw)},
 	}
 
 	for _, h := range sortedKeys(doc.People) {

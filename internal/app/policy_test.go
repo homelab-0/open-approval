@@ -314,3 +314,45 @@ func TestPolicy_ACollidingEditKeepsItsLastGoodVersionWhileOthersLoad(t *testing.
 	// The neighbours keep their last good version: Carol's Runtime still asks.
 	pendingRef(t, authorize(oa.Integration(otherToken), "carol-assistant", "dana-phone", "k1"))
 }
+
+func TestPolicy_AYAMLErrorNeverQuotesASubject(t *testing.T) {
+	oa := oatest.Start(t, household, reloading())
+	// A Person written as a scalar: the decoder would quote the value.
+	writePolicy(t, oa, "tenant.yaml", strings.Replace(household, "  sam:\n    subject: sam-subject", "  sam: sam-subject", 1))
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
+	// The decoder quotes up to the first seven characters of a value.
+	if strings.Contains(oa.Logs(), "sam-sub") || strings.Contains(fmt.Sprint(oa.AuditEvents()), "sam-sub") {
+		t.Errorf("a Policy subject was logged or recorded:\n%s", oa.Logs())
+	}
+}
+
+func TestPolicy_AFileCannotSwitchItsTenantWhileRunning(t *testing.T) {
+	oa := oatest.Start(t, household, reloading())
+	renamed := strings.Replace(household, "tenant: household", "tenant: household-2", 1)
+	writePolicy(t, oa, "tenant.yaml", renamed)
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
+	ev := eventsOfType(oa.AuditEvents(), "policy.rejected")[0]
+	if ev["tenant"] != "household" || !strings.Contains(ev["reason"].(string), `tenant "household" can't become "household-2" while running`) {
+		t.Errorf("policy.rejected = %v", ev)
+	}
+	// The household's Integration still works.
+	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+}
+
+func TestPolicy_ARenamedFileKeepsItsTenant(t *testing.T) {
+	oa := oatest.Start(t, household, reloading())
+	edited := strings.Replace(household, "admins: [alice]", "admins: [alice, bob]", 1)
+	writePolicy(t, oa, "household.yaml", edited)
+	if err := os.Remove(filepath.Join(oa.PolicyDir, "tenant.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	bob := oa.Browser(t)
+	bob.SignIn("bob-subject")
+	waitFor(t, func() bool { return bob.Get("/policy").Text("version") == "2" })
+	if got := bob.Get("/policy").Text("source"); got != filepath.Join(oa.PolicyDir, "household.yaml") {
+		t.Errorf("source after the rename = %q", got)
+	}
+	if n := len(eventsOfType(oa.AuditEvents(), "policy.rejected")); n != 0 {
+		t.Errorf("the renamed file was rejected %d times", n)
+	}
+}

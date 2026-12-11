@@ -204,7 +204,7 @@ func TestAudit_TheServiceCannotRewriteTheTrail(t *testing.T) {
 	if err := oa.AsDatabaseAdmin(`DELETE FROM audit_events`); err == nil {
 		t.Error("the trigger let a database admin delete events")
 	}
-	if n := len(oa.AuditEvents()); n != 3 { // the Policy load, then the call's two
+	if n := len(oa.AuditEvents()); n != 3 { // the Policy load, then the Authorization's two
 		t.Fatalf("%d events left, want 3", n)
 	}
 }
@@ -254,7 +254,7 @@ func TestAudit_ChainFollowsThePublishedFormula(t *testing.T) {
 	authorize(gw, "alice-assistant", "two", "k2")
 
 	links := oa.AuditChain()
-	if len(links) != 5 { // the Policy load, then two per call
+	if len(links) != 5 { // the Policy load, then two per Authorization
 		t.Fatalf("%d events, want 5", len(links))
 	}
 	prev := make([]byte, 32)

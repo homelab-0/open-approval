@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 
 	"github.com/homelab-0/open-approval/internal/audit"
 	"github.com/homelab-0/open-approval/internal/clock"
+	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
@@ -35,10 +38,10 @@ func (t *Tenant) Version() Version { return t.version }
 // Live is the Policy in force. Each request takes the Set it uses from
 // Current once, so it sees one version of each Tenant's Policy throughout.
 type Live struct {
-	LiveOptions
-	cur atomic.Pointer[Set]
+	opts LiveOptions
+	cur  atomic.Pointer[Set]
 	// logged is the invalid document last logged per source, so each is
-	// logged once. Only Reload uses it.
+	// logged once. Only reload uses it.
 	logged map[string]string
 }
 
@@ -51,10 +54,13 @@ type LiveOptions struct {
 	Log              *slog.Logger
 }
 
+// keepingInForce ends a log message about a reload that changed nothing.
+const keepingInForce = "; keeping the Policy in force"
+
 // NewLive stores each Tenant's document as a version, unless that document
 // is already stored, and puts set, as Load read it from opts.Dir, in force.
 func NewLive(ctx context.Context, set *Set, opts LiveOptions) (*Live, error) {
-	l := &Live{LiveOptions: opts, logged: map[string]string{}}
+	l := &Live{opts: opts, logged: map[string]string{}}
 	for _, slug := range sortedKeys(set.tenants) {
 		if err := l.record(ctx, set.tenants[slug]); err != nil {
 			return nil, err
@@ -76,19 +82,20 @@ func (l *Live) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			l.Reload(ctx)
+			l.reload(ctx)
 		}
 	}
 }
 
-// Reload reads the Policy directory again. Each Tenant whose document
+// reload reads the Policy directory again. Each Tenant whose document
 // changed is checked on its own and, if valid, stored as a version and put
 // in force. A Tenant whose document is invalid, collides with another
-// Tenant's, or is missing keeps its last good version.
-func (l *Live) Reload(ctx context.Context) {
-	files, err := policyFiles(l.Dir)
+// Tenant's, or is missing keeps its last good version. A file cannot switch
+// to another Tenant while running, but a Tenant can move to another file.
+func (l *Live) reload(ctx context.Context) {
+	files, err := policyFiles(l.opts.Dir)
 	if err != nil {
-		l.Log.Error("policy reload failed; keeping the Policy in force", "error", err.Error())
+		l.opts.Log.Error("policy reload failed"+keepingInForce, "error", err.Error())
 		return
 	}
 	prev := map[string]*Tenant{}
@@ -96,48 +103,62 @@ func (l *Live) Reload(ctx context.Context) {
 		prev[t.version.Source] = t
 	}
 	var unchanged, changed []*Tenant
+	keep := func(source string) {
+		if p := prev[source]; p != nil {
+			unchanged = append(unchanged, p)
+		}
+	}
 	seen := map[string]bool{}
 	for _, f := range files {
 		seen[f] = true
 		raw, err := os.ReadFile(f) //nolint:gosec // files come from the operator's Policy directory
 		if err != nil {
-			l.Log.Error("policy file unreadable; keeping its last good version", "source", f, "error", err.Error())
-			if p := prev[f]; p != nil {
-				unchanged = append(unchanged, p)
-			}
+			l.opts.Log.Error("policy file unreadable; keeping its last good version", "source", f, "error", err.Error())
+			keep(f)
 			continue
 		}
-		if p := prev[f]; p != nil && p.version.Hash == hashOf(raw) {
-			unchanged = append(unchanged, p)
+		hash := hashOf(raw)
+		p := prev[f]
+		if p != nil && p.version.Hash == hash {
+			keep(f)
 			continue
 		}
 		t, errs := parse(f, raw)
+		if len(errs) == 0 && p != nil && t.Slug != p.Slug {
+			errs = []error{fmt.Errorf("%s: tenant %q can't become %q while running; restart to rename it", filepath.Base(f), p.Slug, t.Slug)}
+		}
 		if len(errs) > 0 {
-			l.reject(ctx, f, hashOf(raw), errs, prev[f])
-			if p := prev[f]; p != nil {
-				unchanged = append(unchanged, p)
-			}
+			l.reject(ctx, f, hash, errs, p)
+			keep(f)
 			continue
 		}
 		changed = append(changed, t)
 	}
+	moved := map[string]bool{}
+	for _, t := range changed {
+		moved[t.Slug] = true
+	}
 	for _, src := range sortedKeys(prev) {
-		if !seen[src] {
-			l.Log.Warn("policy file is missing; keeping its last good version", "source", src)
-			unchanged = append(unchanged, prev[src])
+		switch {
+		case seen[src]:
+		case moved[prev[src].Slug]:
+			l.opts.Log.Info("policy file moved", "tenant", prev[src].Slug, "from", src)
+		default:
+			l.opts.Log.Warn("policy file is missing; keeping its last good version", "source", src)
+			keep(src)
 		}
 	}
-	set, changed := l.assembleChanges(ctx, unchanged, changed, prev)
-	if len(changed) == 0 {
+	set, loaded := l.assembleChanges(ctx, unchanged, changed, prev)
+	if len(loaded) == 0 {
 		return
 	}
-	for _, t := range changed {
+	for _, t := range loaded {
 		if err := l.record(ctx, t); err != nil {
-			l.Log.Error("policy reload failed; keeping the Policy in force", "error", err.Error())
+			l.opts.Log.Error("policy reload failed"+keepingInForce, "error", err.Error())
 			return
 		}
 		delete(l.logged, t.version.Source)
-		l.Log.Info("policy loaded", "tenant", t.Slug, "version", t.version.Number, "source", t.version.Source)
+		l.opts.Log.Info("policy loaded", "tenant", t.Slug, "version", t.version.Number, "source", t.version.Source)
 	}
 	l.cur.Store(set)
 }
@@ -147,28 +168,29 @@ func (l *Live) Reload(ctx context.Context) {
 // keeps its last good version. It returns the changes that went in.
 func (l *Live) assembleChanges(ctx context.Context, unchanged, changed []*Tenant, prev map[string]*Tenant) (*Set, []*Tenant) {
 	for {
-		set, rejected := assemble(append(append([]*Tenant{}, unchanged...), changed...), l.DeploymentIssuer)
+		set, rejected := assemble(append(append([]*Tenant{}, unchanged...), changed...), l.opts.DeploymentIssuer)
 		if len(rejected) == 0 {
 			return set, changed
 		}
-		var kept []*Tenant
+		var fits []*Tenant
 		for _, t := range changed {
-			errs, ok := rejected[t.version.Source]
+			src := t.version.Source
+			errs, ok := rejected[src]
 			if !ok {
-				kept = append(kept, t)
+				fits = append(fits, t)
 				continue
 			}
-			l.reject(ctx, t.version.Source, t.version.Hash, errs, prev[t.version.Source])
-			if p := prev[t.version.Source]; p != nil {
+			l.reject(ctx, src, t.version.Hash, errs, prev[src])
+			if p := prev[src]; p != nil {
 				unchanged = append(unchanged, p)
 			}
 		}
-		if len(kept) == len(changed) {
+		if len(fits) == len(changed) {
 			// Only unchanged Tenants collide, which the Set in force rules out.
-			l.Log.Error("policy reload failed; keeping the Policy in force", "error", errors.Join(flatten(rejected)...).Error())
+			l.opts.Log.Error("policy reload failed"+keepingInForce, "error", errors.Join(flatten(rejected)...).Error())
 			return nil, nil
 		}
-		changed = kept
+		changed = fits
 	}
 }
 
@@ -183,15 +205,15 @@ func (l *Live) reject(ctx context.Context, source, hash string, errs []error, pr
 		if prev != nil {
 			msg = "policy file rejected; keeping its last good version"
 		}
-		l.Log.Error(msg, "source", source, "error", reason)
+		l.opts.Log.Error(msg, "source", source, "error", reason)
 		l.logged[source] = hash
 	}
 	chain := audit.DeploymentChain
 	if prev != nil {
 		chain = prev.Slug
 	}
-	now := l.Clock.Now()
-	err := pgx.BeginFunc(ctx, l.Pool, func(tx pgx.Tx) error {
+	now := l.opts.Clock.Now()
+	err := store.BeginFunc(ctx, l.opts.Pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		n, err := q.InsertPolicyRejection(ctx, db.InsertPolicyRejectionParams{Source: source, Hash: hash, RejectedAt: now})
 		if err != nil || n == 0 {
@@ -205,10 +227,11 @@ func (l *Live) reject(ctx context.Context, source, hash string, errs []error, pr
 		})
 	})
 	if err != nil {
-		l.Log.Error("recording a policy rejection failed", "source", source, "error", err.Error())
+		l.opts.Log.Error("recording a policy rejection failed", "source", source, "error", err.Error())
 	}
 }
 
+// flatten lists every Tenant's problems, in source order.
 func flatten(m map[string][]error) []error {
 	var out []error
 	for _, k := range sortedKeys(m) {
@@ -217,6 +240,7 @@ func flatten(m map[string][]error) []error {
 	return out
 }
 
+// hashOf is a document's SHA-256, in hex: its version's identity.
 func hashOf(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
@@ -226,7 +250,7 @@ func hashOf(raw []byte) string {
 // or the next one, recorded as policy.loaded.
 func (l *Live) record(ctx context.Context, t *Tenant) error {
 	v := &t.version
-	return pgx.BeginFunc(ctx, l.Pool, func(tx pgx.Tx) error {
+	return store.BeginFunc(ctx, l.opts.Pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		if err := q.LockPolicyTenant(ctx, t.Slug); err != nil {
 			return err
@@ -240,7 +264,7 @@ func (l *Live) record(ctx context.Context, t *Tenant) error {
 			return err
 		}
 		row, err = q.InsertPolicyVersion(ctx, db.InsertPolicyVersionParams{
-			Tenant: t.Slug, Hash: v.Hash, Source: v.Source, Document: v.Document, LoadedAt: l.Clock.Now(),
+			Tenant: t.Slug, Hash: v.Hash, Source: v.Source, Document: v.Document, LoadedAt: l.opts.Clock.Now(),
 		})
 		if err != nil {
 			return err

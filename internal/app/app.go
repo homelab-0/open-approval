@@ -60,12 +60,12 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	log := logging.New(opts.Logs, cfg.LogLevel)
 
 	// Policy is validated before anything touches the database.
-	loaded, err := policy.Load(cfg.PolicyDir, cfg.OIDC.Issuer)
+	initial, err := policy.Load(cfg.PolicyDir, cfg.OIDC.Issuer)
 	if err != nil {
 		log.Error("policy rejected", "error", err.Error())
 		return nil, fmt.Errorf("policy: %w", err)
 	}
-	log.Info("policy loaded", "count", loaded.Len())
+	log.Info("policy loaded", "count", initial.Len())
 	if cfg.AutoMigrate {
 		if err := store.Migrate(ctx, cfg.Database.MigrationURL(), cfg.Database.URL); err != nil {
 			return nil, err
@@ -91,7 +91,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		}
 	}()
 
-	policies, err := policy.NewLive(ctx, loaded, policy.LiveOptions{
+	policies, err := policy.NewLive(ctx, initial, policy.LiveOptions{
 		Dir: cfg.PolicyDir, DeploymentIssuer: cfg.OIDC.Issuer, Pool: pool, Clock: opts.Clock, Log: log,
 	})
 	if err != nil {
