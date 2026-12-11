@@ -18,8 +18,8 @@ const (
 )
 
 // household is the walking skeleton's Tenant: two Persons with one Runtime
-// each, a disabled Runtime, and one rule that lets each Person approve their
-// own Runtime's fake-CRM calls.
+// each, a third with none, a disabled Runtime, and one rule that lets each
+// Person approve their own Runtime's fake-CRM calls. Alice is the admin.
 var household = fmt.Sprintf(`
 tenant: household
 people:
@@ -27,6 +27,8 @@ people:
     subject: alice-subject
   bob:
     subject: bob-subject
+  sam:
+    subject: sam-subject
 admins: [alice]
 integrations:
   gateway:

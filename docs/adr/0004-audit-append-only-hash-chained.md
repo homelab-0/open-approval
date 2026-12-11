@@ -10,4 +10,4 @@ Every Approval Request, Decision, Grant, Authorization, Outcome, Policy, linking
 
 ## Consequences
 
-Inserts are serialized per Tenant with an advisory lock, to keep the chain linear. Pruning for retention writes a checkpoint event so the chain stays verifiable from its new start. Erasing one person's events isn't supported, because it would break the chain; retention is what bounds how long they're kept.
+Inserts are serialized per Tenant with an advisory lock, to keep the chain linear. Events that belong to no Tenant, such as a refused sign-in by someone no Policy names, go in one more chain, `_deployment`, which `audit verify` checks like the others. Pruning for retention writes a checkpoint event so the chain stays verifiable from its new start. Erasing one person's events isn't supported, because it would break the chain; retention is what bounds how long they're kept.

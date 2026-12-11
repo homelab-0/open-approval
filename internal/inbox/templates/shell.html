@@ -1,0 +1,56 @@
+{{define "shell"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · open-approval</title>
+<link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="shell">
+<aside class="side">
+  <a class="brand" href="/"><img src="/static/mark.svg" alt=""><span class="word"><span>open</span>approval</span></a>
+  <nav class="nav" aria-label="Main">
+    <a id="nav-inbox" href="/"{{if eq .Nav "inbox"}} aria-current="page"{{end}}>{{icon "inbox"}}Inbox{{if .NeedsCount}}<span class="count" id="needs-count">{{.NeedsCount}}</span>{{end}}</a>
+    <a id="nav-grants" href="/grants"{{if eq .Nav "grants"}} aria-current="page"{{end}}>{{icon "key"}}Grants</a>
+    <a id="nav-activity" href="/activity"{{if eq .Nav "activity"}} aria-current="page"{{end}}>{{icon "activity"}}Activity</a>
+    <div class="nav-h">Settings</div>
+    <a id="nav-linked-accounts" href="/linked-accounts"{{if eq .Nav "linked-accounts"}} aria-current="page"{{end}}>{{icon "link"}}Linked accounts</a>
+    {{if .Viewer.Admin}}<a id="nav-policy" href="/policy"{{if eq .Nav "policy"}} aria-current="page"{{end}}>{{icon "shield"}}Policy</a>{{end}}
+  </nav>
+  <div class="me" id="me">
+    {{template "avatar" .Viewer.Handle}}
+    <div class="who"><b>{{.Viewer.Handle}}</b><span>{{if .Viewer.Admin}}Admin · {{end}}{{.Viewer.Tenant}}</span></div>
+    <form id="logout" method="post" action="/logout"><button class="btn btn-ghost btn-sm" type="submit" title="Sign out">{{icon "logout"}}<span class="visually-hidden">Sign out</span></button></form>
+  </div>
+</aside>
+<main class="main">
+{{template "content" .}}
+</main>
+</div>
+</body>
+</html>{{end}}
+
+{{define "solo"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · open-approval</title>
+<link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<main class="solo">
+<div class="card"><div class="card-b">
+<a class="brand" href="/"><img src="/static/mark.svg" alt=""><span class="word"><span>open</span>approval</span></a>
+{{template "content" .}}
+</div></div>
+</main>
+</body>
+</html>{{end}}
+
+{{define "avatar"}}<span class="avatar sm av-{{avatarClass .}}" aria-hidden="true">{{initial .}}</span>{{end}}
+{{define "permission"}}<span class="badge b-{{.}}">{{.}}</span>{{end}}
+{{define "state"}}<span class="badge b-{{.}}">{{.}}</span>{{end}}

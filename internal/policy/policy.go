@@ -26,14 +26,25 @@ import (
 
 // Set is every Tenant's Policy, as loaded together from one directory.
 type Set struct {
-	tenants map[string]*Tenant
-	byHash  map[[sha256.Size]byte]*Integration
+	tenants   map[string]*Tenant
+	byHash    map[[sha256.Size]byte]*Integration
+	bySubject map[subjectKey]personRef
 }
+
+// personRef locates a Person: their Tenant and handle.
+type personRef struct {
+	tenant *Tenant
+	handle string
+}
+
+// subjectKey identifies a Person across the deployment.
+type subjectKey struct{ issuer, subject string }
 
 // Tenant is one Tenant's Policy.
 type Tenant struct {
 	Slug         string
 	people       map[string]Person
+	admins       map[string]bool
 	integrations map[string]*Integration
 	runtimes     map[string]map[string]*Runtime
 	rules        []rule
@@ -43,7 +54,7 @@ type Tenant struct {
 // Person is a human known to the Tenant, named in Policy by a handle.
 type Person struct {
 	Handle  string
-	Issuer  string // empty means the deployment's issuer
+	Issuer  string // the deployment's issuer unless Policy names another
 	Subject string
 }
 
@@ -88,6 +99,49 @@ func (s *Set) IntegrationByToken(token string) (*Integration, bool) {
 	}
 	i, ok := s.byHash[sha256.Sum256([]byte(token))]
 	return i, ok
+}
+
+// PersonBySubject resolves the Person a sign-in belongs to, and their
+// Tenant, from the issuer and subject the ID token carries.
+func (s *Set) PersonBySubject(issuer, subject string) (*Tenant, Person, bool) {
+	ref, ok := s.bySubject[subjectKey{issuer, subject}]
+	if !ok {
+		return nil, Person{}, false
+	}
+	return ref.tenant, ref.tenant.people[ref.handle], true
+}
+
+// IsAdmin reports whether the Person is one of the Tenant's admins. Being an
+// admin grants oversight, never eligibility to review.
+func (t *Tenant) IsAdmin(handle string) bool { return t.admins[handle] }
+
+// Eligible reports whether the Person may review a request for the action
+// raised on behalf of representedUser (empty when the Runtime acts for no
+// one), under the current Policy.
+func (t *Tenant) Eligible(action, representedUser, handle string) bool {
+	ev, ok := t.Evaluate(action)
+	if !ok {
+		return false
+	}
+	for _, req := range ev.Requirements {
+		for _, entry := range req {
+			if entry == RepresentedUser && isRepresentedUser(representedUser, handle) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CanSee reports whether the Person may see a request: as its Represented
+// User, as an eligible Reviewer, or as a Tenant admin.
+func (t *Tenant) CanSee(action, representedUser, handle string) bool {
+	return isRepresentedUser(representedUser, handle) ||
+		t.Eligible(action, representedUser, handle) || t.IsAdmin(handle)
+}
+
+func isRepresentedUser(representedUser, handle string) bool {
+	return representedUser != "" && representedUser == handle
 }
 
 // Runtime returns a Runtime registered to the given Integration.
@@ -163,9 +217,11 @@ var (
 	actionPatRe = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*(\.\*|(\.[A-Za-z0-9_-]+))$`)
 )
 
-// Load reads every *.yaml file in dir, one Tenant per file. The whole Set is
-// rejected if any document is invalid; every problem is reported.
-func Load(dir string) (*Set, error) {
+// Load reads every *.yaml file in dir, one Tenant per file. A Person whose
+// entry names no issuer belongs to deploymentIssuer, the one issuer the
+// deployment trusts. The whole Set is rejected if any document is invalid;
+// every problem is reported.
+func Load(dir, deploymentIssuer string) (*Set, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil {
 		return nil, err
@@ -174,7 +230,7 @@ func Load(dir string) (*Set, error) {
 	if len(files) == 0 {
 		return nil, fmt.Errorf("policy: no *.yaml files in %s", dir)
 	}
-	set := &Set{tenants: map[string]*Tenant{}, byHash: map[[sha256.Size]byte]*Integration{}}
+	set := &Set{tenants: map[string]*Tenant{}, byHash: map[[sha256.Size]byte]*Integration{}, bySubject: map[subjectKey]personRef{}}
 	integrationOwner := map[string]string{}
 	var errs []error
 	for _, f := range files {
@@ -195,6 +251,19 @@ func Load(dir string) (*Set, error) {
 				continue
 			}
 			integrationOwner[id] = t.Slug
+		}
+		for _, h := range sortedKeys(t.people) {
+			p := t.people[h]
+			if p.Issuer == "" {
+				p.Issuer = deploymentIssuer
+				t.people[h] = p
+			}
+			key := subjectKey{p.Issuer, p.Subject}
+			if other, dup := set.bySubject[key]; dup {
+				errs = append(errs, fmt.Errorf("%s: people.%s: subject %q is already a Person in tenant %q", name, h, p.Subject, other.tenant.Slug))
+				continue
+			}
+			set.bySubject[key] = personRef{tenant: t, handle: h}
 		}
 		for id, hashes := range t.hashes {
 			for _, h := range hashes {
@@ -240,6 +309,7 @@ func loadFile(path string) (*Tenant, []error) {
 	t := &Tenant{
 		Slug:         doc.Tenant,
 		people:       map[string]Person{},
+		admins:       map[string]bool{},
 		integrations: map[string]*Integration{},
 		runtimes:     map[string]map[string]*Runtime{},
 		hashes:       map[string][]string{},
@@ -259,6 +329,7 @@ func loadFile(path string) (*Tenant, []error) {
 		if _, ok := t.people[h]; !ok {
 			errs = append(errs, fail("admins: unknown handle %q", h))
 		}
+		t.admins[h] = true
 	}
 
 	for _, id := range sortedKeys(doc.Integrations) {

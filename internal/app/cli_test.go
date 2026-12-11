@@ -84,6 +84,9 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 			"OA_PUBLIC_URL":   "https://approvals.example.test",
 			"OA_POLICY_DIR":   withPolicy(t, map[string]string{"tenant.yaml": household}),
 			"OA_INBOX_ADDR":   "127.0.0.1:0", "OA_API_ADDR": "127.0.0.1:0", "OA_METRICS_ADDR": "127.0.0.1:0",
+			// Discovery waits for the first sign-in, so the issuer need not be up.
+			"OA_OIDC_ISSUER": "https://issuer.example.test", "OA_OIDC_CLIENT_ID": "open-approval",
+			"OA_OIDC_CLIENT_SECRET": "test-secret",
 		}
 	}
 	dbFile := filepath.Join(t.TempDir(), "db-url")
@@ -95,6 +98,25 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 		change func(t *testing.T, env map[string]string)
 		want   string
 	}{
+		"a Person in two Tenants": {
+			func(t *testing.T, env map[string]string) {
+				// One entry names the deployment's issuer, the other leaves it implied.
+				twice := strings.Replace(neighbours, "  carol:\n    subject: carol-subject", "  carol:\n    issuer: https://issuer.example.test\n    subject: alice-subject", 1)
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"household.yaml": household, "neighbours.yaml": twice})
+			},
+			`subject "alice-subject" is already a Person in tenant`},
+		"no OIDC issuer": {
+			func(t *testing.T, env map[string]string) { delete(env, "OA_OIDC_ISSUER") },
+			"OA_OIDC_ISSUER is required"},
+		"no OIDC client secret": {
+			func(t *testing.T, env map[string]string) { delete(env, "OA_OIDC_CLIENT_SECRET") },
+			"OA_OIDC_CLIENT_SECRET (or OA_OIDC_CLIENT_SECRET_FILE) is required"},
+		"idle timeout beyond the absolute one": {
+			func(t *testing.T, env map[string]string) { env["OA_SESSION_IDLE_TIMEOUT"] = "25h" },
+			"OA_SESSION_IDLE_TIMEOUT must not exceed OA_SESSION_ABSOLUTE_TIMEOUT"},
+		"unreadable session timeout": {
+			func(t *testing.T, env map[string]string) { env["OA_SESSION_ABSOLUTE_TIMEOUT"] = "a day" },
+			"OA_SESSION_ABSOLUTE_TIMEOUT must be a positive duration"},
 		"plain http public URL": {
 			func(t *testing.T, env map[string]string) { env["OA_PUBLIC_URL"] = "http://approvals.example.test" },
 			"OA_PUBLIC_URL must use https"},

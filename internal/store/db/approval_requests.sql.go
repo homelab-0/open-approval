@@ -274,6 +274,61 @@ func (q *Queries) InsertApprovalRequest(ctx context.Context, arg InsertApprovalR
 	return i, err
 }
 
+const listTenantPending = `-- name: ListTenantPending :many
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at FROM approval_requests
+WHERE tenant = $1 AND state = 'pending' AND expires_at > $2
+ORDER BY expires_at
+`
+
+type ListTenantPendingParams struct {
+	Tenant string
+	Now    time.Time
+}
+
+func (q *Queries) ListTenantPending(ctx context.Context, arg ListTenantPendingParams) ([]ApprovalRequest, error) {
+	rows, err := q.db.Query(ctx, listTenantPending, arg.Tenant, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ApprovalRequest
+	for rows.Next() {
+		var i ApprovalRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tenant,
+			&i.Integration,
+			&i.RuntimeID,
+			&i.RepresentedUser,
+			&i.ConnectionID,
+			&i.ConnectionLabel,
+			&i.AccountID,
+			&i.AccountVerified,
+			&i.ActionID,
+			&i.ActionTitle,
+			&i.ActionDescription,
+			&i.DeclaredPermission,
+			&i.DeclaredScopes,
+			&i.EffectivePermission,
+			&i.Resource,
+			&i.DigestVersion,
+			&i.Digest,
+			&i.Preview,
+			&i.RequirementCount,
+			&i.State,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockRuntime = `-- name: LockRuntime :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text || E'\x1f' || $2::text, 0))
 `

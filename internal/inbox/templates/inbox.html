@@ -1,0 +1,43 @@
+{{define "pending-head"}}<thead><tr><th>Request</th><th class="hide-sm">Action</th><th>Permission</th><th class="hide-sm">Approvals</th><th class="hide-sm">Expires</th></tr></thead>{{end}}
+
+{{define "row"}}
+<tr id="request-{{.ID}}">
+  <td><span class="t">{{.Title}}</span>
+    <div class="row small muted">{{if .RepresentedUser}}{{template "avatar" .RepresentedUser}}{{end}}<span>{{.RuntimeID}}</span>{{if .RepresentedUser}}<span class="faint">for</span> <span>{{.RepresentedUser}}</span>{{end}}</div></td>
+  <td class="hide-sm"><code>{{.ActionID}}</code><div class="small faint">{{.ConnectionLabel}}</div></td>
+  <td>{{template "permission" .Permission}}</td>
+  <td class="hide-sm muted">{{.Approvals}}/{{.Requirements}}</td>
+  <td class="hide-sm small muted">{{until .ExpiresAt}}</td>
+</tr>{{end}}
+
+{{define "content"}}
+<div class="page-h"><div><h1>Inbox</h1><p>Approval Requests waiting for a person.</p></div></div>
+<div class="stack">
+<section class="card" aria-labelledby="needs-h">
+  <div class="card-h"><h2 id="needs-h">Needs your decision</h2><span class="badge b-brand plain">{{len .Inbox.NeedsYou}}</span></div>
+  {{if .Inbox.NeedsYou}}
+  <table class="table" id="needs">
+    {{template "pending-head"}}
+    <tbody>{{range .Inbox.NeedsYou}}{{template "row" .}}{{end}}</tbody>
+  </table>
+  {{else}}
+  <div class="empty" id="caught-up"><div class="ring">{{icon "check"}}</div><div class="title">You're all caught up</div><div class="small">New requests also arrive as Discord DMs.</div></div>
+  {{end}}
+</section>
+
+<section class="card" aria-labelledby="waiting-h">
+  <div class="card-h"><h2 id="waiting-h">Waiting on others</h2><span class="badge b-neutral plain">{{len .Inbox.Waiting}}</span></div>
+  {{if .Inbox.Waiting}}
+  <table class="table" id="waiting">
+    {{template "pending-head"}}
+    <tbody>{{range .Inbox.Waiting}}{{template "row" .}}{{end}}</tbody>
+  </table>
+  {{else}}<div class="empty small">Nothing is waiting on anyone else.</div>{{end}}
+</section>
+
+<section class="card" aria-labelledby="recent-h">
+  <div class="card-h"><h2 id="recent-h">Recently decided</h2></div>
+  <div class="empty small" id="nothing-decided">Nothing has been decided yet.</div>
+</section>
+</div>
+{{end}}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config is the deployment configuration.
@@ -25,6 +26,23 @@ type Config struct {
 	AutoMigrate          bool
 	MaxPendingPerRuntime int
 	LogLevel             slog.Level
+	OIDC                 OIDC
+	Sessions             Sessions
+}
+
+// OIDC is the deployment's one OpenID Connect issuer and its client.
+type OIDC struct {
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+}
+
+// Sessions bounds how long an inbox session lasts.
+type Sessions struct {
+	// IdleTimeout ends a session not used for this long.
+	IdleTimeout time.Duration
+	// AbsoluteTimeout ends a session this long after sign-in, however busy.
+	AbsoluteTimeout time.Duration
 }
 
 // Defaults for settings that have one.
@@ -34,6 +52,8 @@ const (
 	DefaultAPIAddr              = ":8081"
 	DefaultMetricsAddr          = ":9090"
 	DefaultMaxPendingPerRuntime = 20
+	DefaultSessionIdle          = 8 * time.Hour
+	DefaultSessionAbsolute      = 24 * time.Hour
 )
 
 // Load reads the configuration through getenv. Every problem is reported at
@@ -50,6 +70,24 @@ func Load(getenv func(string) string) (Config, error) {
 		AutoMigrate:          r.boolean("OA_AUTO_MIGRATE", true),
 		MaxPendingPerRuntime: r.positiveInt("OA_MAX_PENDING_PER_RUNTIME", DefaultMaxPendingPerRuntime),
 		LogLevel:             r.level("OA_LOG_LEVEL"),
+		OIDC: OIDC{
+			Issuer:       r.str("OA_OIDC_ISSUER", ""),
+			ClientID:     r.str("OA_OIDC_CLIENT_ID", ""),
+			ClientSecret: r.secret("OA_OIDC_CLIENT_SECRET", true),
+		},
+		Sessions: Sessions{
+			IdleTimeout:     r.duration("OA_SESSION_IDLE_TIMEOUT", DefaultSessionIdle),
+			AbsoluteTimeout: r.duration("OA_SESSION_ABSOLUTE_TIMEOUT", DefaultSessionAbsolute),
+		},
+	}
+	if c.OIDC.Issuer == "" {
+		r.fail("OA_OIDC_ISSUER is required")
+	}
+	if c.OIDC.ClientID == "" {
+		r.fail("OA_OIDC_CLIENT_ID is required")
+	}
+	if c.Sessions.IdleTimeout > c.Sessions.AbsoluteTimeout {
+		r.fail("OA_SESSION_IDLE_TIMEOUT must not exceed OA_SESSION_ABSOLUTE_TIMEOUT")
 	}
 	c.PublicURL = r.publicURL("OA_PUBLIC_URL", c.InsecureDev)
 	if len(r.errs) > 0 {
@@ -152,6 +190,19 @@ func (r *reader) positiveInt(key string, def int) int {
 		r.fail("%s must be a positive integer, got %q", key, v)
 	}
 	return n
+}
+
+func (r *reader) duration(key string, def time.Duration) time.Duration {
+	v := strings.TrimSpace(r.getenv(key))
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		r.fail("%s must be a positive duration such as 8h, got %q", key, v)
+		return def
+	}
+	return d
 }
 
 func (r *reader) level(key string) slog.Level {

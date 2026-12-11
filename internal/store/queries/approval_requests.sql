@@ -38,3 +38,8 @@ RETURNING *;
 -- name: GetApprovalRequest :one
 SELECT * FROM approval_requests
 WHERE id = @id AND integration = @integration;
+
+-- name: ListTenantPending :many
+SELECT * FROM approval_requests
+WHERE tenant = @tenant AND state = 'pending' AND expires_at > @now
+ORDER BY expires_at;
