@@ -66,13 +66,13 @@ const (
 )
 
 // Permission is how much an action may change provider state.
-type Permission string
+type Permission = policy.Permission
 
 // Permission levels, in rising order.
 const (
-	Read        Permission = "read"
-	Write       Permission = "write"
-	Destructive Permission = "destructive"
+	Read        = policy.Read
+	Write       = policy.Write
+	Destructive = policy.Destructive
 )
 
 // Invocation is the one concrete call an Integration is about to dispatch.
@@ -83,6 +83,9 @@ type Invocation struct {
 	Action     Action
 	Resource   *string
 	Preview    []PreviewEntry
+	// SuggestedShape is the Grant shape the Requester suggests, if any:
+	// advice to Reviewers, who may choose any shape the Policy allows.
+	SuggestedShape *Shape
 }
 
 // Digest identifies the Invocation's canonical form, computed by the Integration.
@@ -137,9 +140,6 @@ type Options struct {
 	// write's Outcome.
 	ClaimWindow time.Duration
 }
-
-// DefaultPendingLifetime is how long an Approval Request waits for Decisions.
-const DefaultPendingLifetime = time.Hour
 
 // Service is the approval core.
 type Service struct {
@@ -257,10 +257,9 @@ func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt)
 	if err != nil {
 		return nil, err
 	}
-	perm := EffectivePermission(a.inv.Action.DeclaredPermission)
 	out := grants[:0]
 	for _, g := range grants {
-		if covers(g, a.inv, perm) {
+		if covers(g, a.inv, a.perm) {
 			out = append(out, g)
 		}
 	}
@@ -276,7 +275,7 @@ func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth
 		return auth, false, err
 	}
 	for _, g := range grants {
-		perm := EffectivePermission(a.inv.Action.DeclaredPermission)
+		perm := a.perm
 		if g.Digest != nil {
 			// An exact Grant authorizes the very Invocation approved, at the
 			// Permission it was approved at, however it is declared now.
@@ -330,7 +329,7 @@ func covers(g db.Grant, inv Invocation, perm Permission) bool {
 	case g.AccountID != inv.Connection.Account.ID,
 		!actionMatches(g.ActionPattern, inv.Action.ID),
 		deref(g.Resource) != deref(inv.Resource),
-		rank(perm) > rank(Permission(g.Ceiling)):
+		perm.Rank() > Permission(g.Ceiling).Rank():
 		return false
 	case g.Digest != nil:
 		return int(*g.DigestVersion) == inv.Digest.Version && *g.Digest == inv.Digest.Value
@@ -345,17 +344,6 @@ func actionMatches(pattern, action string) bool {
 		return strings.HasPrefix(action, prefix)
 	}
 	return pattern == action
-}
-
-// rank orders Permissions: read < write < destructive.
-func rank(p Permission) int {
-	switch p {
-	case Read:
-		return 0
-	case Write:
-		return 1
-	}
-	return 2
 }
 
 // OpenRequest opens an Approval Request for the Invocation, or returns the
@@ -389,14 +377,18 @@ func (s *Service) OpenRequest(ctx context.Context, integ *policy.Integration, in
 type attempt struct {
 	integ *policy.Integration
 	inv   Invocation
+	// perm is the Invocation's effective Permission under the Tenant's Policy.
+	perm Permission
 	// rt is nil when the Runtime is not registered to the Integration.
 	rt  *policy.Runtime
 	now time.Time
 	// requirements counts the Review Requirements the Policy sets.
 	requirements int
-	req          *Request
-	created      bool
-	refusal      *Refusal
+	// bound is the widest Grant the Policy allows for the Invocation.
+	bound   policy.Bound
+	req     *Request
+	created bool
+	refusal *Refusal
 }
 
 // admit resolves the Invocation's Runtime, takes its lock and evaluates the
@@ -404,7 +396,8 @@ type attempt struct {
 // error, so the caller can record it in the same transaction and commit.
 func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integration, inv Invocation) (*attempt, error) {
 	tenant := integ.Tenant
-	a := &attempt{integ: integ, inv: inv}
+	a := &attempt{integ: integ, inv: inv,
+		perm: tenant.EffectivePermission(integ.ID, inv.Action.ID, inv.Action.DeclaredPermission)}
 	refuse := func(code Code, detail string) (*attempt, error) {
 		a.refusal = &Refusal{Code: code, Detail: detail, Request: a.req}
 		return a, nil
@@ -427,7 +420,7 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	if !matched {
 		return refuse(CodeNoMatchingRule, "No Policy rule allows this action.")
 	}
-	a.requirements = len(ev.Requirements)
+	a.requirements, a.bound = len(ev.Requirements), ev.Bound
 	return a, nil
 }
 
@@ -482,7 +475,7 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 	if pending >= int64(s.opts.MaxPendingPerRuntime) {
 		return refuse(CodeTooManyPending, fmt.Sprintf("This Runtime already has %d pending Approval Requests.", pending))
 	}
-	row, err := q.InsertApprovalRequest(ctx, insertParams(integ, rt, inv, a.requirements, a.now))
+	row, err := q.InsertApprovalRequest(ctx, insertParams(a))
 	if err != nil {
 		return err
 	}
@@ -512,7 +505,7 @@ func (a *attempt) event(typ audit.EventType) audit.Event {
 			Connection: a.inv.Connection.ID,
 			Account:    a.inv.Connection.Account.ID,
 			Action:     a.inv.Action.ID,
-			Permission: string(EffectivePermission(a.inv.Action.DeclaredPermission)),
+			Permission: string(a.perm),
 		},
 		Digest: &audit.Digest{Version: a.inv.Digest.Version, Value: a.inv.Digest.Value},
 	}
@@ -590,16 +583,8 @@ func requestEvent(row db.ApprovalRequest, typ audit.EventType, now time.Time, ac
 	return ev
 }
 
-// EffectivePermission is the declared level, or destructive when the
-// Integration declared none. Floors arrive with Policy floors.
-func EffectivePermission(declared *Permission) Permission {
-	if declared == nil {
-		return Destructive
-	}
-	return *declared
-}
-
-func insertParams(integ *policy.Integration, rt *policy.Runtime, inv Invocation, requirements int, now time.Time) db.InsertApprovalRequestParams {
+func insertParams(a *attempt) db.InsertApprovalRequestParams {
+	integ, rt, inv := a.integ, a.rt, a.inv
 	var person *string
 	if rt.Person != "" {
 		person = &rt.Person
@@ -633,14 +618,15 @@ func insertParams(integ *policy.Integration, rt *policy.Runtime, inv Invocation,
 		ActionDescription:   inv.Action.Description,
 		DeclaredPermission:  declared,
 		DeclaredScopes:      scopes,
-		EffectivePermission: string(EffectivePermission(inv.Action.DeclaredPermission)),
+		SuggestedShape:      (*string)(inv.SuggestedShape),
+		EffectivePermission: string(a.perm),
 		Resource:            inv.Resource,
 		DigestVersion:       int32(inv.Digest.Version), //nolint:gosec // the contract allows only version 1
 		Digest:              inv.Digest.Value,
 		Preview:             previewJSON,
-		RequirementCount:    int32(requirements), //nolint:gosec // bounded by the Policy document
-		CreatedAt:           now,
-		ExpiresAt:           now.Add(DefaultPendingLifetime),
+		RequirementCount:    int32(a.requirements), //nolint:gosec // bounded by the Policy document
+		CreatedAt:           a.now,
+		ExpiresAt:           a.now.Add(a.bound.PendingLifetime),
 		PolicyVersion:       policyVersion(integ.Tenant),
 	}
 }

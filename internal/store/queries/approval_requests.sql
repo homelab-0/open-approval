@@ -23,13 +23,13 @@ WHERE integration = @integration AND runtime_id = @runtime_id AND state = 'pendi
 INSERT INTO approval_requests (
     id, tenant, integration, runtime_id, represented_user,
     connection_id, connection_label, account_id, account_verified,
-    action_id, action_title, action_description, declared_permission, declared_scopes,
+    action_id, action_title, action_description, declared_permission, declared_scopes, suggested_shape,
     effective_permission, resource, digest_version, digest, preview,
     requirement_count, state, created_at, expires_at, policy_version
 ) VALUES (
     @id, @tenant, @integration, @runtime_id, @represented_user,
     @connection_id, @connection_label, @account_id, @account_verified,
-    @action_id, @action_title, @action_description, @declared_permission, @declared_scopes,
+    @action_id, @action_title, @action_description, @declared_permission, @declared_scopes, @suggested_shape,
     @effective_permission, @resource, @digest_version, @digest, @preview,
     @requirement_count, 'pending', @created_at, @expires_at, @policy_version
 )

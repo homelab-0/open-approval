@@ -36,6 +36,7 @@ type ApprovalRequest struct {
 	ExpiresAt           time.Time
 	DecidedAt           *time.Time
 	PolicyVersion       *int64
+	SuggestedShape      *string
 }
 
 type AuditEvent struct {

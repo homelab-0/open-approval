@@ -195,6 +195,11 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 .choice:has(input:checked) { border-color: var(--brand-solid); background: var(--brand-50); box-shadow: 0 0 0 3px var(--brand-ring); }
 .choice .t { font-weight: 600; }
 .choice .d { display: block; margin-top: 4px; color: var(--text-2); font-size: 13px; }
+.choice:has(input:disabled) { cursor: not-allowed; background: var(--surface-2); }
+.choice:has(input:disabled) .t, .choice:has(input:disabled) .d:first-of-type { opacity: .55; }
+.choices { display: grid; gap: 8px; }
+.pickers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.pickers select { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; }
 .card-b > p + * { margin-top: 12px; }
 .card-b > p { margin: 0; }
 .card-b > p + p { margin-top: 6px; }

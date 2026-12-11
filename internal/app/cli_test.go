@@ -130,6 +130,42 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 				again := strings.ReplaceAll(strings.Replace(neighbours, "tenant: neighbours", "tenant: household", 1), "carol", "dave")
 				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"a.yaml": household, "b.yaml": again})
 			}, `b.yaml: tenant "household" is defined twice`},
+		"a malformed floor level": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withFloors("  fakecrm.contacts.update: dangerous\n")})
+			}, `floors.fakecrm.contacts.update: invalid Permission "dangerous"`},
+		"a malformed floor pattern": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withFloors("  fakecrm: write\n")})
+			}, `floors: invalid action pattern "fakecrm"`},
+		"a floor for an unknown Integration": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withFloors("  integration:backup: write\n")})
+			}, `floors: unknown integration "backup"`},
+		"a malformed max_ceiling": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    max_ceiling: admin\n")})
+			}, `rules[0].max_ceiling: invalid Permission "admin"`},
+		"an unknown max_shape": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    max_shape: forever\n")})
+			}, `rules[0].max_shape: invalid shape "forever"`},
+		"an unreadable lifetime": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    one_time_lifetime: a while\n")})
+			}, `rules[0].one_time_lifetime: invalid lifetime "a while"`},
+		"a pending lifetime above 24 h": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    pending_lifetime: 25h\n")})
+			}, `rules[0].pending_lifetime: 25h is above the hard maximum of 24h`},
+		"a one-time lifetime above 24 h": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    one_time_lifetime: 2d\n")})
+			}, `rules[0].one_time_lifetime: 2d is above the hard maximum of 24h`},
+		"a reusable lifetime above 7 d": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRule("    reusable_lifetime: 169h\n")})
+			}, `rules[0].reusable_lifetime: 169h is above the hard maximum of 7d`},
 		"no OIDC issuer": {
 			func(t *testing.T, env map[string]string) { delete(env, "OA_OIDC_ISSUER") },
 			"OA_OIDC_ISSUER is required"},

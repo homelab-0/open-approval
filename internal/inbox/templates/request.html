@@ -1,4 +1,4 @@
-{{define "content"}}{{$life := .Lifetime}}{{with .Request}}
+{{define "content"}}{{with .Request}}{{$r := .}}
 <a class="crumb" href="/">{{icon "back"}}Inbox</a>
 <div class="page-h"><div>
   <div class="row wrap"><span class="badge b-{{.State}}" id="state">{{stateLabel .State}}</span>{{template "permission" .Permission}}<span class="faint small mono" id="request-id">{{.ID}}</span></div>
@@ -45,9 +45,17 @@
       <div class="card-h"><h2 id="decision-h">Your decision</h2></div>
       <div class="card-b">
         <p class="small muted">What should {{.RuntimeID}} be allowed to do?</p>
-        <label class="choice"><input type="radio" name="shape" value="exact" checked>
-          <span class="row wrap"><span class="t">Just this call</span><span class="badge b-brand plain">default</span></span>
-          <span class="d">This exact call, once, within {{$life}}.</span></label>
+        <div class="choices">
+        {{range .Offers}}{{$o := .}}<label class="choice"><input type="radio" name="shape" value="{{.Card}}" id="shape-{{.Card}}"{{if eq .Card "exact"}} checked{{end}}{{if .Reason}} disabled{{end}}>
+          <span class="row wrap"><span class="t">{{cardTitle .Card}}</span>{{if eq .Card "exact"}}<span class="badge b-brand plain">default</span>{{end}}{{if .Suggested}}<span class="badge b-neutral plain" id="suggested-{{.Card}}">suggested</span>{{end}}</span>
+          <span class="d">{{if eq .Card "exact"}}This exact call, once.{{else if eq .Card "named-once"}}<code>{{$r.ActionID}}</code> with any input, once.{{else if eq .Card "named-reusable"}}<code>{{$r.ActionID}}</code> with any input, as often as needed.{{else}}Any <code>{{service $r.ActionID}}</code> action, up to a Permission.{{end}}</span>
+          {{if .Reason}}<span class="d" id="reason-{{.Card}}">{{.Reason}}</span>{{else}}
+          <span class="pickers">
+            <select name="lifetime-{{.Card}}" id="lifetime-{{.Card}}" aria-label="How long">{{range .Lifetimes}}<option value="{{.}}"{{if eq . $o.DefaultLifetime}} selected{{end}}>for {{span .}}</option>{{end}}</select>
+            {{if .Ceilings}}<select name="ceiling" id="ceiling" aria-label="Permission ceiling">{{range $i, $p := .Ceilings}}<option value="{{$p}}"{{if eq $i 0}} selected{{end}}>up to {{$p}}</option>{{end}}</select>{{end}}
+          </span>{{end}}</label>
+        {{end}}
+        </div>
       </div>
       <div class="actions">
         <button class="btn btn-primary" type="submit" name="verdict" value="approve" id="approve">{{icon "check"}}Approve</button>
@@ -57,7 +65,7 @@
   {{else}}
     <div class="card-h"><h2 id="decision-h">Decision</h2></div>
     <div class="card-b" id="decision-state">
-      {{if .Grant}}<p>Approved for <b>just this call</b>.</p><p class="small muted" id="grant">Grant {{.Grant.State}}{{if eq .Grant.State "active"}}, expires {{until .Grant.ExpiresAt}}{{end}}.{{with .Grant.PolicyVersion}} Issued under Policy version <span id="grant-policy-version">{{.}}</span>.{{end}}</p>
+      {{if .Grant}}<p>Approved for <b id="grant-shape">{{shapeLabel .Grant.Shape}}</b>.</p><p class="small muted" id="grant">Grant {{.Grant.State}}{{if eq .Grant.State "active"}}, expires {{until .Grant.ExpiresAt}}{{end}}.{{with .Grant.PolicyVersion}} Issued under Policy version <span id="grant-policy-version">{{.}}</span>.{{end}}</p>
       {{else if eq .State "pending"}}<p class="muted">{{if .Decisions}}Waiting on the other Reviewers.{{else}}Waiting on a Reviewer. You can't decide this one.{{end}}</p>
       {{else}}<p><span class="badge b-{{.State}}">{{stateLabel .State}}</span></p>{{end}}
     </div>

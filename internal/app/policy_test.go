@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -469,13 +470,27 @@ func withIntegration(doc, id, token string) string {
 func TestPolicy_AnUpgradeBindsIntegrationsToTheTenantOfTheirStoredRequests(t *testing.T) {
 	oa := oatest.Start(t, household, oatest.WithPolicyFile("neighbours.yaml", neighbours))
 	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
-	// Take the database back to before Integrations were bound to Tenants.
-	migration, err := os.ReadFile("../store/migrations/00005_policy_versions.sql")
+	// Take the database back to before Integrations were bound to Tenants:
+	// migration 5 and every one after it, newest first.
+	migrations, err := filepath.Glob("../store/migrations/*.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, down, _ := strings.Cut(string(migration), "-- +goose Down")
-	if err := oa.AsDatabaseAdmin(down + "; DELETE FROM goose_db_version WHERE version_id = 5"); err != nil {
+	slices.Reverse(migrations)
+	for _, m := range migrations {
+		if filepath.Base(m) < "00005" {
+			break
+		}
+		raw, err := os.ReadFile(m) //nolint:gosec // the repository's own migrations
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, down, _ := strings.Cut(string(raw), "-- +goose Down")
+		if err := oa.AsDatabaseAdmin(down); err != nil {
+			t.Fatalf("%s down: %v", m, err)
+		}
+	}
+	if err := oa.AsDatabaseAdmin(`DELETE FROM goose_db_version WHERE version_id >= 5`); err != nil {
 		t.Fatal(err)
 	}
 
