@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -11,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/net/html"
 
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
+	"github.com/homelab-0/open-approval/internal/testsupport/pgtest"
 )
 
 func sha256Hex(s string) string {
@@ -456,4 +459,83 @@ func TestPolicy_ARestartCannotMoveAnIntegration(t *testing.T) {
 	if code != 1 || !strings.Contains(stderr, `integration "gateway" belongs to tenant "household"`) {
 		t.Fatalf("serve with a moved Integration: exit %d\n%s", code, stderr)
 	}
+}
+
+// withIntegration adds an Integration to a Policy document.
+func withIntegration(doc, id, token string) string {
+	return strings.Replace(doc, "integrations:\n", fmt.Sprintf("integrations:\n  %s:\n    token_sha256: [%q]\n", id, oatest.Hash(token)), 1)
+}
+
+func TestPolicy_AnUpgradeBindsIntegrationsToTheTenantOfTheirStoredRequests(t *testing.T) {
+	oa := oatest.Start(t, household, oatest.WithPolicyFile("neighbours.yaml", neighbours))
+	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	// Take the database back to before Integrations were bound to Tenants.
+	migration, err := os.ReadFile("../store/migrations/00005_policy_versions.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, down, _ := strings.Cut(string(migration), "-- +goose Down")
+	if err := oa.AsDatabaseAdmin(down + "; DELETE FROM goose_db_version WHERE version_id = 5"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The upgraded service starts with the gateway given to the neighbours.
+	env := oatest.Env(t, "", oatest.WithDatabase(oa.DatabaseURL),
+		oatest.WithEnv("OA_MIGRATION_DATABASE_URL", pgtest.OwnerURL(t, oa.DatabaseURL)),
+		oatest.WithPolicyFile("neighbours.yaml", withIntegration(neighbours, "gateway", "oai_test-new-neighbours-token-0123")),
+		oatest.WithPolicyFile("household.yaml", strings.ReplaceAll(household, "gateway", "household-gateway")))
+	code, _, stderr := run(t, env, "serve")
+	if code != 1 || !strings.Contains(stderr, `integration "gateway" belongs to tenant "household"`) {
+		t.Fatalf("serve with a moved Integration: exit %d\n%s", code, stderr)
+	}
+}
+
+func TestPolicy_ConcurrentReplicasBindAnIntegrationToOneTenant(t *testing.T) {
+	cm := newConfigMap(t, map[string]string{"household.yaml": household, "neighbours.yaml": neighbours})
+	oa := oatest.Start(t, "", oatest.WithEnv("OA_POLICY_DIR", cm.dir), reloading())
+	ctx := context.Background()
+	// Another replica is binding a new Integration to the neighbours.
+	other, err := pgx.Connect(ctx, pgtest.SuperuserURL(t, oa.DatabaseURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close(ctx) //nolint:errcheck // a test connection
+	tx, err := other.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO integration_tenants VALUES ('shared-gateway', 'neighbours', now())`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Meanwhile this replica loads, in one swap, the household with the same
+	// new id and an edit for the neighbours.
+	cm.update(map[string]string{
+		"household.yaml":  withIntegration(household, "shared-gateway", "oai_test-shared-token-0123456789ab"),
+		"neighbours.yaml": strings.Replace(neighbours, "people:\n", "people:\n  dave:\n    subject: dave-subject\n", 1),
+	})
+	waitFor(t, func() bool {
+		var waiting bool
+		// pg_stat_activity is a snapshot for the whole transaction; take a fresh one.
+		_ = other.QueryRow(ctx, `SELECT pg_stat_clear_snapshot()::text`).Scan(new(string))
+		_ = other.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%integration_tenants%')`).Scan(&waiting)
+		return waiting
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
+	ev := eventsOfType(oa.AuditEvents(), "policy.rejected")[0]
+	if ev["tenant"] != "household" || !strings.Contains(ev["reason"].(string), `integration "shared-gateway" belongs to tenant "neighbours"`) {
+		t.Errorf("policy.rejected = %v", ev)
+	}
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 3 })
+	for _, ev := range eventsOfType(oa.AuditEvents(), "policy.loaded") {
+		if ev["tenant"] == "household" && ev["policy_version"] != float64(1) {
+			t.Errorf("the household's edit was put in force anyway: %v", ev)
+		}
+	}
+	// The household keeps its last good version beside the neighbours' edit.
+	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
 }

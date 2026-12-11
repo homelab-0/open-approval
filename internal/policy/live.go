@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -62,15 +63,7 @@ const keepingInForce = "; keeping the Policy in force"
 func NewLive(ctx context.Context, set *Set, opts LiveOptions) (*Live, error) {
 	l := &Live{opts: opts, logged: map[string]string{}}
 	for _, slug := range sortedKeys(set.tenants) {
-		t := set.tenants[slug]
-		moved, err := l.movedIntegrations(ctx, t)
-		if err == nil && len(moved) > 0 {
-			err = errors.Join(moved...)
-		}
-		if err == nil {
-			err = l.record(ctx, t)
-		}
-		if err != nil {
+		if err := l.record(ctx, set.tenants[slug]); err != nil {
 			return nil, err
 		}
 	}
@@ -135,12 +128,6 @@ func (l *Live) reload(ctx context.Context) {
 		if len(errs) == 0 && p != nil && t.Slug != p.Slug {
 			errs = []error{fmt.Errorf("%s: tenant %q can't become %q while running; restart to rename it", filepath.Base(f), p.Slug, t.Slug)}
 		}
-		if len(errs) == 0 {
-			if errs, err = l.movedIntegrations(ctx, t); err != nil {
-				l.opts.Log.Error("policy reload failed"+keepingInForce, "error", err.Error())
-				return
-			}
-		}
 		if len(errs) > 0 {
 			l.reject(ctx, f, hash, errs, p)
 			keep(f)
@@ -172,19 +159,45 @@ func (l *Live) reload(ctx context.Context) {
 		}
 		return movedFrom[t.Slug]
 	}
-	set, loaded := l.assembleChanges(ctx, unchanged, changed, lastGood)
-	if len(loaded) == 0 {
-		return
-	}
-	for _, t := range loaded {
-		if err := l.record(ctx, t); err != nil {
+	for {
+		set, loaded := l.assembleChanges(ctx, unchanged, changed, lastGood)
+		if len(loaded) == 0 {
+			return
+		}
+		moved, err := l.recordAll(ctx, loaded)
+		var m movedError
+		switch {
+		case errors.As(err, &m):
+			// Another Tenant took one of its Integrations first.
+			p := lastGood(moved)
+			l.reject(ctx, moved.version.Source, moved.version.Hash, m, p)
+			if p != nil {
+				unchanged = append(unchanged, p)
+			}
+			changed = slices.DeleteFunc(loaded, func(t *Tenant) bool { return t == moved })
+			continue
+		case err != nil:
 			l.opts.Log.Error("policy reload failed"+keepingInForce, "error", err.Error())
 			return
 		}
-		delete(l.logged, t.version.Source)
-		l.opts.Log.Info("policy loaded", "tenant", t.Slug, "version", t.version.Number, "source", t.version.Source)
+		for _, t := range loaded {
+			delete(l.logged, t.version.Source)
+			l.opts.Log.Info("policy loaded", "tenant", t.Slug, "version", t.version.Number, "source", t.version.Source)
+		}
+		l.cur.Store(set)
+		return
 	}
-	l.cur.Store(set)
+}
+
+// recordAll records each Tenant in turn, stopping at the first that fails.
+// Recording a Tenant again changes nothing, so they can be retried.
+func (l *Live) recordAll(ctx context.Context, tenants []*Tenant) (*Tenant, error) {
+	for _, t := range tenants {
+		if err := l.record(ctx, t); err != nil {
+			return t, err
+		}
+	}
+	return nil, nil
 }
 
 // assembleChanges builds a Set from the unchanged Tenants and the changed
@@ -256,22 +269,11 @@ func (l *Live) reject(ctx context.Context, source, hash string, errs []error, pr
 	}
 }
 
-// movedIntegrations reports each of the Tenant's Integrations that already
-// belongs to another Tenant.
-func (l *Live) movedIntegrations(ctx context.Context, t *Tenant) ([]error, error) {
-	rows, err := db.New(l.opts.Pool).IntegrationTenants(ctx, sortedKeys(t.integrations))
-	if err != nil {
-		return nil, err
-	}
-	var errs []error
-	for _, r := range rows {
-		if r.Tenant != t.Slug {
-			errs = append(errs, fmt.Errorf("%s: integration %q belongs to tenant %q; an Integration never moves to another Tenant",
-				filepath.Base(t.version.Source), r.Integration, r.Tenant))
-		}
-	}
-	return errs, nil
-}
+// movedError lists a Tenant's Integrations that already belong to another
+// Tenant: the Policy that moves them is rejected.
+type movedError []error
+
+func (m movedError) Error() string { return errors.Join(m...).Error() }
 
 // flatten lists every Tenant's problems, in source order.
 func flatten(m map[string][]error) []error {
@@ -288,8 +290,10 @@ func hashOf(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// record numbers the Tenant's document: the version already stored for it,
-// or the next one, recorded as policy.loaded.
+// record binds the Tenant's Integrations to it and numbers its document:
+// the version already stored for it, or the next one, recorded as
+// policy.loaded. It returns a movedError, and stores nothing, if another
+// Tenant already has one of its Integrations.
 func (l *Live) record(ctx context.Context, t *Tenant) error {
 	v := &t.version
 	return store.BeginFunc(ctx, l.opts.Pool, func(tx pgx.Tx) error {
@@ -297,10 +301,19 @@ func (l *Live) record(ctx context.Context, t *Tenant) error {
 		if err := q.LockPolicyTenant(ctx, t.Slug); err != nil {
 			return err
 		}
+		var moved movedError
 		for _, id := range sortedKeys(t.integrations) {
-			if err := q.BindIntegration(ctx, db.BindIntegrationParams{Integration: id, Tenant: t.Slug, BoundAt: l.opts.Clock.Now()}); err != nil {
+			owner, err := q.BindIntegration(ctx, db.BindIntegrationParams{Integration: id, Tenant: t.Slug, BoundAt: l.opts.Clock.Now()})
+			if err != nil {
 				return err
 			}
+			if owner != t.Slug {
+				moved = append(moved, fmt.Errorf("%s: integration %q belongs to tenant %q; an Integration never moves to another Tenant",
+					filepath.Base(v.Source), id, owner))
+			}
+		}
+		if moved != nil {
+			return moved
 		}
 		row, err := q.FindPolicyVersion(ctx, db.FindPolicyVersionParams{Tenant: t.Slug, Hash: v.Hash})
 		if err == nil {

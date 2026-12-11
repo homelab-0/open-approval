@@ -45,6 +45,18 @@ CREATE TABLE integration_tenants (
     bound_at    timestamptz NOT NULL
 );
 
+-- An Integration with stored records belongs to the Tenant of its earliest.
+INSERT INTO integration_tenants (integration, tenant, bound_at)
+SELECT DISTINCT ON (integration) integration, tenant, at
+FROM (
+    SELECT integration, tenant, created_at AS at FROM approval_requests
+    UNION ALL
+    SELECT integration, tenant, issued_at FROM grants
+    UNION ALL
+    SELECT integration, tenant, authorized_at FROM authorizations
+) AS records
+ORDER BY integration, at;
+
 -- The Policy version in force when each was created, for audit. Rows from
 -- before versions were recorded have none.
 ALTER TABLE approval_requests ADD COLUMN policy_version bigint;

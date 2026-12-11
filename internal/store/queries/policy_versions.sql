@@ -18,11 +18,11 @@ INSERT INTO policy_rejections (source, hash, rejected_at)
 VALUES (@source, @hash, @rejected_at)
 ON CONFLICT (source, hash) DO NOTHING;
 
--- name: IntegrationTenants :many
-SELECT * FROM integration_tenants WHERE integration = ANY(@integrations::text[]);
-
--- name: BindIntegration :exec
--- Binds an Integration to its first Tenant; a later binding changes nothing.
+-- name: BindIntegration :one
+-- Binds an Integration to its first Tenant and returns the Tenant it belongs
+-- to. A concurrent binding of the same Integration waits for the other to
+-- commit or roll back, so exactly one Tenant wins.
 INSERT INTO integration_tenants (integration, tenant, bound_at)
 VALUES (@integration, @tenant, @bound_at)
-ON CONFLICT (integration) DO NOTHING;
+ON CONFLICT (integration) DO UPDATE SET tenant = integration_tenants.tenant
+RETURNING tenant;
