@@ -13,7 +13,7 @@ import (
 )
 
 const activeGrants = `-- name: ActiveGrants :many
-SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at FROM grants
+SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version FROM grants
 WHERE integration = $1 AND runtime_id = $2
   AND connection_id = $3
   AND state = 'active' AND expires_at > $4
@@ -63,6 +63,7 @@ func (q *Queries) ActiveGrants(ctx context.Context, arg ActiveGrantsParams) ([]G
 			&i.IssuedAt,
 			&i.ExpiresAt,
 			&i.ConsumedAt,
+			&i.PolicyVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -95,7 +96,7 @@ func (q *Queries) ConsumeGrant(ctx context.Context, arg ConsumeGrantParams) (uui
 }
 
 const getGrant = `-- name: GetGrant :one
-SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at FROM grants WHERE id = $1
+SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version FROM grants WHERE id = $1
 `
 
 func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
@@ -121,6 +122,7 @@ func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
 		&i.IssuedAt,
 		&i.ExpiresAt,
 		&i.ConsumedAt,
+		&i.PolicyVersion,
 	)
 	return i, err
 }

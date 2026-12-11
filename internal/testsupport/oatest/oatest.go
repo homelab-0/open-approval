@@ -317,6 +317,7 @@ func (b *SyncBuffer) String() string {
 func (i *Instance) AuditEvents() []map[string]any {
 	i.t.Helper()
 	conn := i.connect(i.DatabaseURL)
+	defer conn.Close(context.Background()) //nolint:errcheck // a test helper's read-only connection
 	rows, err := conn.Query(context.Background(), "SELECT event FROM audit_events ORDER BY tenant, seq")
 	if err != nil {
 		i.t.Fatal(err)
@@ -341,6 +342,7 @@ type ChainLink struct {
 func (i *Instance) AuditChain() []ChainLink {
 	i.t.Helper()
 	conn := i.connect(i.DatabaseURL)
+	defer conn.Close(context.Background()) //nolint:errcheck // a test helper's read-only connection
 	rows, err := conn.Query(context.Background(), "SELECT tenant, seq, event, prev_hash, hash FROM audit_events ORDER BY tenant, seq")
 	if err != nil {
 		i.t.Fatal(err)
@@ -356,24 +358,27 @@ func (i *Instance) AuditChain() []ChainLink {
 // bypass the service's privileges, as an attacker with the database would.
 func (i *Instance) AsDatabaseAdmin(sql string, args ...any) error {
 	i.t.Helper()
-	_, err := i.connect(pgtest.SuperuserURL(i.t, i.DatabaseURL)).Exec(context.Background(), sql, args...)
+	conn := i.connect(pgtest.SuperuserURL(i.t, i.DatabaseURL))
+	defer conn.Close(context.Background()) //nolint:errcheck // nothing to do about it in a test
+	_, err := conn.Exec(context.Background(), sql, args...)
 	return err
 }
 
 // AsService runs SQL with the service's own database role.
 func (i *Instance) AsService(sql string, args ...any) error {
 	i.t.Helper()
-	_, err := i.connect(i.DatabaseURL).Exec(context.Background(), sql, args...)
+	conn := i.connect(i.DatabaseURL)
+	defer conn.Close(context.Background()) //nolint:errcheck // nothing to do about it in a test
+	_, err := conn.Exec(context.Background(), sql, args...)
 	return err
 }
 
-// connect opens a connection that closes when the test ends.
+// connect opens a connection; the caller closes it.
 func (i *Instance) connect(url string) *pgx.Conn {
 	i.t.Helper()
 	conn, err := pgx.Connect(context.Background(), url)
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	i.t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
 }

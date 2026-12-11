@@ -10,8 +10,8 @@ SELECT * FROM approval_requests
 WHERE id = @id AND tenant = @tenant;
 
 -- name: InsertDecision :one
-INSERT INTO decisions (id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at)
-VALUES (@id, @approval_request_id, @tenant, @reviewer, @verdict, @shape, @via, @decided_at)
+INSERT INTO decisions (id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version)
+VALUES (@id, @approval_request_id, @tenant, @reviewer, @verdict, @shape, @via, @decided_at, @policy_version)
 RETURNING *;
 
 -- name: ListDecisions :many
@@ -29,11 +29,11 @@ WHERE id = @id AND state = 'pending';
 INSERT INTO grants (
     id, tenant, integration, runtime_id, represented_user, approval_request_id,
     shape, connection_id, account_id, action_pattern, resource, ceiling,
-    digest_version, digest, one_time, state, issued_at, expires_at
+    digest_version, digest, one_time, state, issued_at, expires_at, policy_version
 ) VALUES (
     @id, @tenant, @integration, @runtime_id, @represented_user, @approval_request_id,
     @shape, @connection_id, @account_id, @action_pattern, @resource, @ceiling,
-    @digest_version, @digest, @one_time, 'active', @issued_at, @expires_at
+    @digest_version, @digest, @one_time, 'active', @issued_at, @expires_at, @policy_version
 )
 RETURNING *;
 

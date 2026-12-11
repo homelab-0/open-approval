@@ -25,13 +25,13 @@ INSERT INTO approval_requests (
     connection_id, connection_label, account_id, account_verified,
     action_id, action_title, action_description, declared_permission, declared_scopes,
     effective_permission, resource, digest_version, digest, preview,
-    requirement_count, state, created_at, expires_at
+    requirement_count, state, created_at, expires_at, policy_version
 ) VALUES (
     @id, @tenant, @integration, @runtime_id, @represented_user,
     @connection_id, @connection_label, @account_id, @account_verified,
     @action_id, @action_title, @action_description, @declared_permission, @declared_scopes,
     @effective_permission, @resource, @digest_version, @digest, @preview,
-    @requirement_count, 'pending', @created_at, @expires_at
+    @requirement_count, 'pending', @created_at, @expires_at, @policy_version
 )
 RETURNING *;
 

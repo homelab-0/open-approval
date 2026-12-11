@@ -253,7 +253,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := s.Clock.Now()
-	tenant, person, known := s.Policies.PersonBySubject(idt.Issuer, idt.Subject)
+	tenant, person, known := s.Policies.Current().PersonBySubject(idt.Issuer, idt.Subject)
 	token, hash := newSessionToken()
 	err = store.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
@@ -351,7 +351,7 @@ func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
 	if !ok || sess.Subject == nil {
 		return nil, false
 	}
-	tenant, person, ok := s.Policies.PersonBySubject(*sess.Issuer, *sess.Subject)
+	tenant, person, ok := s.Policies.Current().PersonBySubject(*sess.Issuer, *sess.Subject)
 	if !ok {
 		s.endSession(ctx, r)
 		return nil, false

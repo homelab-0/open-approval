@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -41,6 +42,9 @@ type Server struct {
 	pool      *pgxpool.Pool
 	servers   []*http.Server
 	listeners map[string]net.Listener
+	// jobs run in the background until stopJobs.
+	jobs     sync.WaitGroup
+	stopJobs context.CancelFunc
 }
 
 // Start loads configuration and Policy, migrates the database when
@@ -56,12 +60,12 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	log := logging.New(opts.Logs, cfg.LogLevel)
 
 	// Policy is validated before anything touches the database.
-	policies, err := policy.Load(cfg.PolicyDir, cfg.OIDC.Issuer)
+	initial, err := policy.Load(cfg.PolicyDir, cfg.OIDC.Issuer)
 	if err != nil {
 		log.Error("policy rejected", "error", err.Error())
 		return nil, fmt.Errorf("policy: %w", err)
 	}
-	log.Info("policy loaded", "count", policies.Len())
+	log.Info("policy loaded", "count", initial.Len())
 	if cfg.AutoMigrate {
 		if err := store.Migrate(ctx, cfg.Database.MigrationURL(), cfg.Database.URL); err != nil {
 			return nil, err
@@ -86,6 +90,16 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 			s.close()
 		}
 	}()
+
+	policies, err := policy.NewLive(ctx, initial, policy.LiveOptions{
+		Dir: cfg.PolicyDir, DeploymentIssuer: cfg.OIDC.Issuer, Pool: pool, Clock: opts.Clock, Log: log,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("policy versions: %w", err)
+	}
+	jobs, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
+	s.stopJobs = stopJobs
+	s.jobs.Go(func() { policies.Run(jobs, cfg.PolicyReloadInterval) })
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
@@ -114,7 +128,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	}{
 		{"inbox", cfg.InboxAddr, httpx.Wrap(inboxHandler, "inbox", log, metrics)},
 		{"api", cfg.APIAddr, httpx.Wrap(apiHandler, "api", log, metrics)},
-		{"metrics", cfg.MetricsAddr, promhttp.HandlerFor(reg, promhttp.HandlerOpts{})},
+		{"metrics", cfg.MetricsAddr, operations(promhttp.HandlerFor(reg, promhttp.HandlerOpts{}), pool, policies)},
 	}
 	for _, h := range handlers {
 		ln, err := net.Listen("tcp", h.addr)
@@ -163,6 +177,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			errs = append(errs, err, srv.Close())
 		}
 	}
+	s.stopBackground()
 	s.pool.Close()
 	return errors.Join(errs...)
 }
@@ -171,5 +186,14 @@ func (s *Server) close() {
 	for _, ln := range s.listeners {
 		_ = ln.Close()
 	}
+	s.stopBackground()
 	s.pool.Close()
+}
+
+// stopBackground stops the background jobs and waits for them.
+func (s *Server) stopBackground() {
+	if s.stopJobs != nil {
+		s.stopJobs()
+	}
+	s.jobs.Wait()
 }

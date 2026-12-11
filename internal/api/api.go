@@ -37,7 +37,7 @@ import (
 // Deps are what the Integration API needs.
 type Deps struct {
 	Service   *approval.Service
-	Policies  *policy.Set
+	Policies  *policy.Live
 	Pool      *pgxpool.Pool
 	Clock     clock.Clock
 	PublicURL *url.URL
@@ -86,7 +86,7 @@ func integrationFrom(ctx context.Context) *policy.Integration {
 func (s *server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := bearerToken(r.Header.Get("Authorization"))
-		integ, found := s.Policies.IntegrationByToken(token)
+		integ, found := s.Policies.Current().IntegrationByToken(token)
 		if !ok || !found {
 			s.Log.Info("integration authentication failed", "request_id", httpx.RequestID(r.Context()), "addr", r.RemoteAddr)
 			w.Header().Set("WWW-Authenticate", `Bearer realm="open-approval"`)

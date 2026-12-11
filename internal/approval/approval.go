@@ -445,7 +445,7 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 		return err
 	}
 	for _, row := range expired {
-		if err := audit.Append(ctx, q, requestEvent(row, audit.ApprovalRequestExpired, a.now, audit.Actor{Kind: audit.ActorSystem, ID: "expiry"})); err != nil {
+		if err := audit.Append(ctx, q, requestEvent(row, audit.ApprovalRequestExpired, a.now, audit.Actor{Kind: audit.ActorSystem, ID: "expiry"}, a.integ.Tenant)); err != nil {
 			return err
 		}
 	}
@@ -482,7 +482,7 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 	if pending >= int64(s.opts.MaxPendingPerRuntime) {
 		return refuse(CodeTooManyPending, fmt.Sprintf("This Runtime already has %d pending Approval Requests.", pending))
 	}
-	row, err := q.InsertApprovalRequest(ctx, insertParams(integ.Tenant.Slug, integ.ID, rt, inv, a.requirements, a.now))
+	row, err := q.InsertApprovalRequest(ctx, insertParams(integ, rt, inv, a.requirements, a.now))
 	if err != nil {
 		return err
 	}
@@ -526,7 +526,15 @@ func (a *attempt) event(typ audit.EventType) audit.Event {
 	if a.req != nil {
 		ev.ApprovalRequestID = &a.req.ID
 	}
+	ev.PolicyVersion = policyVersion(a.integ.Tenant)
 	return ev
+}
+
+// policyVersion is the Tenant's Policy version in force, to record with
+// what is created under it.
+func policyVersion(t *policy.Tenant) *int64 {
+	v := t.Version().Number
+	return &v
 }
 
 // Request returns one of the Integration's Approval Requests.
@@ -552,9 +560,10 @@ func (s *Service) inTx(ctx context.Context, fn func(*db.Queries) error) error {
 	return store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(db.New(tx)) })
 }
 
-// requestEvent is an event of type typ about a stored request: its scope and
-// digest identify the Invocation without its input or preview.
-func requestEvent(row db.ApprovalRequest, typ audit.EventType, now time.Time, actor audit.Actor) audit.Event {
+// requestEvent is an event of type typ about a stored request, under the
+// Tenant's Policy in force: its scope and digest identify the Invocation
+// without its input or preview.
+func requestEvent(row db.ApprovalRequest, typ audit.EventType, now time.Time, actor audit.Actor, tenant *policy.Tenant) audit.Event {
 	ev := audit.Event{
 		Tenant:            row.Tenant,
 		Type:              typ,
@@ -569,7 +578,8 @@ func requestEvent(row db.ApprovalRequest, typ audit.EventType, now time.Time, ac
 			Action:     row.ActionID,
 			Permission: row.EffectivePermission,
 		},
-		Digest: &audit.Digest{Version: int(row.DigestVersion), Value: row.Digest},
+		Digest:        &audit.Digest{Version: int(row.DigestVersion), Value: row.Digest},
+		PolicyVersion: policyVersion(tenant),
 	}
 	if row.RepresentedUser != nil {
 		ev.RepresentedUser = *row.RepresentedUser
@@ -589,7 +599,7 @@ func EffectivePermission(declared *Permission) Permission {
 	return *declared
 }
 
-func insertParams(tenant, integration string, rt *policy.Runtime, inv Invocation, requirements int, now time.Time) db.InsertApprovalRequestParams {
+func insertParams(integ *policy.Integration, rt *policy.Runtime, inv Invocation, requirements int, now time.Time) db.InsertApprovalRequestParams {
 	var person *string
 	if rt.Person != "" {
 		person = &rt.Person
@@ -610,8 +620,8 @@ func insertParams(tenant, integration string, rt *policy.Runtime, inv Invocation
 	}
 	return db.InsertApprovalRequestParams{
 		ID:                  uuid.Must(uuid.NewV7()),
-		Tenant:              tenant,
-		Integration:         integration,
+		Tenant:              integ.Tenant.Slug,
+		Integration:         integ.ID,
 		RuntimeID:           rt.ID,
 		RepresentedUser:     person,
 		ConnectionID:        inv.Connection.ID,
@@ -631,6 +641,7 @@ func insertParams(tenant, integration string, rt *policy.Runtime, inv Invocation
 		RequirementCount:    int32(requirements), //nolint:gosec // bounded by the Policy document
 		CreatedAt:           now,
 		ExpiresAt:           now.Add(DefaultPendingLifetime),
+		PolicyVersion:       policyVersion(integ.Tenant),
 	}
 }
 
