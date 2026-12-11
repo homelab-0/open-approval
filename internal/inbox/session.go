@@ -34,6 +34,10 @@ const (
 	issuerTimeout = 10 * time.Second
 )
 
+// issuerClient makes every request to the issuer, including the key fetches
+// go-oidc runs in the background, where no request's deadline reaches.
+var issuerClient = &http.Client{Timeout: issuerTimeout}
+
 // loginState is what a sign-in in progress keeps in its session.
 type loginState struct {
 	State    string `json:"state"`
@@ -96,7 +100,7 @@ func (id *identity) discover(ctx context.Context) (*oidc.Provider, error) {
 func (id *identity) run(ctx context.Context, d *discovery) {
 	ctx, cancel := context.WithTimeout(ctx, issuerTimeout)
 	defer cancel()
-	p, err := oidc.NewProvider(ctx, id.issuer)
+	p, err := oidc.NewProvider(oidc.ClientContext(ctx, issuerClient), id.issuer)
 	if err != nil {
 		err = fmt.Errorf("discover the OIDC issuer: %w", err)
 	}
@@ -230,7 +234,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		failed(err.Error())
 		return
 	}
-	issuerCtx, cancel := context.WithTimeout(ctx, issuerTimeout)
+	issuerCtx, cancel := context.WithTimeout(oidc.ClientContext(ctx, issuerClient), issuerTimeout)
 	defer cancel()
 	tok, err := s.identity.oauth(p).Exchange(issuerCtx, q.Get("code"), oauth2.VerifierOption(ls.Verifier))
 	if err != nil {

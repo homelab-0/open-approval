@@ -112,6 +112,14 @@ func (i *Issuer) Hold(path string) (release func()) {
 	}
 }
 
+// Resume answers new requests to the endpoint at path again, but leaves any
+// request already held stalled until its client gives up.
+func (i *Issuer) Resume(path string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	delete(i.held, path)
+}
+
 // Requests returns how many requests the endpoint at path has received,
 // held ones included.
 func (i *Issuer) Requests(path string) int {

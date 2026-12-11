@@ -358,6 +358,25 @@ func TestSignIn_AStalledTokenEndpointFailsTheSignIn(t *testing.T) {
 	}
 }
 
+func TestSignIn_RecoversFromAStalledKeyFetch(t *testing.T) {
+	t.Parallel()
+	oa := oatest.Start(t, household)
+	t.Cleanup(oa.Issuer.Hold("/keys"))
+	if page := oa.Browser(t).SignIn("alice-subject"); page.Status != http.StatusBadRequest {
+		t.Fatalf("sign-in with the issuer's keys stalled: %d", page.Status)
+	}
+
+	// The issuer answers again, but the stalled key fetch never returns.
+	oa.Issuer.Resume("/keys")
+	deadline := time.Now().Add(30 * time.Second)
+	for !oa.Browser(t).SignIn("alice-subject").Has("me") {
+		if time.Now().After(deadline) {
+			t.Fatal("sign-in never recovered from a key fetch that stalled")
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 // waitFor polls until cond holds, failing the test after five seconds.
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
