@@ -39,6 +39,8 @@ type Issuer struct {
 	tokenIssuer string // overrides the iss claim when set
 	endSessions []url.Values
 	endSession  bool
+	held        map[string]chan struct{} // endpoints that stall until released
+	requests    map[string]int           // requests seen, by path
 }
 
 type grant struct {
@@ -62,6 +64,7 @@ func Start(t testing.TB, now func() time.Time, opts ...Option) *Issuer {
 	i := &Issuer{
 		ClientID: "open-approval", ClientSecret: randomString(),
 		now: now, key: key, codes: map[string]grant{}, endSession: true,
+		held: map[string]chan struct{}{}, requests: map[string]int{},
 	}
 	for _, o := range opts {
 		o(i)
@@ -73,7 +76,10 @@ func Start(t testing.TB, now func() time.Time, opts ...Option) *Issuer {
 	mux.HandleFunc("POST /authorize", i.authorize)
 	mux.HandleFunc("POST /token", i.token)
 	mux.HandleFunc("GET /end-session", i.endSessionHandler)
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i.arrive(r)
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	i.URL = srv.URL
 	return i
@@ -85,6 +91,46 @@ func (i *Issuer) IssueTokensAs(issuer string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.tokenIssuer = issuer
+}
+
+// Hold stalls every request to the endpoint at path, such as "/token" or
+// "/.well-known/openid-configuration", until release is called or the client
+// gives up, as an issuer that accepts connections but never answers would.
+func (i *Issuer) Hold(path string) (release func()) {
+	ch := make(chan struct{})
+	i.mu.Lock()
+	i.held[path] = ch
+	i.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			i.mu.Lock()
+			delete(i.held, path)
+			i.mu.Unlock()
+			close(ch)
+		})
+	}
+}
+
+// Requests returns how many requests the endpoint at path has received,
+// held ones included.
+func (i *Issuer) Requests(path string) int {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.requests[path]
+}
+
+func (i *Issuer) arrive(r *http.Request) {
+	i.mu.Lock()
+	i.requests[r.URL.Path]++
+	held := i.held[r.URL.Path]
+	i.mu.Unlock()
+	if held != nil {
+		select {
+		case <-held:
+		case <-r.Context().Done():
+		}
+	}
 }
 
 // EndSessions returns the query of every request to the end-session endpoint.

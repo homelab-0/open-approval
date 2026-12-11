@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -269,6 +270,102 @@ func TestSignIn_CallbackRefusesAForgedOrReplayedResponse(t *testing.T) {
 			t.Fatalf("replaying the callback in the signed-in browser: %d, signed out %v", page.Status, signedOut(t, b))
 		}
 	})
+}
+
+func TestSignIn_ACallbackSignsInOnlyOnce(t *testing.T) {
+	oa := oatest.Start(t, household)
+	b := oa.Browser(t)
+	callback := b.StartSignIn("alice-subject")
+	release := oa.Issuer.Hold("/token")
+	t.Cleanup(release)
+
+	// The same callback, twice at once: the second arrives while the first
+	// is still redeeming the code.
+	first := make(chan *oatest.Page, 1)
+	go func() { first <- b.Get(callback) }()
+	waitFor(t, func() bool { return oa.Issuer.Requests("/token") == 1 })
+	second := b.Get(callback)
+	release()
+	won := <-first
+
+	if second.Status != http.StatusBadRequest {
+		t.Errorf("the second use of a callback: %d", second.Status)
+	}
+	if won.Status != http.StatusOK || !won.Has("me") {
+		t.Errorf("the first use of a callback: %d at %s", won.Status, won.URL)
+	}
+	if n := oa.Issuer.Requests("/token"); n != 1 {
+		t.Errorf("the code was redeemed %d times", n)
+	}
+	if signedOut(t, b) {
+		t.Error("the refused second use signed the browser out")
+	}
+}
+
+func TestSignIn_ASlowSignInOutlastsTheIdleTimeout(t *testing.T) {
+	oa := oatest.Start(t, household, oatest.WithEnv("OA_SESSION_IDLE_TIMEOUT", "1m"))
+	slow := oa.Browser(t)
+	callback := slow.StartSignIn("alice-subject")
+	oa.Clock.Advance(2 * time.Minute)
+	oa.Browser(t).Get("/login") // another sign-in sweeps ended sessions
+
+	if page := slow.Get(callback); page.Status != http.StatusOK || !page.Has("me") {
+		t.Fatalf("a sign-in inside its 10 minutes was refused: %d\n%s", page.Status, page.Body)
+	}
+}
+
+func TestSignIn_AStalledIssuerFailsEverySignInWithinItsTimeout(t *testing.T) {
+	t.Parallel()
+	oa := oatest.Start(t, household)
+	release := oa.Issuer.Hold("/.well-known/openid-configuration")
+	t.Cleanup(release)
+
+	start := time.Now()
+	statuses := make([]int, 3)
+	var wg sync.WaitGroup
+	for n := range statuses {
+		wg.Go(func() { statuses[n] = oa.Browser(t).Get("/login").Status })
+	}
+	wg.Wait()
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("three sign-ins against a stalled issuer took %s; they queued", took.Round(time.Second))
+	}
+	for _, s := range statuses {
+		if s != http.StatusServiceUnavailable {
+			t.Errorf("sign-in against a stalled issuer: %d", s)
+		}
+	}
+
+	release()
+	if page := oa.Browser(t).SignIn("alice-subject"); !page.Has("me") {
+		t.Fatalf("sign-in did not recover once the issuer answered: %d", page.Status)
+	}
+}
+
+func TestSignIn_AStalledTokenEndpointFailsTheSignIn(t *testing.T) {
+	t.Parallel()
+	oa := oatest.Start(t, household)
+	b := oa.Browser(t)
+	callback := b.StartSignIn("alice-subject")
+	t.Cleanup(oa.Issuer.Hold("/token"))
+
+	start := time.Now()
+	if page := b.Get(callback); page.Status != http.StatusBadRequest {
+		t.Errorf("a stalled code exchange: %d", page.Status)
+	}
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("a stalled code exchange took %s", took.Round(time.Second))
+	}
+}
+
+// waitFor polls until cond holds, failing the test after five seconds.
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting")
+		}
+	}
 }
 
 func TestSession_CookieIsSecureHTTPOnlyAndLax(t *testing.T) {

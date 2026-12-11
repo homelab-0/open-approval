@@ -13,8 +13,10 @@
 :root {
   --bg: #f7f8fa; --surface: #fff; --surface-2: #f2f4f7; --surface-3: #eaecf0;
   --border: #e4e7ec; --border-strong: #d0d5dd;
-  --text: #101828; --text-2: #475467; --text-3: #98a2b3;
+  --text: #101828; --text-2: #475467; --text-3: #667085;
   --brand: #5b5bf0; --brand-600: #4f46e5; --brand-50: #eef2ff; --brand-100: #e0e7ff; --brand-ring: rgba(91, 91, 240, .22);
+  /* White text sits on these in both themes, at 4.5:1 or more. */
+  --brand-solid: #5b5bf0; --brand-solid-hover: #4f46e5;
   --ok: #079455; --ok-50: #ecfdf3; --ok-200: #abefc6; --ok-700: #067647;
   --warn: #dc6803; --warn-50: #fffaeb; --warn-200: #fedf89; --warn-700: #b54708;
   --bad: #d92d20; --bad-50: #fef3f2; --bad-200: #fecdca; --bad-700: #b42318;
@@ -31,7 +33,7 @@
   :root {
     --bg: #0b0d12; --surface: #12151c; --surface-2: #181c25; --surface-3: #202533;
     --border: #232836; --border-strong: #2f3546;
-    --text: #f2f4f7; --text-2: #a4abb8; --text-3: #6b7385;
+    --text: #f2f4f7; --text-2: #a4abb8; --text-3: #868e9f;
     --brand: #7c7cf5; --brand-600: #8b8bff; --brand-50: #1c1d3a; --brand-100: #25275a; --brand-ring: rgba(124, 124, 245, .3);
     --ok: #32d583; --ok-50: #0b2a1c; --ok-200: #14532d; --ok-700: #6ce9a6;
     --warn: #fdb022; --warn-50: #2e1f05; --warn-200: #5a3a0a; --warn-700: #fec84b;
@@ -80,7 +82,7 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 }
 .nav a:hover { background: var(--surface-2); color: var(--text); }
 .nav a[aria-current="page"] { background: var(--brand-50); color: var(--brand-600); }
-.nav .count { margin-left: auto; background: var(--brand); color: #fff; border-radius: 99px; font-size: 11.5px; font-weight: 600; padding: 0 7px; line-height: 20px; }
+.nav .count { margin-left: auto; background: var(--brand-solid); color: #fff; border-radius: 99px; font-size: 11.5px; font-weight: 600; padding: 0 7px; line-height: 20px; }
 .nav-h { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); padding: 16px 10px 6px; }
 .me {
   margin-top: auto; display: flex; align-items: center; gap: 10px; padding: 10px;
@@ -122,8 +124,8 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 }
 .btn:hover { background: var(--surface-2); }
 .btn:focus-visible { outline: 0; box-shadow: 0 0 0 4px var(--brand-ring); }
-.btn-primary { background: var(--brand); border-color: var(--brand); color: #fff; }
-.btn-primary:hover { background: var(--brand-600); }
+.btn-primary { background: var(--brand-solid); border-color: var(--brand-solid); color: #fff; }
+.btn-primary:hover { background: var(--brand-solid-hover); border-color: var(--brand-solid-hover); }
 .btn-ghost { border-color: transparent; box-shadow: none; background: transparent; color: var(--text-2); }
 .btn-sm { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 8px; }
 .badge {

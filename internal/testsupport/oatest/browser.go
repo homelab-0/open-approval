@@ -130,6 +130,34 @@ func (b *Browser) SignInFrom(path, subject string) *Page {
 	return form.Set("subject", subject).Submit()
 }
 
+// StartSignIn signs in at the issuer as subject but stops before returning
+// to the inbox. It returns the callback URL the issuer sent the browser to.
+func (b *Browser) StartSignIn(subject string) string {
+	b.t.Helper()
+	login := b.Get("/login")
+	form := login.Form("login")
+	if form == nil {
+		b.t.Fatalf("oatest: /login did not lead to the issuer's login form (%d at %s):\n%s", login.Status, login.URL, login.Body)
+	}
+	action, err := login.URL.Parse(attr(form.node, "action"))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	stop := *b.client
+	stop.CheckRedirect = func(r *http.Request, _ []*http.Request) error {
+		if r.URL.Path == "/auth/callback" {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	page := b.doWith(&stop, http.MethodPost, action.String(), form.Set("subject", subject).values, login.Origin())
+	callback, err := page.URL.Parse(page.Header.Get("Location"))
+	if err != nil || callback.Path != "/auth/callback" {
+		b.t.Fatalf("oatest: the issuer did not send the browser back (%d at %s)", page.Status, page.URL)
+	}
+	return callback.String()
+}
+
 // PostForm submits a form the way a browser would, from a page at origin.
 func (b *Browser) PostForm(target string, values url.Values, origin string) *Page {
 	b.t.Helper()
@@ -137,6 +165,11 @@ func (b *Browser) PostForm(target string, values url.Values, origin string) *Pag
 }
 
 func (b *Browser) do(method, target string, form url.Values, origin string) *Page {
+	b.t.Helper()
+	return b.doWith(b.client, method, target, form, origin)
+}
+
+func (b *Browser) doWith(client *http.Client, method, target string, form url.Values, origin string) *Page {
 	b.t.Helper()
 	var body io.Reader
 	if form != nil {
@@ -152,7 +185,7 @@ func (b *Browser) do(method, target string, form url.Values, origin string) *Pag
 	if origin != "" {
 		req.Header.Set("Origin", origin)
 	}
-	res, err := b.client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		b.t.Fatalf("oatest: %s %s: %v", method, target, err)
 	}

@@ -29,6 +29,9 @@ const (
 	cookieName = "oa_session"
 	// signInWindow is how long a sign-in may take at the issuer.
 	signInWindow = 10 * time.Minute
+	// issuerTimeout bounds each call to the issuer: discovery, the code
+	// exchange and fetching its keys.
+	issuerTimeout = 10 * time.Second
 )
 
 // loginState is what a sign-in in progress keeps in its session.
@@ -55,22 +58,56 @@ type identity struct {
 
 	mu       sync.Mutex
 	provider *oidc.Provider
+	pending  *discovery // the discovery in flight, if any
 }
 
+// discovery is one attempt to discover the issuer, shared by every request
+// that arrives while it runs.
+type discovery struct {
+	done     chan struct{}
+	provider *oidc.Provider
+	err      error
+}
+
+// discover returns the issuer's provider, discovering it on first use. A
+// request joins any discovery already in flight, and stops waiting when it
+// ends itself, so a stalled issuer never queues sign-ins behind each other.
 func (id *identity) discover(ctx context.Context) (*oidc.Provider, error) {
 	id.mu.Lock()
-	defer id.mu.Unlock()
-	if id.provider != nil {
-		return id.provider, nil
+	if p := id.provider; p != nil {
+		id.mu.Unlock()
+		return p, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	d := id.pending
+	if d == nil {
+		d = &discovery{done: make(chan struct{})}
+		id.pending = d
+		go id.run(context.WithoutCancel(ctx), d)
+	}
+	id.mu.Unlock()
+	select {
+	case <-d.done:
+		return d.provider, d.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("discover the OIDC issuer: %w", ctx.Err())
+	}
+}
+
+func (id *identity) run(ctx context.Context, d *discovery) {
+	ctx, cancel := context.WithTimeout(ctx, issuerTimeout)
 	defer cancel()
 	p, err := oidc.NewProvider(ctx, id.issuer)
 	if err != nil {
-		return nil, fmt.Errorf("discover the OIDC issuer: %w", err)
+		err = fmt.Errorf("discover the OIDC issuer: %w", err)
 	}
-	id.provider = p
-	return p, nil
+	id.mu.Lock()
+	if err == nil {
+		id.provider = p
+	}
+	id.pending = nil
+	id.mu.Unlock()
+	d.provider, d.err = p, err
+	close(d.done)
 }
 
 func (id *identity) oauth(p *oidc.Provider) *oauth2.Config {
@@ -145,29 +182,37 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-// callback finishes a sign-in: it checks the state, redeems the code with
-// the PKCE verifier, verifies the ID token and its nonce, and resolves the
-// Person from Policy.
+// callback finishes a sign-in: it takes the sign-in in progress, checks the
+// state, redeems the code with the PKCE verifier, verifies the ID token and
+// its nonce, and resolves the Person from Policy.
 func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	httpx.RecordRoute(r)
 	ctx := r.Context()
-	sess, ok := s.session(ctx, r)
+	taken := false
 	failed := func(reason string) {
 		s.Log.Warn("sign-in failed", "reason", reason)
-		// End only a sign-in in progress: a stray callback link must not sign
-		// anyone out.
-		if ok && sess.Login != nil {
-			s.endSession(ctx, r)
+		if taken {
 			s.clearCookie(w)
 		}
 		s.problem(w, http.StatusBadRequest, "sign-in-failed", "Sign-in failed", "The sign-in could not be completed. Start again.")
 	}
-	if !ok || sess.Login == nil {
+	// Taking the sign-in ends it, so a callback completes at most once. Only a
+	// sign-in in progress is taken: a stray callback link signs no one out.
+	var raw []byte
+	if c, err := r.Cookie(cookieName); err == nil && c.Value != "" {
+		raw, err = db.New(s.Pool).ConsumeLogin(ctx, db.ConsumeLoginParams{TokenHash: hashToken(c.Value), Now: s.Clock.Now()})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			s.unavailable(w, err)
+			return
+		}
+		taken = err == nil
+	}
+	if !taken {
 		failed("no sign-in in progress")
 		return
 	}
 	var ls loginState
-	if err := json.Unmarshal(sess.Login, &ls); err != nil {
+	if err := json.Unmarshal(raw, &ls); err != nil {
 		failed("unreadable sign-in state")
 		return
 	}
@@ -185,13 +230,15 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		failed(err.Error())
 		return
 	}
-	tok, err := s.identity.oauth(p).Exchange(ctx, q.Get("code"), oauth2.VerifierOption(ls.Verifier))
+	issuerCtx, cancel := context.WithTimeout(ctx, issuerTimeout)
+	defer cancel()
+	tok, err := s.identity.oauth(p).Exchange(issuerCtx, q.Get("code"), oauth2.VerifierOption(ls.Verifier))
 	if err != nil {
 		failed("code exchange: " + err.Error())
 		return
 	}
 	rawID, _ := tok.Extra("id_token").(string)
-	idt, err := p.Verifier(&oidc.Config{ClientID: s.identity.clientID, Now: s.Clock.Now}).Verify(ctx, rawID)
+	idt, err := p.Verifier(&oidc.Config{ClientID: s.identity.clientID, Now: s.Clock.Now}).Verify(issuerCtx, rawID)
 	if err != nil {
 		failed("ID token: " + err.Error())
 		return
@@ -206,9 +253,6 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	token, hash := newSessionToken()
 	err = store.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
-		if err := q.DeleteSession(ctx, sess.TokenHash); err != nil {
-			return err
-		}
 		if !known {
 			return audit.Append(ctx, q, audit.Event{
 				Tenant: audit.DeploymentChain, Type: audit.SessionLoginRefused, OccurredAt: now,
@@ -289,7 +333,8 @@ func (s *server) session(ctx context.Context, r *http.Request) (db.Session, bool
 		return db.Session{}, false
 	}
 	now := s.Clock.Now()
-	if !now.Before(sess.ExpiresAt) || !now.Before(sess.LastSeenAt.Add(s.Sessions.IdleTimeout)) {
+	idle := sess.Login == nil && !now.Before(sess.LastSeenAt.Add(s.Sessions.IdleTimeout))
+	if !now.Before(sess.ExpiresAt) || idle {
 		return db.Session{}, false
 	}
 	return sess, true

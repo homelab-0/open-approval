@@ -6,12 +6,21 @@ VALUES (@token_hash, @issuer, @subject, @login, @created_at, @created_at, @expir
 SELECT * FROM sessions WHERE token_hash = @token_hash;
 
 -- name: TouchSession :exec
-UPDATE sessions SET last_seen_at = @now WHERE token_hash = @token_hash;
+-- Concurrent requests may commit out of order, so last_seen_at only moves forward.
+UPDATE sessions SET last_seen_at = GREATEST(last_seen_at, @now) WHERE token_hash = @token_hash;
 
 -- name: DeleteSession :exec
 DELETE FROM sessions WHERE token_hash = @token_hash;
 
--- name: DeleteEndedSessions :exec
--- Sweeps sessions past their absolute end or last used before idle_since.
+-- name: ConsumeLogin :one
+-- Ends a sign-in in progress and returns its state, so each sign-in can be
+-- completed at most once.
 DELETE FROM sessions
-WHERE expires_at <= @now OR last_seen_at <= @idle_since;
+WHERE token_hash = @token_hash AND login IS NOT NULL AND expires_at > @now
+RETURNING login;
+
+-- name: DeleteEndedSessions :exec
+-- Sweeps sessions past their absolute end, and signed-in sessions last used
+-- before idle_since. A sign-in in progress ends only at its expires_at.
+DELETE FROM sessions
+WHERE expires_at <= @now OR (login IS NULL AND last_seen_at <= @idle_since);

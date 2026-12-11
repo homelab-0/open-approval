@@ -10,9 +10,29 @@ import (
 	"time"
 )
 
+const consumeLogin = `-- name: ConsumeLogin :one
+DELETE FROM sessions
+WHERE token_hash = $1 AND login IS NOT NULL AND expires_at > $2
+RETURNING login
+`
+
+type ConsumeLoginParams struct {
+	TokenHash []byte
+	Now       time.Time
+}
+
+// Ends a sign-in in progress and returns its state, so each sign-in can be
+// completed at most once.
+func (q *Queries) ConsumeLogin(ctx context.Context, arg ConsumeLoginParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, consumeLogin, arg.TokenHash, arg.Now)
+	var login []byte
+	err := row.Scan(&login)
+	return login, err
+}
+
 const deleteEndedSessions = `-- name: DeleteEndedSessions :exec
 DELETE FROM sessions
-WHERE expires_at <= $1 OR last_seen_at <= $2
+WHERE expires_at <= $1 OR (login IS NULL AND last_seen_at <= $2)
 `
 
 type DeleteEndedSessionsParams struct {
@@ -20,7 +40,8 @@ type DeleteEndedSessionsParams struct {
 	IdleSince time.Time
 }
 
-// Sweeps sessions past their absolute end or last used before idle_since.
+// Sweeps sessions past their absolute end, and signed-in sessions last used
+// before idle_since. A sign-in in progress ends only at its expires_at.
 func (q *Queries) DeleteEndedSessions(ctx context.Context, arg DeleteEndedSessionsParams) error {
 	_, err := q.db.Exec(ctx, deleteEndedSessions, arg.Now, arg.IdleSince)
 	return err
@@ -81,7 +102,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 }
 
 const touchSession = `-- name: TouchSession :exec
-UPDATE sessions SET last_seen_at = $1 WHERE token_hash = $2
+UPDATE sessions SET last_seen_at = GREATEST(last_seen_at, $1) WHERE token_hash = $2
 `
 
 type TouchSessionParams struct {
@@ -89,6 +110,7 @@ type TouchSessionParams struct {
 	TokenHash []byte
 }
 
+// Concurrent requests may commit out of order, so last_seen_at only moves forward.
 func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) error {
 	_, err := q.db.Exec(ctx, touchSession, arg.Now, arg.TokenHash)
 	return err
