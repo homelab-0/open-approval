@@ -93,13 +93,14 @@ const viaInbox = "inbox"
 // Decide records the Person's Decision on one of the Tenant's Approval
 // Requests, re-checking their eligibility under the current Policy. Once
 // every Review Requirement is met by an eligible Reviewer's approval, the
-// request is approved and the Grant the last approver chose is issued, its
-// lifetime starting now; a denial denies it at once. A denial's choice is
-// ignored.
+// request is approved and the Grant the last Reviewer to approve chose is
+// issued, its lifetime starting now; a denial denies it at once. A denial's
+// choice is ignored.
 //
-// A Decision on a request no longer pending (*NotPendingError), by a Person
-// no longer eligible (ErrNotEligible), or approving a Grant wider than the
-// Policy allows or that wouldn't cover the call (ErrNotAllowed), is refused:
+// A Decision by a Person who may no longer see the request (ErrNotFound), on
+// a request no longer pending (*NotPendingError), by a Person no longer
+// eligible (ErrNotEligible), or approving a Grant wider than the Policy
+// allows or that wouldn't cover the Invocation (ErrNotAllowed), is refused:
 // the refusal is recorded as decision.refused. A Person's second Decision on
 // the same request is ErrAlreadyDecided, and changes nothing.
 func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer string, id uuid.UUID, verdict Verdict, choice Choice) error {
@@ -111,9 +112,6 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		}
 		if err != nil {
 			return err
-		}
-		if !tenant.CanSee(scopeOf(row), reviewer) {
-			return ErrNotFound
 		}
 		decisions, err := q.ListDecisions(ctx, id)
 		if err != nil {
@@ -136,10 +134,15 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 			ev.Code, ev.Reason = code, reason
 			return audit.Append(ctx, q, ev)
 		}
+		if !tenant.CanSee(policyInvocation(row), reviewer) {
+			// Someone who may not see the request learns nothing of it, but
+			// a Reviewer who has just lost eligibility is on the record.
+			return refuse(ErrNotFound, "not_eligible", "The Person may not see the request under the current Policy.")
+		}
 		if state := toRequest(row, now).State; state != StatePending {
 			return refuse(&NotPendingError{State: state}, "not_pending", "The request is no longer pending: it is "+string(state)+".")
 		}
-		if !tenant.Eligible(scopeOf(row), reviewer) {
+		if !tenant.Eligible(policyInvocation(row), reviewer) {
 			return refuse(ErrNotEligible, "not_eligible", "The Person is not an eligible Reviewer under the current Policy.")
 		}
 		approved := approvedBy(decisions)
@@ -205,7 +208,7 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 // met reports whether the approvals meet every Review Requirement of the
 // request under the current Policy.
 func met(tenant *policy.Tenant, row db.ApprovalRequest, approved []string) bool {
-	r, ok := tenant.Review(scopeOf(row), approved)
+	r, ok := tenant.Review(policyInvocation(row), approved)
 	return ok && r.Unmet() == 0
 }
 

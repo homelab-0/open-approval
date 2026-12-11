@@ -2,7 +2,7 @@
 // document that defines its Persons, admins, Integrations and Runtimes, and
 // which Scopes may be requested and who reviews them (ADR-0002, ADR-0003).
 //
-// Rules select Scopes by Integration, Runtime, Represented User, connection,
+// Rules select Invocations by Integration, Runtime, Represented User, connection,
 // action pattern and effective Permission. Every matching rule applies: a
 // matching deny rule refuses the Invocation, and one that matches no rule is
 // refused too.
@@ -19,6 +19,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -136,9 +137,23 @@ func (t *Tenant) EffectivePermission(integration, action string, declared *Permi
 }
 
 // Requirement is one Review Requirement: the entries naming its eligible
-// Persons, of which any one may approve. An entry is represented_user, a
-// handle, or group:<name>.
-type Requirement []string
+// Persons, of which any one may approve.
+type Requirement []entry
+
+// entry names eligible Persons in a Review Requirement: the Represented
+// User, one Person by handle, or every member of a group.
+type entry struct {
+	kind entryKind
+	name string // the handle or group; empty for the Represented User
+}
+
+type entryKind int
+
+const (
+	representedUserEntry entryKind = iota
+	handleEntry
+	groupEntry
+)
 
 // RepresentedUser names the Represented User in a Review Requirement.
 const RepresentedUser = "represented_user"
@@ -146,9 +161,25 @@ const RepresentedUser = "represented_user"
 // groupPrefix starts a Review Requirement entry naming a group.
 const groupPrefix = "group:"
 
+// parseEntry reads an entry as Policy writes it: represented_user, a handle,
+// or group:<name>.
+func parseEntry(s string) entry {
+	if s == RepresentedUser {
+		return entry{kind: representedUserEntry}
+	}
+	if group, ok := strings.CutPrefix(s, groupPrefix); ok {
+		return entry{kind: groupEntry, name: group}
+	}
+	return entry{kind: handleEntry, name: s}
+}
+
 // same reports whether two requirements name the same entries, in any order.
 func (r Requirement) same(other Requirement) bool {
-	set := func(r Requirement) []string { return slices.Compact(slices.Sorted(slices.Values(r))) }
+	set := func(r Requirement) []entry {
+		return slices.Compact(slices.SortedFunc(slices.Values(r), func(a, b entry) int {
+			return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(a.name, b.name))
+		}))
+	}
 	return slices.Equal(set(r), set(other))
 }
 
@@ -156,25 +187,24 @@ func (r Requirement) same(other Requirement) bool {
 // request raised on behalf of representedUser.
 func (r Requirement) Words(representedUser string) string {
 	words := make([]string, len(r))
-	for i, entry := range r {
-		group, isGroup := strings.CutPrefix(entry, groupPrefix)
+	for i, e := range r {
 		switch {
-		case entry == RepresentedUser && representedUser != "":
+		case e.kind == groupEntry:
+			words[i] = "anyone in " + e.name
+		case e.kind == handleEntry:
+			words[i] = e.name
+		case representedUser != "":
 			words[i] = representedUser + ", the Represented User"
-		case entry == RepresentedUser:
-			words[i] = "the Represented User"
-		case isGroup:
-			words[i] = "anyone in " + group
 		default:
-			words[i] = entry
+			words[i] = "the Represented User"
 		}
 	}
 	return strings.Join(words, " or ")
 }
 
-// Scope is what a rule may select: who asks, for whom, through which
-// connection, for which action, at which effective Permission.
-type Scope struct {
+// Invocation is what a rule may select of an Invocation: who asks, for whom,
+// through which connection, for which action, at which effective Permission.
+type Invocation struct {
 	Integration     string
 	Runtime         string
 	RepresentedUser string // empty when the Runtime acts for no one
@@ -191,7 +221,7 @@ type rule struct {
 }
 
 // selectors are a rule's match. Each lists the values it accepts, any one of
-// which matches; an empty list accepts anything. A rule matches a Scope when
+// which matches; an empty list accepts anything. A rule matches an Invocation when
 // every selector does.
 type selectors struct {
 	integration, runtime, representedUser, connection []string
@@ -199,14 +229,14 @@ type selectors struct {
 	permission                                        []Permission
 }
 
-func (m selectors) matches(s Scope) bool {
+func (m selectors) matches(inv Invocation) bool {
 	anyOf := func(values []string, v string) bool { return len(values) == 0 || slices.Contains(values, v) }
-	return anyOf(m.integration, s.Integration) &&
-		anyOf(m.runtime, s.Runtime) &&
-		anyOf(m.representedUser, s.RepresentedUser) &&
-		anyOf(m.connection, s.Connection) &&
-		(len(m.action) == 0 || slices.ContainsFunc(m.action, func(p string) bool { return actionMatches(p, s.Action) })) &&
-		(len(m.permission) == 0 || slices.Contains(m.permission, s.Permission))
+	return anyOf(m.integration, inv.Integration) &&
+		anyOf(m.runtime, inv.Runtime) &&
+		anyOf(m.representedUser, inv.RepresentedUser) &&
+		anyOf(m.connection, inv.Connection) &&
+		(len(m.action) == 0 || slices.ContainsFunc(m.action, func(p string) bool { return actionMatches(p, inv.Action) })) &&
+		(len(m.permission) == 0 || slices.Contains(m.permission, inv.Permission))
 }
 
 // limits are the Grant settings one rule sets. A zero value, or a nil
@@ -258,13 +288,13 @@ type Bound struct {
 	ReusableLifetime time.Duration
 }
 
-// Verdict is whether the Policy lets an Invocation be requested at all.
-type Verdict int
+// Admission is whether the Policy lets an Invocation be requested at all.
+type Admission int
 
-// Verdicts.
+// Admissions.
 const (
 	// Allowed means some allow rule matches and no deny rule does.
-	Allowed Verdict = iota
+	Allowed Admission = iota
 	// NoMatchingRule means no allow rule matches.
 	NoMatchingRule
 	// DeniedByRule means a deny rule matches.
@@ -276,7 +306,7 @@ const (
 
 // Evaluation is the combined result of every rule matching an Invocation.
 type Evaluation struct {
-	Verdict      Verdict
+	Admission    Admission
 	Requirements []Requirement
 	Bound        Bound
 }
@@ -305,15 +335,15 @@ func (s *Set) PersonBySubject(issuer, subject string) (*Tenant, Person, bool) {
 // admin grants oversight, never eligibility to review.
 func (t *Tenant) IsAdmin(handle string) bool { return t.admins[handle] }
 
-// Eligible reports whether the Person may review a request for the Scope
+// Eligible reports whether the Person may review a request for the Invocation
 // under the current Policy.
-func (t *Tenant) Eligible(s Scope, handle string) bool {
-	ev := t.Evaluate(s)
-	if ev.Verdict != Allowed {
+func (t *Tenant) Eligible(inv Invocation, handle string) bool {
+	ev := t.Evaluate(inv)
+	if ev.Admission != Allowed {
 		return false
 	}
 	for _, req := range ev.Requirements {
-		if t.satisfies(req, s.RepresentedUser, handle) {
+		if t.satisfies(req, inv.RepresentedUser, handle) {
 			return true
 		}
 	}
@@ -339,16 +369,16 @@ func (r Review) Unmet() int {
 	return unmet
 }
 
-// Review meets the Scope's Review Requirements, under the current Policy,
+// Review meets the Invocation's Review Requirements, under the current Policy,
 // with the approvals of the Reviewers who approved, each meeting at most one:
 // an approval counts only while its Reviewer is still eligible. ok is false
-// when the Policy no longer allows the Scope, which then can't be approved.
-func (t *Tenant) Review(s Scope, approved []string) (r Review, ok bool) {
-	ev := t.Evaluate(s)
-	if ev.Verdict != Allowed {
+// when the Policy no longer allows the Invocation, which then can't be approved.
+func (t *Tenant) Review(inv Invocation, approved []string) (r Review, ok bool) {
+	ev := t.Evaluate(inv)
+	if ev.Admission != Allowed {
 		return Review{}, false
 	}
-	return Review{Requirements: ev.Requirements, MetBy: t.assign(ev.Requirements, s.RepresentedUser, approved)}, true
+	return Review{Requirements: ev.Requirements, MetBy: t.assign(ev.Requirements, inv.RepresentedUser, approved)}, true
 }
 
 // satisfies reports whether the Person may meet the requirement for a
@@ -357,18 +387,12 @@ func (t *Tenant) Review(s Scope, approved []string) (r Review, ok bool) {
 // a group's member.
 func (t *Tenant) satisfies(r Requirement, representedUser, handle string) bool {
 	if isRepresentedUser(representedUser, handle) {
-		return slices.Contains(r, RepresentedUser)
+		return slices.Contains(r, entry{kind: representedUserEntry})
 	}
-	for _, entry := range r {
-		if group, ok := strings.CutPrefix(entry, groupPrefix); ok {
-			if slices.Contains(t.groups[group], handle) {
-				return true
-			}
-		} else if entry == handle {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(r, func(e entry) bool {
+		return e.kind == handleEntry && e.name == handle ||
+			e.kind == groupEntry && slices.Contains(t.groups[e.name], handle)
+	})
 }
 
 // assign pairs Persons with the requirements they meet, each Person with at
@@ -402,9 +426,9 @@ func (t *Tenant) assign(reqs []Requirement, representedUser string, people []str
 
 // CanSee reports whether the Person may see a request: as its Represented
 // User, as an eligible Reviewer, or as a Tenant admin.
-func (t *Tenant) CanSee(s Scope, handle string) bool {
-	return isRepresentedUser(s.RepresentedUser, handle) ||
-		t.Eligible(s, handle) || t.IsAdmin(handle)
+func (t *Tenant) CanSee(inv Invocation, handle string) bool {
+	return isRepresentedUser(inv.RepresentedUser, handle) ||
+		t.Eligible(inv, handle) || t.IsAdmin(handle)
 }
 
 func isRepresentedUser(representedUser, handle string) bool {
@@ -417,28 +441,38 @@ func (t *Tenant) Runtime(integration, id string) (*Runtime, bool) {
 	return r, ok
 }
 
-// Evaluate combines every rule that matches the Scope. A matching deny rule
+// Evaluate combines every rule that matches the Invocation. A matching deny rule
 // wins; with none, at least one allow rule must match. Every matching allow
 // rule's requirements apply, and for each setting the most restrictive value
 // any of them sets wins; a setting none sets is the widest shape and
 // ceiling, reusable allowed, or the built-in default lifetime.
-func (t *Tenant) Evaluate(s Scope) Evaluation {
-	ev := Evaluation{Verdict: NoMatchingRule}
+func (t *Tenant) Evaluate(inv Invocation) Evaluation {
+	ev := Evaluation{Admission: NoMatchingRule}
 	b := Bound{AllowReusable: true}
 	for _, r := range t.rules {
-		if !r.match.matches(s) {
+		if !r.match.matches(inv) {
 			continue
 		}
 		if r.deny {
-			return Evaluation{Verdict: DeniedByRule}
+			return Evaluation{Admission: DeniedByRule}
 		}
-		ev.Verdict = Allowed
+		ev.Admission = Allowed
+		// Rules that ask for the same Reviewers ask once, so a rule that
+		// only narrows the Grant adds no Person to find: a requirement is
+		// needed as many times as the one rule asking most often asks it.
+		used := map[int]bool{} // requirements this rule's have already matched
 		for _, req := range r.requirements {
-			// Rules that ask for the same Reviewers ask once: a rule that
-			// only narrows the Grant adds no Person to find.
-			if !slices.ContainsFunc(ev.Requirements, req.same) {
+			i := len(ev.Requirements)
+			for k, have := range ev.Requirements {
+				if !used[k] && have.same(req) {
+					i = k
+					break
+				}
+			}
+			if i == len(ev.Requirements) {
 				ev.Requirements = append(ev.Requirements, req)
 			}
+			used[i] = true
 		}
 		l := r.limits
 		if l.maxShape != "" && (b.MaxShape == "" || l.maxShape.Rank() < b.MaxShape.Rank()) {
@@ -460,8 +494,8 @@ func (t *Tenant) Evaluate(s Scope) Evaluation {
 	b.OneTimeLifetime = cmp.Or(b.OneTimeLifetime, DefaultOneTimeLifetime)
 	b.ReusableLifetime = cmp.Or(b.ReusableLifetime, DefaultReusableLifetime)
 	ev.Bound = b
-	if ev.Verdict == Allowed && slices.Contains(t.assign(ev.Requirements, s.RepresentedUser, sortedKeys(t.people)), "") {
-		ev.Verdict = NoEligibleReviewer
+	if ev.Admission == Allowed && slices.Contains(t.assign(ev.Requirements, inv.RepresentedUser, sortedKeys(t.people)), "") {
+		ev.Admission = NoEligibleReviewer
 	}
 	return ev
 }
@@ -819,15 +853,16 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 	}
 
 	for i, r := range doc.Rules {
-		m, merrs := t.selectors(r.Match)
+		m, merrs := t.parseMatch(r.Match)
 		for _, err := range merrs {
 			errs = append(errs, fail("rules[%d].match.%v", i, err))
 		}
 		switch r.Effect {
 		case "", "allow":
 		case "deny":
-			if len(r.Requirements) > 0 || r.MaxShape != "" || r.MaxCeiling != "" || r.AllowReusable != nil ||
-				r.PendingLifetime != "" || r.OneTimeLifetime != "" || r.ReusableLifetime != "" {
+			settings := r
+			settings.Match, settings.Effect = matchDoc{}, ""
+			if !reflect.DeepEqual(settings, ruleDoc{}) {
 				errs = append(errs, fail("rules[%d]: a deny rule takes only match", i))
 			}
 			t.rules = append(t.rules, rule{match: m, deny: true})
@@ -843,12 +878,15 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 			if len(req) == 0 {
 				errs = append(errs, fail("rules[%d].requirements[%d]: must name at least one eligible Reviewer", i, j))
 			}
-			for _, entry := range req {
-				if err := t.checkEntry(entry); err != nil {
+			var parsed Requirement
+			for _, written := range req {
+				e := parseEntry(written)
+				if err := t.checkEntry(e); err != nil {
 					errs = append(errs, fail("rules[%d].requirements[%d]: %v", i, j, err))
 				}
+				parsed = append(parsed, e)
 			}
-			reqs = append(reqs, Requirement(slices.Clone(req)))
+			reqs = append(reqs, parsed)
 		}
 		l := limits{maxShape: Shape(r.MaxShape), maxCeiling: Permission(r.MaxCeiling), allowReusable: r.AllowReusable}
 		if r.MaxShape != "" && l.maxShape.Rank() < 0 {
@@ -883,28 +921,26 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 	return t, errs
 }
 
-// checkEntry validates one Review Requirement entry: represented_user, a
-// known handle, or group:<name> naming a known group.
-func (t *Tenant) checkEntry(entry string) error {
-	if entry == RepresentedUser {
-		return nil
-	}
-	if group, ok := strings.CutPrefix(entry, groupPrefix); ok {
-		if _, known := t.groups[group]; !known {
-			return fmt.Errorf("unknown group %q", group)
+// checkEntry validates one Review Requirement entry: a handle must name a
+// Person of the Tenant, and a group one of its groups.
+func (t *Tenant) checkEntry(e entry) error {
+	switch e.kind {
+	case groupEntry:
+		if _, known := t.groups[e.name]; !known {
+			return fmt.Errorf("unknown group %q", e.name)
 		}
-		return nil
-	}
-	if _, known := t.people[entry]; !known {
-		return fmt.Errorf("unknown handle %q (an entry is %s, a handle or %s<name>)", entry, RepresentedUser, groupPrefix)
+	case handleEntry:
+		if _, known := t.people[e.name]; !known {
+			return fmt.Errorf("unknown handle %q (an entry is %s, a handle or %s<name>)", e.name, RepresentedUser, groupPrefix)
+		}
 	}
 	return nil
 }
 
-// selectors validates a rule's match against the Tenant's own Integrations,
+// parseMatch validates a rule's match against the Tenant's own Integrations,
 // Runtimes and Persons. Connection ids are the Integration's own and are
 // taken as written.
-func (t *Tenant) selectors(d matchDoc) (selectors, []error) {
+func (t *Tenant) parseMatch(d matchDoc) (selectors, []error) {
 	var errs []error
 	// check validates each value; problem describes a bad one, with %q for it.
 	check := func(key string, values []string, ok func(string) bool, problem string) []string {
@@ -918,7 +954,7 @@ func (t *Tenant) selectors(d matchDoc) (selectors, []error) {
 		}
 		return values
 	}
-	known := func(v string) bool {
+	knownRuntime := func(v string) bool {
 		for _, rts := range t.runtimes {
 			if _, ok := rts[v]; ok {
 				return true
@@ -928,7 +964,7 @@ func (t *Tenant) selectors(d matchDoc) (selectors, []error) {
 	}
 	m := selectors{
 		integration:     check("integration", d.Integration, func(v string) bool { _, ok := t.integrations[v]; return ok }, "unknown integration %q"),
-		runtime:         check("runtime", d.Runtime, known, "unknown runtime %q"),
+		runtime:         check("runtime", d.Runtime, knownRuntime, "unknown runtime %q"),
 		representedUser: check("represented_user", d.RepresentedUser, func(v string) bool { _, ok := t.people[v]; return ok }, "unknown person %q"),
 		connection:      check("connection", d.Connection, func(v string) bool { return v != "" }, "invalid connection %q"),
 		action:          check("action", d.Action, actionPatRe.MatchString, "invalid pattern %q"),

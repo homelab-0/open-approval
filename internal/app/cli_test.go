@@ -185,15 +185,15 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 			}, `rules[0].pending_lifetime: invalid lifetime "-213503d"`},
 		"an unknown handle in a requirement": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {}\n    requirements:\n      - [dave]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {}\n    requirements:\n      - [dave]\n")})
 			}, `rules[0].requirements[0]: unknown handle "dave"`},
 		"an unknown group in a requirement": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {}\n    requirements:\n      - [group:parents]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {}\n    requirements:\n      - [group:parents]\n")})
 			}, `rules[0].requirements[0]: unknown group "parents"`},
 		"a group entry without a name": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {}\n    requirements:\n      - [\"group:\"]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {}\n    requirements:\n      - [\"group:\"]\n")})
 			}, `rules[0].requirements[0]: unknown group ""`},
 		"an unknown handle in a group": {
 			func(t *testing.T, env map[string]string) {
@@ -205,35 +205,35 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 			}, `groups: invalid group name "Parents!"`},
 		"an unknown integration selector": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {integration: backup}\n    requirements:\n      - [represented_user]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {integration: backup}\n    requirements:\n      - [represented_user]\n")})
 			}, `rules[0].match.integration: unknown integration "backup"`},
 		"an unknown runtime selector": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {runtime: [alice-assistant, carol-assistant]}\n    requirements:\n      - [represented_user]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {runtime: [alice-assistant, carol-assistant]}\n    requirements:\n      - [represented_user]\n")})
 			}, `rules[0].match.runtime: unknown runtime "carol-assistant"`},
 		"an unknown represented_user selector": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {represented_user: dave}\n    requirements:\n      - [represented_user]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {represented_user: dave}\n    requirements:\n      - [represented_user]\n")})
 			}, `rules[0].match.represented_user: unknown person "dave"`},
 		"a malformed permission selector": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {permission: admin}\n    requirements:\n      - [represented_user]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {permission: admin}\n    requirements:\n      - [represented_user]\n")})
 			}, `rules[0].match.permission: invalid Permission "admin" (read, write or destructive)`},
 		"a malformed action selector": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {action: \"fakecrm.*.update\"}\n    requirements:\n      - [represented_user]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {action: \"fakecrm.*.update\"}\n    requirements:\n      - [represented_user]\n")})
 			}, `rules[0].match.action: invalid pattern "fakecrm.*.update"`},
 		"an empty connection selector": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {connection: []}\n    requirements:\n      - [represented_user]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {connection: []}\n    requirements:\n      - [represented_user]\n")})
 			}, `rules[0].match.connection: an empty list matches nothing`},
 		"an unknown effect": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {}\n    effect: block\n    requirements:\n      - [represented_user]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {}\n    effect: block\n    requirements:\n      - [represented_user]\n")})
 			}, `rules[0].effect: invalid effect "block" (allow or deny)`},
 		"a deny rule with requirements": {
 			func(t *testing.T, env map[string]string) {
-				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": withRules("  - match: {}\n    effect: deny\n    requirements:\n      - [represented_user]\n")})
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - match: {}\n    effect: deny\n    requirements:\n      - [represented_user]\n")})
 			}, `rules[0]: a deny rule takes only match`},
 		"no OIDC issuer": {
 			func(t *testing.T, env map[string]string) { delete(env, "OA_OIDC_ISSUER") },

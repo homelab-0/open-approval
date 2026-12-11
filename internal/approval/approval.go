@@ -29,14 +29,14 @@ type Code string
 
 // Refusal codes.
 const (
-	CodeApprovalPending Code = "approval_pending"
-	CodeApprovalDenied  Code = "approval_denied"
-	CodeNoMatchingRule  Code = "no_matching_rule"
-	CodeDeniedByRule    Code = "denied_by_rule"
-	CodeNoEligible      Code = "no_eligible_reviewer"
-	CodeUnknownRuntime  Code = "unknown_runtime"
-	CodeRuntimeDisabled Code = "runtime_disabled"
-	CodeTooManyPending  Code = "too_many_pending"
+	CodeApprovalPending    Code = "approval_pending"
+	CodeApprovalDenied     Code = "approval_denied"
+	CodeNoMatchingRule     Code = "no_matching_rule"
+	CodeDeniedByRule       Code = "denied_by_rule"
+	CodeNoEligibleReviewer Code = "no_eligible_reviewer"
+	CodeUnknownRuntime     Code = "unknown_runtime"
+	CodeRuntimeDisabled    Code = "runtime_disabled"
+	CodeTooManyPending     Code = "too_many_pending"
 )
 
 // Refusal is a policy or approval answer that is not an Authorization.
@@ -428,17 +428,17 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	if !rt.Enabled {
 		return refuse(CodeRuntimeDisabled, "This Runtime is disabled.")
 	}
-	ev := tenant.Evaluate(policy.Scope{
+	ev := tenant.Evaluate(policy.Invocation{
 		Integration: integ.ID, Runtime: rt.ID, RepresentedUser: rt.Person,
 		Connection: inv.Connection.ID, Action: inv.Action.ID, Permission: a.perm,
 	})
-	switch ev.Verdict {
+	switch ev.Admission {
 	case policy.NoMatchingRule:
 		return refuse(CodeNoMatchingRule, "No Policy rule allows this action.")
 	case policy.DeniedByRule:
 		return refuse(CodeDeniedByRule, "A Policy rule denies this action.")
 	case policy.NoEligibleReviewer:
-		return refuse(CodeNoEligible, "No eligible Reviewers can meet every Review Requirement.")
+		return refuse(CodeNoEligibleReviewer, "No eligible Reviewers can meet every Review Requirement.")
 	}
 	a.requirements, a.bound = len(ev.Requirements), ev.Bound
 	return a, nil
@@ -563,13 +563,11 @@ func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uui
 	q := db.New(s.pool)
 	req := toRequest(row, now)
 	if req.State == StatePending {
-		// Counted under the current Policy: an approval counts only while
-		// its Reviewer is still eligible.
 		decisions, err := q.ListDecisions(ctx, id)
 		if err != nil {
 			return Request{}, err
 		}
-		if r, ok := integ.Tenant.Review(scopeOf(row), approvedBy(decisions)); ok {
+		if r, ok := review(integ.Tenant, row, approvedBy(decisions), now); ok {
 			req.UnmetRequirements = r.Unmet()
 		}
 	}
@@ -676,6 +674,26 @@ func toRequest(row db.ApprovalRequest, now time.Time) Request {
 		}
 	}
 	return Request{ID: row.ID, State: state, UnmetRequirements: unmet, ExpiresAt: row.ExpiresAt}
+}
+
+// policyInvocation is what the Policy evaluates a stored request's
+// Invocation by, at the effective Permission it was raised at.
+func policyInvocation(row db.ApprovalRequest) policy.Invocation {
+	return policy.Invocation{
+		Integration: row.Integration, Runtime: row.RuntimeID, RepresentedUser: deref(row.RepresentedUser),
+		Connection: row.ConnectionID, Action: row.ActionID, Permission: Permission(row.EffectivePermission),
+	}
+}
+
+// review meets a pending request's Review Requirements with the approvals of
+// the Reviewers who approved, under the current Policy, so an approval counts
+// only while its Reviewer is still eligible. ok is false for a request no
+// longer pending, or one the Policy no longer allows.
+func review(tenant *policy.Tenant, row db.ApprovalRequest, approved []string, now time.Time) (policy.Review, bool) {
+	if toRequest(row, now).State != StatePending {
+		return policy.Review{}, false
+	}
+	return tenant.Review(policyInvocation(row), approved)
 }
 
 // deref is *p, or "" when p is nil.

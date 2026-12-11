@@ -583,3 +583,15 @@ func TestPolicy_ALifetimeAboveTheHardMaximumKeepsTheLastGoodVersion(t *testing.T
 		t.Errorf("expires_at = %s, want %s", ref.ExpiresAt, want)
 	}
 }
+
+func TestPolicy_AnUnknownGroupKeepsTheLastGoodVersion(t *testing.T) {
+	oa := oatest.Start(t, household, reloading())
+	writePolicy(t, oa, "tenant.yaml", withGroups("  parents: [alice, bob]\n", "  - match: {}\n    requirements:\n      - [group:parnets]\n"))
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
+	if ev := eventsOfType(oa.AuditEvents(), "policy.rejected")[0]; !strings.Contains(ev["reason"].(string), `unknown group "parnets"`) {
+		t.Errorf("policy.rejected = %v", ev)
+	}
+	// The household's last good version: alice reviews her own Runtime's request.
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	decideAs(t, oa, "alice-subject", ref, "approve", nil)
+}

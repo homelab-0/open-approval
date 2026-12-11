@@ -3,6 +3,7 @@ package app_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,8 +11,8 @@ import (
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
 )
 
-// withRules replaces the household's rules.
-func withRules(rules string) string {
+// replaceRules replaces the household's rules.
+func replaceRules(rules string) string {
 	head, _, _ := strings.Cut(household, "rules:\n")
 	return head + "rules:\n" + rules
 }
@@ -54,7 +55,7 @@ func TestRules_SelectorsMatchEveryScopeField(t *testing.T) {
 			if !strings.HasPrefix(match, "{") {
 				match = "{" + match + "}"
 			}
-			oa := oatest.Start(t, strings.Replace(withRules("  - match: "+match+"\n    requirements:\n      - [represented_user]\n"),
+			oa := oatest.Start(t, strings.Replace(replaceRules("  - match: "+match+"\n    requirements:\n      - [represented_user]\n"),
 				"integrations:\n", "integrations:\n  other:\n    token_sha256: [\""+oatest.Hash("oai_test-other-integration-token-01")+"\"]\n", 1))
 			res := authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1")
 			if tc.matches {
@@ -67,7 +68,7 @@ func TestRules_SelectorsMatchEveryScopeField(t *testing.T) {
 }
 
 func TestRules_ADenyRuleWins(t *testing.T) {
-	oa := oatest.Start(t, withRules(`  - match: {action: "fakecrm.*"}
+	oa := oatest.Start(t, replaceRules(`  - match: {action: "fakecrm.*"}
     requirements:
       - [represented_user]
   - match: {action: fakecrm.contacts.delete}
@@ -87,14 +88,12 @@ func TestRules_ADenyRuleWins(t *testing.T) {
 	}
 	inv := invocation("alice-assistant", "y")
 	inv["action"].(map[string]any)["id"] = "fakecrm.contacts.delete"
-	if res := gw.Post("/v1/approval-requests", map[string]any{"invocation": inv}, "k6"); res.Status != http.StatusForbidden || res.Problem(t).Code != "denied_by_rule" {
-		t.Errorf("create a denied request: %d %s", res.Status, res.Body)
-	}
+	refusedWith(t, gw.Post("/v1/approval-requests", map[string]any{"invocation": inv}, "k6"), "denied_by_rule")
 }
 
 // withGroups gives the household Reviewer groups and replaces its rules.
 func withGroups(groups, rules string) string {
-	return strings.Replace(withRules(rules), "integrations:\n", "groups:\n"+groups+"integrations:\n", 1)
+	return strings.Replace(replaceRules(rules), "integrations:\n", "groups:\n"+groups+"integrations:\n", 1)
 }
 
 // decideAs records a Decision on the request page as the Person signed in
@@ -141,7 +140,7 @@ func TestRules_AGroupNamesReviewersButNeverTheRepresentedUser(t *testing.T) {
 }
 
 func TestRules_AHandleNamesAReviewerAndAdminsAreNotImplicitReviewers(t *testing.T) {
-	oa := oatest.Start(t, withRules(`  - match: {action: "fakecrm.*"}
+	oa := oatest.Start(t, replaceRules(`  - match: {action: "fakecrm.*"}
     requirements:
       - [sam]
 `))
@@ -167,27 +166,13 @@ func TestRules_ARequestNoOneCanReviewIsRefused(t *testing.T) {
 			oa := oatest.Start(t, policy)
 			gw := oa.Integration(gatewayToken)
 			refusedWith(t, authorize(gw, tc.runtime, "dana-phone", "k1"), "no_eligible_reviewer")
-			if res := gw.Post("/v1/approval-requests", map[string]any{"invocation": invocation(tc.runtime, "x")}, "k2"); res.Status != http.StatusForbidden || res.Problem(t).Code != "no_eligible_reviewer" {
-				t.Errorf("create: %d %s", res.Status, res.Body)
-			}
+			refusedWith(t, gw.Post("/v1/approval-requests", map[string]any{"invocation": invocation(tc.runtime, "x")}, "k2"), "no_eligible_reviewer")
 		})
 	}
 }
 
-func TestPolicy_AnUnknownGroupKeepsTheLastGoodVersion(t *testing.T) {
-	oa := oatest.Start(t, household, reloading())
-	writePolicy(t, oa, "tenant.yaml", withGroups("  parents: [alice, bob]\n", "  - match: {}\n    requirements:\n      - [group:parnets]\n"))
-	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.rejected")) == 1 })
-	if ev := eventsOfType(oa.AuditEvents(), "policy.rejected")[0]; !strings.Contains(ev["reason"].(string), `unknown group "parnets"`) {
-		t.Errorf("policy.rejected = %v", ev)
-	}
-	// The household's last good version: alice reviews her own Runtime's request.
-	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
-	decideAs(t, oa, "alice-subject", ref, "approve", nil)
-}
-
-// twoPeople needs the Represented User and a parent other than them.
-var twoPeople = withGroups("  parents: [alice, bob, sam]\n", `  - match: {action: "fakecrm.*"}
+// selfAndParent needs the Represented User and a parent other than them.
+var selfAndParent = withGroups("  parents: [alice, bob, sam]\n", `  - match: {action: "fakecrm.*"}
     requirements:
       - [represented_user]
       - [group:parents]
@@ -210,7 +195,7 @@ func TestRules_EveryRequirementNeedsADistinctPersonInAnyOrder(t *testing.T) {
 		"the parent first":           {"bob-subject", "alice-subject"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			oa := oatest.Start(t, twoPeople)
+			oa := oatest.Start(t, selfAndParent)
 			gw := oa.Integration(gatewayToken)
 			ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
 			if n := unmet(t, gw, ref); n != 2 {
@@ -219,10 +204,10 @@ func TestRules_EveryRequirementNeedsADistinctPersonInAnyOrder(t *testing.T) {
 
 			first, last := order[0], order[1]
 			page := requestPage(t, oa, first, ref)
-			if want := "Your approval is one of 2 needed; the last approver chooses the Grant."; page.Text("one-of-n") != want {
-				t.Errorf("first approver's note = %q, want %q", page.Text("one-of-n"), want)
+			if want := "Your approval is one of 2 needed; the last Reviewer to approve chooses the Grant."; page.Text("one-of-n") != want {
+				t.Errorf("first Reviewer's note = %q, want %q", page.Text("one-of-n"), want)
 			}
-			// The first approver's choice isn't the Grant.
+			// The first Reviewer's choice isn't the Grant.
 			decideAs(t, oa, first, ref, "approve", map[string]string{"shape": "named-reusable"})
 			if n := unmet(t, gw, ref); n != 1 {
 				t.Errorf("unmet after one approval = %d, want 1", n)
@@ -231,21 +216,21 @@ func TestRules_EveryRequirementNeedsADistinctPersonInAnyOrder(t *testing.T) {
 
 			page = requestPage(t, oa, last, ref)
 			if page.Has("one-of-n") {
-				t.Errorf("the last approver is told %q", page.Text("one-of-n"))
+				t.Errorf("the last Reviewer to approve is told %q", page.Text("one-of-n"))
 			}
 			if got := page.Text("approvals"); got != "1 of 2 approved" {
 				t.Errorf("approvals = %q", got)
 			}
 			decideAs(t, oa, last, ref, "approve", nil)
 			if a := allowed(t, authorize(gw, "alice-assistant", "dana-phone", "k3")); a.Grant.Shape != gen.Exact {
-				t.Errorf("grant shape = %s, want the last approver's exact", a.Grant.Shape)
+				t.Errorf("grant shape = %s, want the last Reviewer's exact", a.Grant.Shape)
 			}
 		})
 	}
 }
 
 func TestRules_OneEligibleDenialDenies(t *testing.T) {
-	oa := oatest.Start(t, twoPeople)
+	oa := oatest.Start(t, selfAndParent)
 	gw := oa.Integration(gatewayToken)
 	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
 	decideAs(t, oa, "alice-subject", ref, "approve", nil)
@@ -254,13 +239,13 @@ func TestRules_OneEligibleDenialDenies(t *testing.T) {
 }
 
 func TestRules_AnApprovalCountsOnlyWhileItsReviewerIsEligible(t *testing.T) {
-	oa := oatest.Start(t, twoPeople, reloading())
+	oa := oatest.Start(t, selfAndParent, reloading())
 	gw := oa.Integration(gatewayToken)
 	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
 	decideAs(t, oa, "bob-subject", ref, "approve", nil)
 
 	// Bob leaves the parents.
-	writePolicy(t, oa, "tenant.yaml", strings.Replace(twoPeople, "[alice, bob, sam]", "[alice, sam]", 1))
+	writePolicy(t, oa, "tenant.yaml", strings.Replace(selfAndParent, "[alice, bob, sam]", "[alice, sam]", 1))
 	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 2 })
 	if n := unmet(t, gw, ref); n != 2 {
 		t.Errorf("unmet once bob's approval lapsed = %d, want 2", n)
@@ -278,7 +263,7 @@ func TestRules_AnApprovalCountsOnlyWhileItsReviewerIsEligible(t *testing.T) {
 }
 
 func TestRules_AuthorizationAppliesThePolicyToEachInvocation(t *testing.T) {
-	oa := oatest.Start(t, withRules(`  - match: {action: "fakecrm.*"}
+	oa := oatest.Start(t, replaceRules(`  - match: {action: "fakecrm.*"}
     requirements:
       - [represented_user]
   - match: {action: fakecrm.contacts.delete}
@@ -315,26 +300,24 @@ func TestRules_TheReviewsTimelineShowsEachRequirement(t *testing.T) {
 `))
 	gw := oa.Integration(gatewayToken)
 	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
-	want := []string{"alice, the Represented User: waiting", "sam or anyone in parents: waiting"}
-	for i, page := 0, requestPage(t, oa, "sam-subject", ref); i < len(want); i++ {
-		if got := page.Text(fmt.Sprint("need-", i+1)); got != want[i] {
-			t.Errorf("before: need %d = %q, want %q", i+1, got, want[i])
+	timeline := func(when string, want ...string) {
+		t.Helper()
+		page := requestPage(t, oa, "sam-subject", ref)
+		for i, w := range want {
+			if got := page.Text(fmt.Sprint("requirement-", i+1)); got != w {
+				t.Errorf("%s: requirement %d = %q, want %q", when, i+1, got, w)
+			}
 		}
 	}
-
+	timeline("before", "alice, the Represented User: waiting", "sam or anyone in parents: waiting")
 	decideAs(t, oa, "alice-subject", ref, "approve", map[string]string{"shape": "named-reusable"})
-	want[0] = "alice, the Represented User: approved by alice, this action, via inbox"
-	for i, page := 0, requestPage(t, oa, "sam-subject", ref); i < len(want); i++ {
-		if got := page.Text(fmt.Sprint("need-", i+1)); got != want[i] {
-			t.Errorf("after: need %d = %q, want %q", i+1, got, want[i])
-		}
-	}
+	timeline("after", "alice, the Represented User: approved by alice, this action, via inbox", "sam or anyone in parents: waiting")
 }
 
 func TestRules_ReviewersAreMatchedToRequirementsTheyCanMeet(t *testing.T) {
 	// Bob could meet either requirement, sam only the first: bob must take
 	// the second, whoever approves first.
-	oa := oatest.Start(t, withRules(`  - match: {action: "fakecrm.*"}
+	oa := oatest.Start(t, replaceRules(`  - match: {action: "fakecrm.*"}
     requirements:
       - [bob, sam]
       - [bob]
@@ -350,7 +333,7 @@ func TestRules_ReviewersAreMatchedToRequirementsTheyCanMeet(t *testing.T) {
 }
 
 func TestRules_RulesAskingForTheSameReviewersAskOnce(t *testing.T) {
-	oa := oatest.Start(t, withRules(`  - match: {action: "fakecrm.*"}
+	oa := oatest.Start(t, replaceRules(`  - match: {action: "fakecrm.*"}
     requirements:
       - [represented_user, sam]
   - match: {action: "fakecrm.contacts.*"}
@@ -365,4 +348,65 @@ func TestRules_RulesAskingForTheSameReviewersAskOnce(t *testing.T) {
 	}
 	decideAs(t, oa, "alice-subject", ref, "approve", nil)
 	allowed(t, authorize(gw, "alice-assistant", "dana-phone", "k2"))
+}
+
+func TestRules_TheInboxAsksOnlyThoseWhoseApprovalWouldCount(t *testing.T) {
+	oa := oatest.Start(t, replaceRules(`  - match: {action: "fakecrm.*"}
+    requirements:
+      - [bob, sam]
+      - [represented_user]
+`))
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+	decideAs(t, oa, "bob-subject", ref, "approve", nil)
+
+	// Sam could have met the first requirement, but bob has: only alice is
+	// still needed.
+	for subject, needed := range map[string]bool{"alice-subject": true, "sam-subject": false} {
+		page := oa.Browser(t).SignIn(subject)
+		if got := slices.Contains(page.RowIDs("needs"), rowID(ref)); got != needed {
+			t.Errorf("%s is asked for a decision: %v, want %v", subject, got, needed)
+		}
+		if got := slices.Contains(page.RowIDs("waiting"), rowID(ref)); got == needed {
+			t.Errorf("%s sees it waiting on others: %v, want %v", subject, got, !needed)
+		}
+	}
+}
+
+func TestRules_ARuleAskingTwiceNeedsTwoPeople(t *testing.T) {
+	oa := oatest.Start(t, withGroups("  parents: [bob, sam]\n", `  - match: {action: "fakecrm.*"}
+    requirements:
+      - [group:parents]
+      - [group:parents]
+  - match: {action: "fakecrm.*"}
+    max_shape: named
+    requirements:
+      - [group:parents]
+`))
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+	if n := unmet(t, gw, ref); n != 2 {
+		t.Errorf("unmet = %d, want two parents", n)
+	}
+}
+
+func TestRules_ADecisionByAReviewerWhoLeftIsRefused(t *testing.T) {
+	oa := oatest.Start(t, selfAndParent, reloading())
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+	page := requestPage(t, oa, "bob-subject", ref)
+	form := page.Form("decision")
+
+	// Bob leaves the parents while his page is open.
+	writePolicy(t, oa, "tenant.yaml", strings.Replace(selfAndParent, "[alice, bob, sam]", "[alice, sam]", 1))
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 2 })
+	form.Set("verdict", "approve")
+	// He may no longer see it, so learns nothing of it; the attempt is recorded.
+	if page := form.Submit(); page.Status != http.StatusNotFound {
+		t.Errorf("bob's Decision got %d", page.Status)
+	}
+	assertPending(t, gw, ref)
+	if refused := eventsOfType(oa.AuditEvents(), "decision.refused"); len(refused) != 1 || refused[0]["reviewer"] != "bob" || refused[0]["code"] != "not_eligible" {
+		t.Errorf("decision.refused = %v", refused)
+	}
 }
