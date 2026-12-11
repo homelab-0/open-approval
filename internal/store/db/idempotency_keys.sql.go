@@ -77,7 +77,9 @@ type DeleteExpiredIdempotencyKeyParams struct {
 }
 
 // Claims are inserted in a transaction held open for the whole request, so a
-// row is only ever visible to others together with its stored response.
+// claim is only ever visible to others together with its stored response.
+// The exception is a reservation: a committed row with no response yet, made
+// by an Authorization that waits for a Decision before it claims its key.
 func (q *Queries) DeleteExpiredIdempotencyKey(ctx context.Context, arg DeleteExpiredIdempotencyKeyParams) error {
 	_, err := q.db.Exec(ctx, deleteExpiredIdempotencyKey, arg.Integration, arg.Key, arg.Now)
 	return err
@@ -95,6 +97,34 @@ type GetIdempotencyKeyParams struct {
 
 func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (IdempotencyKey, error) {
 	row := q.db.QueryRow(ctx, getIdempotencyKey, arg.Integration, arg.Key)
+	var i IdempotencyKey
+	err := row.Scan(
+		&i.Integration,
+		&i.Key,
+		&i.RequestHash,
+		&i.Status,
+		&i.ContentType,
+		&i.Body,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const lockIdempotencyKey = `-- name: LockIdempotencyKey :one
+SELECT integration, key, request_hash, status, content_type, body, created_at, expires_at FROM idempotency_keys
+WHERE integration = $1 AND key = $2
+FOR UPDATE
+`
+
+type LockIdempotencyKeyParams struct {
+	Integration string
+	Key         string
+}
+
+// Waits for whoever holds the key, then locks it.
+func (q *Queries) LockIdempotencyKey(ctx context.Context, arg LockIdempotencyKeyParams) (IdempotencyKey, error) {
+	row := q.db.QueryRow(ctx, lockIdempotencyKey, arg.Integration, arg.Key)
 	var i IdempotencyKey
 	err := row.Scan(
 		&i.Integration,

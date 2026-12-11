@@ -56,8 +56,15 @@ type Summary struct {
 // Inbox returns the Approval Requests the Person with handle may see in
 // their Tenant: as Represented User, as an eligible Reviewer under the
 // current Policy, or as a Tenant admin.
-func (s *Service) Inbox(ctx context.Context, tenant *policy.Tenant, handle string) (Inbox, error) {
-	q := db.New(s.pool)
+func (s *Service) Inbox(ctx context.Context, tenant *policy.Tenant, handle string) (in Inbox, err error) {
+	err = s.inSnapshot(ctx, func(q *db.Queries) error {
+		in, err = s.inbox(ctx, q, tenant, handle)
+		return err
+	})
+	return in, err
+}
+
+func (s *Service) inbox(ctx context.Context, q *db.Queries, tenant *policy.Tenant, handle string) (Inbox, error) {
 	now := s.clock.Now()
 	pending, err := q.ListTenantPending(ctx, db.ListTenantPendingParams{Tenant: tenant.Slug, Now: now})
 	if err != nil {
@@ -109,6 +116,13 @@ func (s *Service) Inbox(ctx context.Context, tenant *policy.Tenant, handle strin
 	return in, nil
 }
 
+// inSnapshot runs fn's reads in one read-only snapshot, so that what they
+// show agrees: a request decided meanwhile is not both pending and decided.
+func (s *Service) inSnapshot(ctx context.Context, fn func(*db.Queries) error) error {
+	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	return pgx.BeginTxFunc(ctx, s.pool, opts, func(tx pgx.Tx) error { return fn(db.New(tx)) })
+}
+
 // summarize presents a stored request and its Decisions.
 func summarize(tenant *policy.Tenant, row db.ApprovalRequest, decisions []db.Decision, now time.Time) Summary {
 	sum := Summary{
@@ -154,8 +168,15 @@ type Detail struct {
 
 // Detail returns one of the Tenant's Approval Requests for the Person, or
 // ErrNotFound if they may not see it.
-func (s *Service) Detail(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID) (Detail, error) {
-	q := db.New(s.pool)
+func (s *Service) Detail(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID) (d Detail, err error) {
+	err = s.inSnapshot(ctx, func(q *db.Queries) error {
+		d, err = s.detail(ctx, q, tenant, handle, id)
+		return err
+	})
+	return d, err
+}
+
+func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tenant, handle string, id uuid.UUID) (Detail, error) {
 	row, err := q.GetTenantRequest(ctx, db.GetTenantRequestParams{ID: id, Tenant: tenant.Slug})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Detail{}, ErrNotFound

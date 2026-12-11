@@ -114,3 +114,41 @@ func TestWait_WaitingCallsDoNotStarveTheService(t *testing.T) {
 		pendingRef(t, <-waiting)
 	}
 }
+
+func TestWait_AKeyReusedForAnotherInvocationDuringAWaitOpensNothing(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	waiting := make(chan *oatest.Response, 1)
+	go func() {
+		waiting <- gw.Post("/v1/authorizations?wait=3", map[string]any{"invocation": invocation("alice-assistant", "dana-phone")}, "k1")
+	}()
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "approval_request.created")) == 1 })
+
+	res := gw.Post("/v1/authorizations?wait=3", map[string]any{"invocation": invocation("alice-assistant", "dana-email")}, "k1")
+	if res.Status != http.StatusConflict || res.Problem(t).Code != "idempotency_conflict" {
+		t.Fatalf("the same key for another Invocation: %d %s", res.Status, res.Body)
+	}
+	pendingRef(t, <-waiting)
+	if n := len(eventsOfType(oa.AuditEvents(), "approval_request.created")); n != 1 {
+		t.Fatalf("%d Approval Requests opened; the conflicting call opened one", n)
+	}
+}
+
+func TestWait_ARetryDuringTheWaitGetsTheSameAuthorization(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	body := map[string]any{"invocation": invocation("alice-assistant", "dana-phone")}
+	first, retry := make(chan *oatest.Response, 1), make(chan *oatest.Response, 1)
+	go func() { first <- gw.Post("/v1/authorizations?wait=20", body, "k1") }()
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "approval_request.created")) == 1 })
+	go func() { retry <- gw.Post("/v1/authorizations?wait=20", body, "k1") }()
+	approveFromInbox(t, oa)
+
+	a, b := allowed(t, <-first), allowed(t, <-retry)
+	if a.Id != b.Id {
+		t.Errorf("the retry was authorized separately: %s and %s", a.Id, b.Id)
+	}
+	if n := len(eventsOfType(oa.AuditEvents(), "approval_request.created")); n != 1 {
+		t.Errorf("%d Approval Requests opened", n)
+	}
+}

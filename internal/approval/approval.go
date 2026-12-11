@@ -203,15 +203,13 @@ func (s *Service) Authorize(ctx context.Context, integ *policy.Integration, inv 
 // pollInterval is how often a long-poll looks for a Decision.
 const pollInterval = 200 * time.Millisecond
 
-// AwaitDecision lets an Authorization wait for a Decision. In a transaction
-// of its own, so that nothing is locked while it waits, it opens (or finds)
-// the Approval Request for the Invocation; then it waits up to wait for the
-// request to be decided. It authorizes nothing, and leaves any refusal to the
-// Authorization that follows to record.
-func (s *Service) AwaitDecision(ctx context.Context, integ *policy.Integration, inv Invocation, wait time.Duration) error {
-	ctx = store.WithoutTx(ctx)
-	var id *uuid.UUID
-	err := s.inTx(ctx, func(q *db.Queries) error {
+// OpenToWait opens (or finds) the Approval Request an Authorization that
+// waits for a Decision would wait on (see Await). ok is false when there is
+// none: a Grant already covers the Invocation, or it would be refused. It
+// authorizes nothing, and leaves any refusal to the Authorization that
+// follows to record.
+func (s *Service) OpenToWait(ctx context.Context, integ *policy.Integration, inv Invocation) (id uuid.UUID, ok bool, err error) {
+	err = s.inTx(ctx, func(q *db.Queries) error {
 		a, err := s.admit(ctx, q, integ, inv)
 		if err != nil || a.refusal != nil {
 			return err
@@ -222,14 +220,10 @@ func (s *Service) AwaitDecision(ctx context.Context, integ *policy.Integration, 
 		if err := s.open(ctx, q, a); err != nil || a.refusal != nil {
 			return err
 		}
-		id = &a.req.ID
+		id, ok = a.req.ID, true
 		return nil
 	})
-	if err != nil || id == nil {
-		return err
-	}
-	_, err = s.Await(ctx, integ, *id, wait)
-	return err
+	return id, ok && err == nil, err
 }
 
 // Await returns one of the Integration's Approval Requests once it is no

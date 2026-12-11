@@ -11,11 +11,14 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/homelab-0/open-approval/internal/api/gen"
+	"github.com/homelab-0/open-approval/internal/approval"
 	"github.com/homelab-0/open-approval/internal/httpx"
+	"github.com/homelab-0/open-approval/internal/policy"
 	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
@@ -45,6 +48,9 @@ const (
 //
 // The same key with a different endpoint or body is a 409. The query (only
 // wait) is not part of a request's identity.
+//
+// An Authorization that waits for a Decision reserves its key first (see
+// awaitBeforeClaim), and its claim takes the reservation over.
 func (s *server) idempotent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -72,7 +78,7 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 			replay(w, stored, hash)
 			return
 		}
-		s.awaitBeforeClaim(r, body)
+		s.awaitBeforeClaim(r, body, key, hash)
 
 		tx, err := s.Pool.Begin(ctx)
 		if err != nil {
@@ -147,10 +153,14 @@ func replay(w http.ResponseWriter, stored db.IdempotencyKey, hash []byte) {
 // awaitBeforeClaim lets an Authorization that asks to wait do its waiting
 // before its key is claimed: a claimed key holds a transaction, and so a
 // database connection, and long-polls holding those could use up the pool.
-// The wait opens (or finds) the Approval Request in a transaction of its own
-// and polls for a Decision; the Authorization then runs as usual. A request
-// the contract rejects doesn't wait: the handler answers it.
-func (s *server) awaitBeforeClaim(r *http.Request, body []byte) {
+//
+// In one short transaction it reserves the key and opens (or finds) the
+// Approval Request, so a call holding the key for another request opens
+// nothing. It then polls for a Decision, holding nothing, and the
+// Authorization runs as usual. A request the contract rejects doesn't wait:
+// the handler answers it. So does one whose key is taken, or whose
+// Invocation needs no wait.
+func (s *server) awaitBeforeClaim(r *http.Request, body []byte, key string, hash []byte) {
 	m := r.Context().Value(routeKey{}).(matchedRoute)
 	wait, err := strconv.Atoi(r.URL.Query().Get("wait"))
 	if m.route.Operation.OperationID != "authorize" || err != nil || wait <= 0 {
@@ -166,17 +176,44 @@ func (s *server) awaitBeforeClaim(r *http.Request, body []byte) {
 	if dec.Decode(&req) != nil {
 		return
 	}
-	ctx := r.Context()
-	err = s.Service.AwaitDecision(ctx, integrationFrom(ctx), toInvocation(req.Invocation), time.Duration(wait)*time.Second)
+	ctx, integ := r.Context(), integrationFrom(r.Context())
+	id, ok, err := s.reserveAndOpen(ctx, integ, key, hash, toInvocation(req.Invocation))
+	if err == nil && ok {
+		_, err = s.Service.Await(ctx, integ, id, time.Duration(wait)*time.Second)
+	}
 	if err != nil && ctx.Err() == nil {
 		// The Authorization that follows meets the same trouble and answers it.
 		s.Log.Warn("waiting for a decision failed", "request_id", httpx.RequestID(ctx), "error", err.Error())
 	}
 }
 
+// reserveAndOpen reserves the key and opens (or finds) the Approval Request
+// the Invocation would wait on, committing both. ok is false, and nothing is
+// committed, if the key is taken or there is nothing to wait on.
+func (s *server) reserveAndOpen(ctx context.Context, integ *policy.Integration, key string, hash []byte, inv approval.Invocation) (id uuid.UUID, ok bool, err error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return id, false, err
+	}
+	defer func() {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+		defer cancel()
+		_ = tx.Rollback(rbCtx) // a no-op after Commit
+	}()
+	_, claimed, err := s.claimKey(ctx, tx, db.New(tx), integ.ID, key, hash)
+	if err != nil || !claimed {
+		return id, false, err
+	}
+	if id, ok, err = s.Service.OpenToWait(store.WithTx(ctx, tx), integ, inv); err != nil || !ok {
+		return id, false, err
+	}
+	return id, true, tx.Commit(ctx)
+}
+
 // claimKey inserts the key's claim in tx, waiting for any in-flight request
-// with the same key. claimed is false when a completed request already holds
-// the key; stored is then that request's record.
+// with the same key, or takes over the key's reservation for the same
+// request. claimed is false when another request holds the key, or a
+// completed one did; stored is then its record.
 func (s *server) claimKey(ctx context.Context, tx pgx.Tx, q *db.Queries, integ, key string, hash []byte) (stored db.IdempotencyKey, claimed bool, err error) {
 	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+duplicateWait+"'"); err != nil {
 		return stored, false, err
@@ -191,8 +228,11 @@ func (s *server) claimKey(ctx context.Context, tx pgx.Tx, q *db.Queries, integ, 
 	if err != nil || n == 1 {
 		return stored, n == 1, err
 	}
-	stored, err = q.GetIdempotencyKey(ctx, db.GetIdempotencyKeyParams{Integration: integ, Key: key})
-	return stored, false, err
+	stored, err = q.LockIdempotencyKey(ctx, db.LockIdempotencyKeyParams{Integration: integ, Key: key})
+	if err != nil {
+		return stored, false, err
+	}
+	return stored, stored.Status == nil && bytes.Equal(stored.RequestHash, hash), nil
 }
 
 // requestHash binds a key to the endpoint and body it was first used with.
