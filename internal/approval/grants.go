@@ -78,10 +78,10 @@ var lifetimeSteps = []time.Duration{
 }
 
 // offersFor lays out the decision panel's cards for a request under the
-// Tenant's current Policy. The Policy matches the request's action whenever
-// someone may decide it.
+// Tenant's current Policy, which allows the request whenever someone may
+// decide it.
 func offersFor(tenant *policy.Tenant, row db.ApprovalRequest) []Offer {
-	ev, _ := tenant.Evaluate(row.ActionID)
+	ev := tenant.Evaluate(policyInvocation(row))
 	return offers(ev.Bound, Permission(row.EffectivePermission), Shape(deref(row.SuggestedShape)))
 }
 

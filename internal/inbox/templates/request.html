@@ -31,6 +31,10 @@
 
   <section class="card" aria-labelledby="reviews-h">
     <div class="card-h"><h2 id="reviews-h">Reviews</h2><span class="muted small" id="approvals">{{.Approvals}} of {{.Requirements}} approved</span></div>
+    {{with .ReviewRequirements}}<ul class="timeline" id="requirements">
+      {{range $i, $n := .}}<li id="requirement-{{add1 $i}}" class="{{if .By}}decision-approve{{else}}waiting{{end}}"><span class="dot">{{if .By}}{{icon "check"}}{{else}}{{icon "clock"}}{{end}}</span><div><span class="strong">{{.Who}}:</span> <span class="small muted">{{with .By}}approved by {{.Reviewer}}, {{shapeLabel .Shape}}, via {{.Via}}{{else}}waiting{{end}}</span></div></li>
+      {{end}}
+    </ul>{{end}}
     <ul class="timeline" id="reviews">
       {{range .Decisions}}<li class="decision-{{.Verdict}}"><span class="dot">{{if eq .Verdict "approve"}}{{icon "check"}}{{else}}{{icon "x"}}{{end}}</span><div><div class="strong">{{if eq .Verdict "approve"}}Approved{{else}}Denied{{end}} by {{.Reviewer}}</div><div class="small muted">via {{.Via}} · {{ago .DecidedAt}}{{with .PolicyVersion}} · Policy version <span class="review-policy-version">{{.}}</span>{{end}}</div></div></li>
       {{else}}<li class="muted small">No one has decided yet.</li>{{end}}
@@ -43,6 +47,7 @@
   {{if .CanDecide}}
     <form id="decision" method="post" action="/requests/{{.ID}}/decision">
       <div class="card-h"><h2 id="decision-h">Your decision</h2></div>
+      {{with .ApprovalsNeeded}}<p class="note small" id="one-of-n">Your approval is one of {{.}} needed; the last Reviewer to approve chooses the Grant.</p>{{end}}
       <div class="card-b">
         <p class="small muted">What should {{.RuntimeID}} be allowed to do?</p>
         <div class="choices">

@@ -29,12 +29,14 @@ type Code string
 
 // Refusal codes.
 const (
-	CodeApprovalPending Code = "approval_pending"
-	CodeApprovalDenied  Code = "approval_denied"
-	CodeNoMatchingRule  Code = "no_matching_rule"
-	CodeUnknownRuntime  Code = "unknown_runtime"
-	CodeRuntimeDisabled Code = "runtime_disabled"
-	CodeTooManyPending  Code = "too_many_pending"
+	CodeApprovalPending    Code = "approval_pending"
+	CodeApprovalDenied     Code = "approval_denied"
+	CodeNoMatchingRule     Code = "no_matching_rule"
+	CodeDeniedByRule       Code = "denied_by_rule"
+	CodeNoEligibleReviewer Code = "no_eligible_reviewer"
+	CodeUnknownRuntime     Code = "unknown_runtime"
+	CodeRuntimeDisabled    Code = "runtime_disabled"
+	CodeTooManyPending     Code = "too_many_pending"
 )
 
 // Refusal is a policy or approval answer that is not an Authorization.
@@ -248,8 +250,8 @@ func (s *Service) Await(ctx context.Context, integ *policy.Integration, id uuid.
 	}
 }
 
-// coveringGrants are the active Grants that cover the attempt's Invocation,
-// soonest to expire first.
+// coveringGrants are the active Grants that cover the attempt's Invocation
+// and fit what the Policy allows for it now, soonest to expire first.
 func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt) ([]db.Grant, error) {
 	grants, err := q.ActiveGrants(ctx, db.ActiveGrantsParams{
 		Integration: a.integ.ID, RuntimeID: a.rt.ID, ConnectionID: a.inv.Connection.ID, Now: a.now,
@@ -259,7 +261,7 @@ func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt)
 	}
 	out := grants[:0]
 	for _, g := range grants {
-		if covers(g, a.inv, a.perm) {
+		if covers(g, a.inv, a.perm) && fits(g, a.bound) {
 			out = append(out, g)
 		}
 	}
@@ -335,6 +337,16 @@ func covers(g db.Grant, inv Invocation, perm Permission) bool {
 		return int(*g.DigestVersion) == inv.Digest.Version && *g.Digest == inv.Digest.Value
 	}
 	return true
+}
+
+// fits reports whether a Grant is within the bound the current Policy sets
+// for an Invocation: no wider a shape, reusable only where allowed, and a
+// lease's ceiling no higher. A Grant issued under a wider bound, for another
+// action or an earlier Policy, doesn't cover an Invocation a rule narrows.
+func fits(g db.Grant, b policy.Bound) bool {
+	return Shape(g.Shape).Rank() <= b.MaxShape.Rank() &&
+		(g.OneTime || b.AllowReusable) &&
+		(Shape(g.Shape) != ShapeLease || Permission(g.Ceiling).Rank() <= b.MaxCeiling.Rank())
 }
 
 // actionMatches reports whether an action id matches a Grant's action
@@ -416,9 +428,17 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	if !rt.Enabled {
 		return refuse(CodeRuntimeDisabled, "This Runtime is disabled.")
 	}
-	ev, matched := tenant.Evaluate(inv.Action.ID)
-	if !matched {
+	ev := tenant.Evaluate(policy.Invocation{
+		Integration: integ.ID, Runtime: rt.ID, RepresentedUser: rt.Person,
+		Connection: inv.Connection.ID, Action: inv.Action.ID, Permission: a.perm,
+	})
+	switch ev.Admission {
+	case policy.NoMatchingRule:
 		return refuse(CodeNoMatchingRule, "No Policy rule allows this action.")
+	case policy.DeniedByRule:
+		return refuse(CodeDeniedByRule, "A Policy rule denies this action.")
+	case policy.NoEligibleReviewer:
+		return refuse(CodeNoEligibleReviewer, "No eligible Reviewers can meet every Review Requirement.")
 	}
 	a.requirements, a.bound = len(ev.Requirements), ev.Bound
 	return a, nil
@@ -448,9 +468,9 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 	})
 	switch {
 	case err == nil:
-		req := toRequest(existing, a.now)
+		req, err := present(ctx, q, integ.Tenant, existing, a.now)
 		a.req = &req
-		return nil
+		return err
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
@@ -531,18 +551,39 @@ func policyVersion(t *policy.Tenant) *int64 {
 }
 
 // Request returns one of the Integration's Approval Requests.
-func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uuid.UUID) (Request, error) {
-	row, err := db.New(s.pool).GetApprovalRequest(ctx, db.GetApprovalRequestParams{ID: id, Integration: integ.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Request{}, ErrNotFound
+func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uuid.UUID) (req Request, err error) {
+	// One snapshot, so the request, its Decisions and its Grant agree.
+	err = s.inSnapshot(ctx, func(q *db.Queries) error {
+		row, err := q.GetApprovalRequest(ctx, db.GetApprovalRequestParams{ID: id, Integration: integ.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		now := s.clock.Now()
+		if req, err = present(ctx, q, integ.Tenant, row, now); err != nil {
+			return err
+		}
+		req.Grant, err = requestGrant(ctx, q, id, now)
+		return err
+	})
+	return req, err
+}
+
+// present presents a stored request, counting a pending one's unmet Review
+// Requirements under the current Policy.
+func present(ctx context.Context, q *db.Queries, tenant *policy.Tenant, row db.ApprovalRequest, now time.Time) (Request, error) {
+	req := toRequest(row, now)
+	if req.State != StatePending {
+		return req, nil
 	}
+	decisions, err := q.ListDecisions(ctx, row.ID)
 	if err != nil {
 		return Request{}, err
 	}
-	now := s.clock.Now()
-	req := toRequest(row, now)
-	if req.Grant, err = requestGrant(ctx, db.New(s.pool), id, now); err != nil {
-		return Request{}, err
+	if r, ok := review(tenant, row, approvedBy(decisions), now); ok {
+		req.UnmetRequirements = r.Unmet()
 	}
 	return req, nil
 }
@@ -644,6 +685,26 @@ func toRequest(row db.ApprovalRequest, now time.Time) Request {
 		}
 	}
 	return Request{ID: row.ID, State: state, UnmetRequirements: unmet, ExpiresAt: row.ExpiresAt}
+}
+
+// policyInvocation is what the Policy evaluates a stored request's
+// Invocation by, at the effective Permission it was raised at.
+func policyInvocation(row db.ApprovalRequest) policy.Invocation {
+	return policy.Invocation{
+		Integration: row.Integration, Runtime: row.RuntimeID, RepresentedUser: deref(row.RepresentedUser),
+		Connection: row.ConnectionID, Action: row.ActionID, Permission: Permission(row.EffectivePermission),
+	}
+}
+
+// review meets a pending request's Review Requirements with the approvals of
+// the Reviewers who approved, under the current Policy, so an approval counts
+// only while its Reviewer is still eligible. ok is false for a request no
+// longer pending, or one the Policy no longer allows.
+func review(tenant *policy.Tenant, row db.ApprovalRequest, approved []string, now time.Time) (policy.Review, bool) {
+	if toRequest(row, now).State != StatePending {
+		return policy.Review{}, false
+	}
+	return tenant.Review(policyInvocation(row), approved)
 }
 
 // deref is *p, or "" when p is nil.

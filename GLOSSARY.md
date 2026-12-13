@@ -86,6 +86,14 @@ _Avoid_: Tenant configuration, rules engine, config, ACL
 One approval a **Policy** demands of an **Approval Request**, satisfiable by any one **Reviewer** from a set of eligible **Persons**; each requirement needs a different **Reviewer**.
 _Avoid_: Approval step, quorum, threshold
 
+**Reviewer Group**:
+A named list of **Persons** in a **Policy**, which a **Review Requirement** may name to make all of them eligible; membership comes only from the **Policy**, never from identity-provider claims.
+_Avoid_: Role, team, IdP group
+
+**Deny Rule**:
+A **Policy** rule that refuses every **Invocation** it matches, whatever other rules allow.
+_Avoid_: Block rule, blacklist
+
 ### Reaching people
 
 **Channel**:

@@ -152,7 +152,7 @@ func TestAcceptance_OnlyAnEligibleReviewerCanDecide(t *testing.T) {
 	if page := forge(alice); page.Status != http.StatusForbidden || !page.Has("not-eligible") {
 		t.Fatalf("a forged decision by an ineligible admin: %d", page.Status)
 	}
-	// Sam can't even see it.
+	// Sam can't even see it, so learns nothing of it; his attempt is recorded.
 	sam := oa.Browser(t)
 	sam.SignIn("sam-subject")
 	if page := forge(sam); page.Status != http.StatusNotFound {
@@ -160,7 +160,8 @@ func TestAcceptance_OnlyAnEligibleReviewerCanDecide(t *testing.T) {
 	}
 	assertPending(t, gw, ref)
 	refused := eventsOfType(oa.AuditEvents(), "decision.refused")
-	if len(refused) != 1 || refused[0]["reviewer"] != "alice" || refused[0]["code"] != "not_eligible" {
+	if len(refused) != 2 || refused[0]["reviewer"] != "alice" || refused[1]["reviewer"] != "sam" ||
+		refused[0]["code"] != "not_eligible" || refused[1]["code"] != "not_eligible" {
 		t.Fatalf("decision.refused events = %v", refused)
 	}
 	if n := len(eventsOfType(oa.AuditEvents(), "decision.recorded")); n != 0 {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -77,7 +78,7 @@ func (s *Service) inbox(ctx context.Context, q *db.Queries, tenant *policy.Tenan
 	visible := func(rows []db.ApprovalRequest) []db.ApprovalRequest {
 		var out []db.ApprovalRequest
 		for _, row := range rows {
-			if tenant.CanSee(row.ActionID, deref(row.RepresentedUser), handle) {
+			if tenant.CanSee(policyInvocation(row), handle) {
 				out = append(out, row)
 			}
 		}
@@ -103,8 +104,7 @@ func (s *Service) inbox(ctx context.Context, q *db.Queries, tenant *policy.Tenan
 	var in Inbox
 	for _, row := range pending {
 		sum := summarize(tenant, row, byRequest[row.ID], now)
-		rep := deref(row.RepresentedUser)
-		if tenant.Eligible(row.ActionID, rep, handle) && !decidedBy(sum.Decisions, handle) {
+		if !decidedBy(sum.Decisions, handle) && wouldCount(tenant, row, approvedBy(byRequest[row.ID]), handle, now) {
 			in.NeedsYou = append(in.NeedsYou, sum)
 		} else {
 			in.Waiting = append(in.Waiting, sum)
@@ -135,10 +135,24 @@ func summarize(tenant *policy.Tenant, row db.ApprovalRequest, decisions []db.Dec
 	for _, d := range decisions {
 		sum.Decisions = append(sum.Decisions, toDecision(d))
 	}
-	if unmet := tenant.Unmet(row.ActionID, sum.RepresentedUser, approvedBy(decisions)); unmet >= 0 {
-		sum.Approvals = max(sum.Requirements-unmet, 0)
+	approved := approvedBy(decisions)
+	// A pending request is counted under the current Policy, and one it no
+	// longer allows counts no approvals; a settled one as it was decided.
+	switch r, ok := review(tenant, row, approved, now); {
+	case ok:
+		sum.Requirements, sum.Approvals = len(r.Requirements), len(r.Requirements)-r.Unmet()
+	case sum.State != StatePending:
+		sum.Approvals = min(len(approved), sum.Requirements)
 	}
 	return sum
+}
+
+// wouldCount reports whether the Person's approval would meet a Review
+// Requirement of the pending request that is not yet met.
+func wouldCount(tenant *policy.Tenant, row db.ApprovalRequest, approved []string, handle string, now time.Time) bool {
+	before, ok := review(tenant, row, approved, now)
+	after, _ := review(tenant, row, append(slices.Clone(approved), handle), now)
+	return ok && after.Unmet() < before.Unmet()
 }
 
 func decidedBy(decisions []Decision, handle string) bool {
@@ -166,6 +180,13 @@ type Detail struct {
 	Grant         *Grant
 	// CanDecide is whether the viewer may decide it now.
 	CanDecide bool
+	// ReviewRequirements are those of a pending request under the current
+	// Policy, in order.
+	ReviewRequirements []ReviewRequirement
+	// ApprovalsNeeded is how many approvals the request needs when the
+	// viewer's wouldn't be the last, so their choice of Grant wouldn't be
+	// the one issued; zero otherwise.
+	ApprovalsNeeded int
 	// Offers are the Grants the viewer may choose from, when they can decide.
 	Offers []Offer
 }
@@ -188,8 +209,8 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 	if err != nil {
 		return Detail{}, err
 	}
-	rep := deref(row.RepresentedUser)
-	if !tenant.CanSee(row.ActionID, rep, handle) {
+	inv := policyInvocation(row)
+	if !tenant.CanSee(inv, handle) {
 		return Detail{}, ErrNotFound
 	}
 	decisions, err := q.ListDecisions(ctx, id)
@@ -211,14 +232,42 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 	if err := json.Unmarshal(row.Preview, &d.Preview); err != nil {
 		return Detail{}, fmt.Errorf("preview of request %s: %w", id, err)
 	}
-	d.CanDecide = d.State == StatePending && !decidedBy(d.Decisions, handle) && tenant.Eligible(row.ActionID, rep, handle)
+	d.CanDecide = d.State == StatePending && !decidedBy(d.Decisions, handle) && tenant.Eligible(inv, handle)
+	approved := approvedBy(decisions)
+	if r, ok := review(tenant, row, approved, now); ok {
+		d.ReviewRequirements = reviewRequirements(r, d.RepresentedUser, d.Decisions)
+	}
 	if d.CanDecide {
 		d.Offers = offersFor(tenant, row)
+		if !met(tenant, row, append(approved, handle)) {
+			d.ApprovalsNeeded = d.Requirements
+		}
 	}
 	if d.Grant, err = requestGrant(ctx, q, id, now); err != nil {
 		return Detail{}, err
 	}
 	return d, nil
+}
+
+// ReviewRequirement is one Review Requirement as the request page shows it.
+type ReviewRequirement struct {
+	// Who names its eligible Reviewers in plain words.
+	Who string
+	// By is the approving Decision that meets it, or nil while it waits.
+	By *Decision
+}
+
+// reviewRequirements lists the requirements of a review, each with the
+// Decision meeting it.
+func reviewRequirements(r policy.Review, representedUser string, decisions []Decision) []ReviewRequirement {
+	out := make([]ReviewRequirement, len(r.Requirements))
+	for i, req := range r.Requirements {
+		out[i].Who = req.Words(representedUser)
+		if j := slices.IndexFunc(decisions, func(d Decision) bool { return d.Reviewer == r.MetBy[i] }); r.MetBy[i] != "" && j >= 0 {
+			out[i].By = &decisions[j]
+		}
+	}
+	return out
 }
 
 // toDecision presents a stored Decision.

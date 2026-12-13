@@ -203,6 +203,7 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 .card-b > p + * { margin-top: 12px; }
 .card-b > p { margin: 0; }
 .card-b > p + p { margin-top: 6px; }
+.note { margin: 14px 18px 0; padding: 10px 12px; border-radius: var(--r); background: var(--brand-50); color: var(--brand-600); }
 .actions { display: flex; gap: 8px; padding: 0 18px 18px; }
 .actions .btn { flex: 1; justify-content: center; }
 .btn-danger { background: var(--surface); color: var(--bad-700); border-color: var(--bad-200); }

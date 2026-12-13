@@ -311,6 +311,7 @@ func (s *server) parsePages() error {
 		"cardTitle":   cardTitle,
 		"shapeLabel":  shapeLabel,
 		"service":     approval.ServiceOf,
+		"add1":        func(i int) int { return i + 1 },
 	}
 	s.pages = map[string]*template.Template{}
 	for page := range layouts {
