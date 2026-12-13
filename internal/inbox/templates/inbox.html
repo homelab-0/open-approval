@@ -44,7 +44,7 @@
     <tr id="request-{{.ID}}">
       <td><a class="t" href="/requests/{{.ID}}">{{.Title}}</a><div class="small faint">{{.RuntimeID}}</div></td>
       <td class="hide-sm"><code>{{.ActionID}}</code></td>
-      <td><span class="badge b-{{.State}}">{{stateLabel .State}}</span></td>
+      <td><span class="badge b-{{.State}}">{{stateLabel .State}}</span>{{with .Reason}}<div class="small muted cancel-reason">{{.}}</div>{{end}}</td>
       <td class="hide-sm">{{range .Decisions}}<div class="row small">{{template "avatar" .Reviewer}}<span>{{.Reviewer}} <span class="faint">via {{.Via}}</span></span></div>{{end}}</td>
       <td class="hide-sm small muted">{{with .DecidedAt}}{{ago .}}{{end}}</td>
     </tr>{{end}}</tbody>

@@ -53,3 +53,16 @@ WHERE integration = @integration AND runtime_id = @runtime_id
   AND state = 'denied' AND expires_at > @now
 ORDER BY expires_at DESC
 LIMIT 1;
+
+-- name: CancelPendingOnOtherAccount :many
+-- Cancels the Integration's pending requests on a connection that were asked
+-- for another provider account than the one it reaches now: one told apart
+-- by its verified account id, or else by the connection's label.
+UPDATE approval_requests
+SET state = 'cancelled', cancel_reason = @reason::text, decided_at = @now::timestamptz
+WHERE integration = @integration AND connection_id = @connection_id
+  AND state = 'pending' AND expires_at > @now
+  AND NOT (account_verified = @account_verified::boolean AND CASE
+      WHEN @account_verified::boolean THEN account_id = @account_id
+      ELSE connection_label = @connection_label END)
+RETURNING *;

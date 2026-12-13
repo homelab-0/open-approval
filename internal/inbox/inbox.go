@@ -211,8 +211,11 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, v *viewer) {
 		// A repeated submission changes nothing; the page shows the Decision.
 		http.Redirect(w, r, back, http.StatusSeeOther) //nolint:gosec // a local path built from a parsed UUID
 	case errors.As(err, &late):
-		s.refused(w, http.StatusConflict, "not-pending", "This request is no longer pending",
-			"It was "+strings.ToLower(stateLabel(late.State))+" before your Decision arrived. Nothing was decided.", back)
+		detail := "It was " + strings.ToLower(stateLabel(late.State)) + " before your Decision arrived."
+		if late.Reason != "" {
+			detail = strings.TrimSuffix(detail, ".") + ": " + late.Reason
+		}
+		s.refused(w, http.StatusConflict, "not-pending", "This request is no longer pending", detail+" Nothing was decided.", back)
 	case errors.Is(err, approval.ErrNotAllowed):
 		s.notAllowed(w, back)
 	case errors.Is(err, approval.ErrNotEligible):

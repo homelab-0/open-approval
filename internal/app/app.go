@@ -91,8 +91,14 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		}
 	}()
 
+	svc := approval.New(pool, opts.Clock, approval.Options{MaxPendingPerRuntime: cfg.MaxPendingPerRuntime, ClaimWindow: cfg.ClaimWindow})
 	policies, err := policy.NewLive(ctx, initial, policy.LiveOptions{
 		Dir: cfg.PolicyDir, DeploymentIssuer: cfg.OIDC.Issuer, Pool: pool, Clock: opts.Clock, Log: log,
+		Loaded: func(ctx context.Context, t *policy.Tenant) {
+			if err := svc.Recheck(ctx, t); err != nil {
+				log.Error("re-checking pending requests failed", "tenant", t.Slug, "error", err.Error())
+			}
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("policy versions: %w", err)
@@ -105,7 +111,6 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	metrics := httpx.NewMetrics(reg)
 
-	svc := approval.New(pool, opts.Clock, approval.Options{MaxPendingPerRuntime: cfg.MaxPendingPerRuntime, ClaimWindow: cfg.ClaimWindow})
 	apiHandler, err := api.NewHandler(api.Deps{
 		Service: svc, Policies: policies, Pool: pool,
 		Clock: opts.Clock, PublicURL: cfg.PublicURL, Log: log,

@@ -53,6 +53,9 @@ type LiveOptions struct {
 	Pool             *pgxpool.Pool
 	Clock            clock.Clock
 	Log              *slog.Logger
+	// Loaded, if set, is called with each Tenant once its Policy is put in
+	// force: at start and after each reload that changes it.
+	Loaded func(context.Context, *Tenant)
 }
 
 // keepingInForce ends a log message about a reload that changed nothing.
@@ -62,13 +65,26 @@ const keepingInForce = "; keeping the Policy in force"
 // is already stored, and puts set, as Load read it from opts.Dir, in force.
 func NewLive(ctx context.Context, set *Set, opts LiveOptions) (*Live, error) {
 	l := &Live{opts: opts, logged: map[string]string{}}
+	var tenants []*Tenant
 	for _, slug := range sortedKeys(set.tenants) {
 		if err := l.record(ctx, set.tenants[slug]); err != nil {
 			return nil, err
 		}
+		tenants = append(tenants, set.tenants[slug])
 	}
 	l.cur.Store(set)
+	l.loaded(ctx, tenants)
 	return l, nil
+}
+
+// loaded tells opts.Loaded of each Tenant just put in force.
+func (l *Live) loaded(ctx context.Context, tenants []*Tenant) {
+	if l.opts.Loaded == nil {
+		return
+	}
+	for _, t := range tenants {
+		l.opts.Loaded(ctx, t)
+	}
 }
 
 // Current is the Set in force.
@@ -185,6 +201,7 @@ func (l *Live) reload(ctx context.Context) {
 			l.opts.Log.Info("policy loaded", "tenant", t.Slug, "version", t.version.Number, "source", t.version.Source)
 		}
 		l.cur.Store(set)
+		l.loaded(ctx, loaded)
 		return
 	}
 }

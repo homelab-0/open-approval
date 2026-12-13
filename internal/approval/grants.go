@@ -180,7 +180,8 @@ func grantFor(row db.ApprovalRequest, g chosenGrant, now time.Time, policyVersio
 	p := db.InsertGrantParams{
 		ID: uuid.Must(uuid.NewV7()), Tenant: row.Tenant, Integration: row.Integration,
 		RuntimeID: row.RuntimeID, RepresentedUser: row.RepresentedUser, ApprovalRequestID: row.ID,
-		Shape: string(g.Shape), ConnectionID: row.ConnectionID, AccountID: row.AccountID,
+		Shape: string(g.Shape), ConnectionID: row.ConnectionID, ConnectionLabel: row.ConnectionLabel,
+		AccountID: row.AccountID, AccountVerified: row.AccountVerified,
 		ActionPattern: row.ActionID, Resource: row.Resource, Ceiling: string(g.Ceiling),
 		OneTime: !g.Reusable, IssuedAt: now, ExpiresAt: now.Add(g.Lifetime), PolicyVersion: policyVersion,
 	}

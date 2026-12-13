@@ -37,6 +37,7 @@ type ApprovalRequest struct {
 	DecidedAt           *time.Time
 	PolicyVersion       *int64
 	SuggestedShape      *string
+	CancelReason        *string
 }
 
 type AuditEvent struct {
@@ -103,6 +104,8 @@ type Grant struct {
 	ExpiresAt         time.Time
 	ConsumedAt        *time.Time
 	PolicyVersion     *int64
+	ConnectionLabel   string
+	AccountVerified   bool
 }
 
 type IdempotencyKey struct {

@@ -29,7 +29,8 @@ type Inbox struct {
 	NeedsYou []Summary
 	// Waiting are pending requests the Person may see but not review now.
 	Waiting []Summary
-	// Recent are requests decided in the last week, newest first.
+	// Recent are requests decided or cancelled in the last week, newest
+	// first.
 	Recent []Summary
 }
 
@@ -50,6 +51,8 @@ type Summary struct {
 	State     State
 	ExpiresAt time.Time
 	DecidedAt *time.Time
+	// Reason says why it was cancelled, once cancelled.
+	Reason string
 	// Decisions say how the request was decided.
 	Decisions []Decision
 }
@@ -130,7 +133,7 @@ func summarize(tenant *policy.Tenant, row db.ApprovalRequest, decisions []db.Dec
 		ActionID: row.ActionID, ConnectionLabel: row.ConnectionLabel,
 		Permission:   Permission(row.EffectivePermission),
 		Requirements: int(row.RequirementCount), State: toRequest(row, now).State,
-		ExpiresAt: row.ExpiresAt, DecidedAt: row.DecidedAt,
+		ExpiresAt: row.ExpiresAt, DecidedAt: row.DecidedAt, Reason: deref(row.CancelReason),
 	}
 	for _, d := range decisions {
 		sum.Decisions = append(sum.Decisions, toDecision(d))

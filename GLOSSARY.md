@@ -61,7 +61,7 @@ A **Reviewer**'s approve or deny of one **Approval Request**; immutable once rec
 _Avoid_: Vote, response, approval
 
 **Grant**:
-The permission an approving **Decision** produces; either **one-time** (spent by exactly one **Authorization**) or **reusable** (valid until it expires or is revoked).
+The permission an approving **Decision** produces; either **one-time** (spent by exactly one **Authorization**) or **reusable** (valid until it expires or is revoked). It stops applying while its **Runtime** is disabled or acts for another **Represented User**, the connection reaches another provider account, the action's effective **Permission** rises above its ceiling, or the **Policy** no longer allows its shape, and applies again once the cause is undone.
 _Avoid_: Lease, receipt, token, approval
 
 **Exact-Action Grant**:

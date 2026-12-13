@@ -168,15 +168,15 @@ func TestAcceptance_OnlyAnEligibleReviewerCanDecide(t *testing.T) {
 		t.Fatalf("%d Decisions were recorded", n)
 	}
 
-	// Bob is eligible, but Policy changes while his page is open: the
-	// Decision is re-checked when he submits it.
+	// Bob is eligible, but Policy changes while his page is open so that
+	// only Alice may review: the Decision is re-checked when he submits it.
 	bob := oa.Browser(t)
 	bob.SignIn("bob-subject")
 	form := bob.Get(requestPath(ref)).Form("decision")
 	if form == nil {
 		t.Fatal("Bob, the Represented User, has no decision form")
 	}
-	oa = oa.Restart(strings.Replace(household, `action: "fakecrm.*"`, `action: "calendar.*"`, 1))
+	oa = oa.Restart(strings.Replace(household, "      - [represented_user]", "      - [alice]", 1))
 	if page := forge(bob.On(oa)); page.Status != http.StatusForbidden {
 		t.Fatalf("a decision no longer allowed by Policy: %d", page.Status)
 	}

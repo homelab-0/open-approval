@@ -1,10 +1,11 @@
--- name: ActiveGrants :many
--- The Runtime's Grants on this connection that may still authorize an
--- Invocation; the caller checks each one's shape against the Invocation.
+-- name: RecentGrants :many
+-- The Runtime's Grants on this connection that are active or ended since a
+-- moment, soonest to expire first; the caller checks each one against the
+-- Invocation.
 SELECT * FROM grants
 WHERE integration = @integration AND runtime_id = @runtime_id
   AND connection_id = @connection_id
-  AND state = 'active' AND expires_at > @now
+  AND expires_at > @since
 ORDER BY expires_at, id;
 
 -- name: ConsumeGrant :one

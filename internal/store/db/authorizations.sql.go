@@ -12,69 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const activeGrants = `-- name: ActiveGrants :many
-SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version FROM grants
-WHERE integration = $1 AND runtime_id = $2
-  AND connection_id = $3
-  AND state = 'active' AND expires_at > $4
-ORDER BY expires_at, id
-`
-
-type ActiveGrantsParams struct {
-	Integration  string
-	RuntimeID    string
-	ConnectionID string
-	Now          time.Time
-}
-
-// The Runtime's Grants on this connection that may still authorize an
-// Invocation; the caller checks each one's shape against the Invocation.
-func (q *Queries) ActiveGrants(ctx context.Context, arg ActiveGrantsParams) ([]Grant, error) {
-	rows, err := q.db.Query(ctx, activeGrants,
-		arg.Integration,
-		arg.RuntimeID,
-		arg.ConnectionID,
-		arg.Now,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Grant
-	for rows.Next() {
-		var i Grant
-		if err := rows.Scan(
-			&i.ID,
-			&i.Tenant,
-			&i.Integration,
-			&i.RuntimeID,
-			&i.RepresentedUser,
-			&i.ApprovalRequestID,
-			&i.Shape,
-			&i.ConnectionID,
-			&i.AccountID,
-			&i.ActionPattern,
-			&i.Resource,
-			&i.Ceiling,
-			&i.DigestVersion,
-			&i.Digest,
-			&i.OneTime,
-			&i.State,
-			&i.IssuedAt,
-			&i.ExpiresAt,
-			&i.ConsumedAt,
-			&i.PolicyVersion,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const consumeGrant = `-- name: ConsumeGrant :one
 UPDATE grants
 SET state = 'consumed', consumed_at = $1::timestamptz
@@ -96,7 +33,7 @@ func (q *Queries) ConsumeGrant(ctx context.Context, arg ConsumeGrantParams) (uui
 }
 
 const getGrant = `-- name: GetGrant :one
-SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version FROM grants WHERE id = $1
+SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified FROM grants WHERE id = $1
 `
 
 func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
@@ -123,6 +60,8 @@ func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
 		&i.ExpiresAt,
 		&i.ConsumedAt,
 		&i.PolicyVersion,
+		&i.ConnectionLabel,
+		&i.AccountVerified,
 	)
 	return i, err
 }
@@ -217,6 +156,72 @@ func (q *Queries) LockClaim(ctx context.Context, arg LockClaimParams) (Authoriza
 		&i.OutcomeAt,
 	)
 	return i, err
+}
+
+const recentGrants = `-- name: RecentGrants :many
+SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified FROM grants
+WHERE integration = $1 AND runtime_id = $2
+  AND connection_id = $3
+  AND expires_at > $4
+ORDER BY expires_at, id
+`
+
+type RecentGrantsParams struct {
+	Integration  string
+	RuntimeID    string
+	ConnectionID string
+	Since        time.Time
+}
+
+// The Runtime's Grants on this connection that are active or ended since a
+// moment, soonest to expire first; the caller checks each one against the
+// Invocation.
+func (q *Queries) RecentGrants(ctx context.Context, arg RecentGrantsParams) ([]Grant, error) {
+	rows, err := q.db.Query(ctx, recentGrants,
+		arg.Integration,
+		arg.RuntimeID,
+		arg.ConnectionID,
+		arg.Since,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Grant
+	for rows.Next() {
+		var i Grant
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tenant,
+			&i.Integration,
+			&i.RuntimeID,
+			&i.RepresentedUser,
+			&i.ApprovalRequestID,
+			&i.Shape,
+			&i.ConnectionID,
+			&i.AccountID,
+			&i.ActionPattern,
+			&i.Resource,
+			&i.Ceiling,
+			&i.DigestVersion,
+			&i.Digest,
+			&i.OneTime,
+			&i.State,
+			&i.IssuedAt,
+			&i.ExpiresAt,
+			&i.ConsumedAt,
+			&i.PolicyVersion,
+			&i.ConnectionLabel,
+			&i.AccountVerified,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const recordOutcome = `-- name: RecordOutcome :exec

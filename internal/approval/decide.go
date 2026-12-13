@@ -50,7 +50,11 @@ var (
 
 // NotPendingError refuses a Decision on a request that is no longer pending.
 // It is ErrNotPending.
-type NotPendingError struct{ State State }
+type NotPendingError struct {
+	State State
+	// Reason says why it was cancelled, if it was.
+	Reason string
+}
 
 func (e *NotPendingError) Error() string        { return "no longer pending: " + string(e.State) }
 func (e *NotPendingError) Is(target error) bool { return target == ErrNotPending }
@@ -140,7 +144,14 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 			return ErrAlreadyDecided // a repeated submission, not a refusal
 		}
 		if state := toRequest(row, now).State; state != StatePending {
-			return refuse(&NotPendingError{State: state}, "not_pending", "The request is no longer pending: it is "+string(state)+".")
+			return refuse(&NotPendingError{State: state, Reason: deref(row.CancelReason)}, "not_pending", "The request is no longer pending: it is "+string(state)+".")
+		}
+		if reason := invalidity(tenant, row); reason != "" {
+			system := func(typ audit.EventType) audit.Event { return requestEvent(row, typ, now, rechecker, tenant) }
+			if err := cancel(ctx, q, row, reason, now, system); err != nil {
+				return err
+			}
+			return refuse(&NotPendingError{State: StateCancelled, Reason: reason}, "not_pending", "The request is no longer valid: "+reason)
 		}
 		if !tenant.Eligible(policyInvocation(row), reviewer) {
 			return refuse(ErrNotEligible, "not_eligible", "The Person is not an eligible Reviewer under the current Policy.")
@@ -181,28 +192,34 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		case !met(tenant, row, approved):
 			return nil
 		}
-		if err := q.SettleRequest(ctx, db.SettleRequestParams{ID: id, State: string(StateApproved), DecidedAt: &now}); err != nil {
-			return err
-		}
-		if err := audit.Append(ctx, q, event(audit.ApprovalRequestApproved)); err != nil {
-			return err
-		}
-		g, err := q.InsertGrant(ctx, grantFor(row, chosen, now, policyVersion(tenant)))
-		if err != nil {
-			return err
-		}
-		issued := event(audit.GrantIssued)
-		issued.GrantID = &g.ID
-		issued.Data = map[string]string{
-			"shape": g.Shape, "action": g.ActionPattern, "ceiling": g.Ceiling,
-			"one_time": strconv.FormatBool(g.OneTime), "expires_at": g.ExpiresAt.UTC().Format(time.RFC3339),
-		}
-		return audit.Append(ctx, q, issued)
+		return approve(ctx, q, tenant, row, chosen, now, event)
 	})
 	if err == nil {
 		return refusal
 	}
 	return err
+}
+
+// approve approves a locked pending request and issues the chosen Grant, its
+// lifetime starting now.
+func approve(ctx context.Context, q *db.Queries, tenant *policy.Tenant, row db.ApprovalRequest, chosen chosenGrant, now time.Time, event func(audit.EventType) audit.Event) error {
+	if err := q.SettleRequest(ctx, db.SettleRequestParams{ID: row.ID, State: string(StateApproved), DecidedAt: &now}); err != nil {
+		return err
+	}
+	if err := audit.Append(ctx, q, event(audit.ApprovalRequestApproved)); err != nil {
+		return err
+	}
+	g, err := q.InsertGrant(ctx, grantFor(row, chosen, now, policyVersion(tenant)))
+	if err != nil {
+		return err
+	}
+	issued := event(audit.GrantIssued)
+	issued.GrantID = &g.ID
+	issued.Data = map[string]string{
+		"shape": g.Shape, "action": g.ActionPattern, "ceiling": g.Ceiling,
+		"one_time": strconv.FormatBool(g.OneTime), "expires_at": g.ExpiresAt.UTC().Format(time.RFC3339),
+	}
+	return audit.Append(ctx, q, issued)
 }
 
 // met reports whether the approvals meet every Review Requirement of the

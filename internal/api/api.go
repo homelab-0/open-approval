@@ -347,6 +347,9 @@ func (s *server) approvalRequest(req approval.Request) gen.ApprovalRequest {
 		g := grantSummary(*req.Grant)
 		out.Grant = &g
 	}
+	if req.Reason != "" {
+		out.Reason = &req.Reason
+	}
 	return out
 }
 

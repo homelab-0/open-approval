@@ -25,14 +25,20 @@ UPDATE approval_requests
 SET state = @state, decided_at = @decided_at
 WHERE id = @id AND state = 'pending';
 
+-- name: CancelRequest :exec
+-- Cancels a pending request that became invalid, keeping the reason.
+UPDATE approval_requests
+SET state = 'cancelled', cancel_reason = @reason::text, decided_at = @decided_at::timestamptz
+WHERE id = @id AND state = 'pending';
+
 -- name: InsertGrant :one
 INSERT INTO grants (
     id, tenant, integration, runtime_id, represented_user, approval_request_id,
-    shape, connection_id, account_id, action_pattern, resource, ceiling,
+    shape, connection_id, connection_label, account_id, account_verified, action_pattern, resource, ceiling,
     digest_version, digest, one_time, state, issued_at, expires_at, policy_version
 ) VALUES (
     @id, @tenant, @integration, @runtime_id, @represented_user, @approval_request_id,
-    @shape, @connection_id, @account_id, @action_pattern, @resource, @ceiling,
+    @shape, @connection_id, @connection_label, @account_id, @account_verified, @action_pattern, @resource, @ceiling,
     @digest_version, @digest, @one_time, 'active', @issued_at, @expires_at, @policy_version
 )
 RETURNING *;
@@ -48,5 +54,5 @@ ORDER BY decided_at, id;
 -- name: ListTenantDecided :many
 -- The Tenant's requests decided since a moment, newest first.
 SELECT * FROM approval_requests
-WHERE tenant = @tenant AND state IN ('approved', 'denied') AND decided_at > @since::timestamptz
+WHERE tenant = @tenant AND state IN ('approved', 'denied', 'cancelled') AND decided_at > @since::timestamptz
 ORDER BY decided_at DESC, id;
