@@ -10,9 +10,9 @@ import (
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
 )
 
-// approvedCall has Alice approve "just this call" for her Runtime's Invocation
+// approvedInvocation has Alice approve "just this call" for her Runtime's Invocation
 // with the seed, and returns the request.
-func approvedCall(t *testing.T, oa *oatest.Instance, gw *oatest.Client, seed string) *gen.ApprovalRequestRef {
+func approvedInvocation(t *testing.T, oa *oatest.Instance, gw *oatest.Client, seed string) *gen.ApprovalRequestRef {
 	t.Helper()
 	ref := pendingRef(t, authorize(gw, "alice-assistant", seed, "ask-"+seed))
 	decide(t, oa, "alice-subject", ref, "approve")
@@ -32,7 +32,7 @@ func stillPending(t *testing.T, res *oatest.Response, cause string) {
 func TestAcceptance_AGrantNeverAuthorizesAnotherRuntimeOrConnection(t *testing.T) {
 	oa := oatest.Start(t, household)
 	gw := oa.Integration(gatewayToken)
-	approvedCall(t, oa, gw, "dana-phone")
+	approvedInvocation(t, oa, gw, "dana-phone")
 
 	// Bob's Runtime makes the identical call.
 	refusedWith(t, authorize(gw, "bob-assistant", "dana-phone", "bob"), "approval_pending")
@@ -48,7 +48,7 @@ func TestAcceptance_AGrantNeverAuthorizesAnotherRuntimeOrConnection(t *testing.T
 func TestAcceptance_AGrantStopsWhileItsRuntimeIsRemapped(t *testing.T) {
 	oa := oatest.Start(t, household)
 	gw := oa.Integration(gatewayToken)
-	approvedCall(t, oa, gw, "dana-phone")
+	approvedInvocation(t, oa, gw, "dana-phone")
 
 	remapped := strings.Replace(household, "alice-assistant:\n      person: alice", "alice-assistant:\n      person: bob", 1)
 	oa = oa.Restart(remapped)
@@ -63,7 +63,7 @@ func TestAcceptance_AGrantStopsWhileItsRuntimeIsRemapped(t *testing.T) {
 func TestAcceptance_AGrantStopsWhileItsRuntimeIsDisabled(t *testing.T) {
 	oa := oatest.Start(t, household)
 	gw := oa.Integration(gatewayToken)
-	approvedCall(t, oa, gw, "dana-phone")
+	approvedInvocation(t, oa, gw, "dana-phone")
 
 	disabled := strings.Replace(household, "alice-assistant:\n      person: alice", "alice-assistant:\n      person: alice\n      enabled: false", 1)
 	oa = oa.Restart(disabled)
@@ -143,10 +143,10 @@ func TestAcceptance_AGrantStopsWhileTheConnectionsAccountIsAnother(t *testing.T)
 	}
 }
 
-func TestAcceptance_AGrantStopsWhileAFloorRaisesTheCallAboveItsCeiling(t *testing.T) {
+func TestAcceptance_AGrantStopsWhileAFloorRaisesTheInvocationAboveItsCeiling(t *testing.T) {
 	oa := oatest.Start(t, household)
 	gw := oa.Integration(gatewayToken)
-	approvedCall(t, oa, gw, "dana-phone")
+	approvedInvocation(t, oa, gw, "dana-phone")
 
 	oa = oa.Restart(withFloors("  fakecrm.contacts.update: destructive\n"))
 	gw = oa.Integration(gatewayToken)
@@ -182,11 +182,11 @@ func TestAcceptance_AGrantStopsWhileARuleNoLongerAllowsItsShape(t *testing.T) {
 func TestAuthorize_SaysWhenTheGrantWasUsedUpOrHasExpired(t *testing.T) {
 	oa := oatest.Start(t, household)
 	gw := oa.Integration(gatewayToken)
-	approvedCall(t, oa, gw, "dana-phone")
+	approvedInvocation(t, oa, gw, "dana-phone")
 	allowed(t, authorize(gw, "alice-assistant", "dana-phone", "once"))
-	stillPending(t, authorize(gw, "alice-assistant", "dana-phone", "twice"), "used up")
+	stillPending(t, authorize(gw, "alice-assistant", "dana-phone", "twice"), "consumed")
 
-	approvedCall(t, oa, gw, "dana-email")
+	approvedInvocation(t, oa, gw, "dana-email")
 	oa.Clock.Advance(15 * time.Minute)
 	stillPending(t, authorize(gw, "alice-assistant", "dana-email", "late"), "expired")
 }
@@ -377,4 +377,43 @@ func TestRequest_ItsAccountNoLongerVerifiedCancelsIt(t *testing.T) {
 	asked := pendingRef(t, gw.Post("/v1/authorizations", onAccount("s", "acct-42", "acct-42", true), "ask"))
 	pendingRef(t, gw.Post("/v1/authorizations", onAccount("t", "acct-42", "acct-42", false), "unverified"))
 	cancelled(t, gw, asked, "The connection's provider account changed.")
+}
+
+func TestRequest_ADisabledRuntimeShowingAnotherAccountCancelsIt(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	asked := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "ask"))
+	inv := onAccount("retired", "Household CRM", "acct-43", true)
+	inv["invocation"].(map[string]any)["runtime_id"] = "retired-assistant"
+	refusedWith(t, gw.Post("/v1/authorizations", inv, "retired"), "runtime_disabled")
+	cancelled(t, gw, asked, "The connection's provider account changed.")
+}
+
+func TestPolicyLoad_RecordsTheReviewerWhoseChoiceItIssues(t *testing.T) {
+	oa := oatest.Start(t, selfAndParent)
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "ask"))
+	decideAs(t, oa, "alice-subject", ref, "approve", nil)
+	oa = oa.Restart(household)
+
+	for _, typ := range []string{"approval_request.approved", "grant.issued"} {
+		if ev := eventsOfType(oa.AuditEvents(), typ); len(ev) != 1 || ev[0]["reviewer"] != "alice" {
+			t.Errorf("%s events = %v, want one naming alice", typ, ev)
+		}
+	}
+}
+
+func TestAuthorize_KeepsTheCauseWhenTheIdenticalRequestWasDenied(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	approvedInvocation(t, oa, gw, "dana-phone")
+	allowed(t, authorize(gw, "alice-assistant", "dana-phone", "once"))
+	again := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "twice"))
+	decide(t, oa, "alice-subject", again, "deny")
+
+	res := authorize(gw, "alice-assistant", "dana-phone", "thrice")
+	refusedWith(t, res, "approval_denied")
+	if detail := res.Problem(t).Detail; detail == nil || !strings.Contains(*detail, "The Grant was consumed.") {
+		t.Errorf("detail = %s, want the cause", res.Body)
+	}
 }

@@ -25,8 +25,9 @@ UPDATE approval_requests
 SET state = @state, decided_at = @decided_at
 WHERE id = @id AND state = 'pending';
 
--- name: CancelRequest :exec
--- Cancels a pending request that became invalid, keeping the reason.
+-- name: CancelRequest :execrows
+-- Cancels a pending request that became invalid, keeping the reason. It
+-- changes nothing once the request is settled.
 UPDATE approval_requests
 SET state = 'cancelled', cancel_reason = @reason::text, decided_at = @decided_at::timestamptz
 WHERE id = @id AND state = 'pending';

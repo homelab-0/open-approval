@@ -77,6 +77,15 @@ var lifetimeSteps = []time.Duration{
 	24 * time.Hour, 72 * time.Hour,
 }
 
+// cards are the decision panel's cards, narrowest first: each one's shape,
+// and whether its Grant is reusable.
+var cards = []Offer{
+	{Card: CardExact, Shape: ShapeExact},
+	{Card: CardNamedOnce, Shape: ShapeNamed},
+	{Card: CardNamedReusable, Shape: ShapeNamed, Reusable: true},
+	{Card: CardLease, Shape: ShapeLease, Reusable: true},
+}
+
 // offersFor lays out the decision panel's cards for a request under the
 // Tenant's current Policy, which allows the request whenever someone may
 // decide it.
@@ -88,12 +97,7 @@ func offersFor(tenant *policy.Tenant, row db.ApprovalRequest) []Offer {
 // offers lays out the decision panel's cards for an Invocation whose
 // effective Permission is perm, under the Policy's bound.
 func offers(b policy.Bound, perm Permission, suggested Shape) []Offer {
-	out := []Offer{
-		{Card: CardExact, Shape: ShapeExact},
-		{Card: CardNamedOnce, Shape: ShapeNamed},
-		{Card: CardNamedReusable, Shape: ShapeNamed, Reusable: true},
-		{Card: CardLease, Shape: ShapeLease, Reusable: true},
-	}
+	out := slices.Clone(cards)
 	for i := range out {
 		o := &out[i]
 		o.Suggested = o.Shape == suggested

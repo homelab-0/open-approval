@@ -146,15 +146,17 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		if state := toRequest(row, now).State; state != StatePending {
 			return refuse(&NotPendingError{State: state, Reason: deref(row.CancelReason)}, "not_pending", "The request is no longer pending: it is "+string(state)+".")
 		}
+		if !tenant.Eligible(policyInvocation(row), reviewer) {
+			return refuse(ErrNotEligible, "not_eligible", "The Person is not an eligible Reviewer under the current Policy.")
+		}
+		// A Policy load cancels a request it makes invalid; one loaded while
+		// this Decision was on its way may not have yet.
 		if reason := invalidity(tenant, row); reason != "" {
 			system := func(typ audit.EventType) audit.Event { return requestEvent(row, typ, now, rechecker, tenant) }
 			if err := cancel(ctx, q, row, reason, now, system); err != nil {
 				return err
 			}
 			return refuse(&NotPendingError{State: StateCancelled, Reason: reason}, "not_pending", "The request is no longer valid: "+reason)
-		}
-		if !tenant.Eligible(policyInvocation(row), reviewer) {
-			return refuse(ErrNotEligible, "not_eligible", "The Person is not an eligible Reviewer under the current Policy.")
 		}
 		approved := approvedBy(decisions)
 		insert := db.InsertDecisionParams{

@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const cancelRequest = `-- name: CancelRequest :exec
+const cancelRequest = `-- name: CancelRequest :execrows
 UPDATE approval_requests
 SET state = 'cancelled', cancel_reason = $1::text, decided_at = $2::timestamptz
 WHERE id = $3 AND state = 'pending'
@@ -24,10 +24,14 @@ type CancelRequestParams struct {
 	ID        uuid.UUID
 }
 
-// Cancels a pending request that became invalid, keeping the reason.
-func (q *Queries) CancelRequest(ctx context.Context, arg CancelRequestParams) error {
-	_, err := q.db.Exec(ctx, cancelRequest, arg.Reason, arg.DecidedAt, arg.ID)
-	return err
+// Cancels a pending request that became invalid, keeping the reason. It
+// changes nothing once the request is settled.
+func (q *Queries) CancelRequest(ctx context.Context, arg CancelRequestParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelRequest, arg.Reason, arg.DecidedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getRequestGrant = `-- name: GetRequestGrant :one

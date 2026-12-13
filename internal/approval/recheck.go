@@ -21,18 +21,18 @@ var rechecker = audit.Actor{Kind: audit.ActorSystem, ID: "recheck"}
 // attempt's connection that were asked for another provider account than
 // the Invocation shows: nothing else tells the service the account changed.
 func (s *Service) cancelOnOtherAccount(ctx context.Context, q *db.Queries, a *attempt) error {
-	c := a.inv.Connection
-	rows, err := q.CancelPendingOnOtherAccount(ctx, db.CancelPendingOnOtherAccountParams{
-		Reason: causeAccount, Now: a.now, Integration: a.integ.ID, ConnectionID: c.ID,
-		AccountVerified: c.Account.Verified, AccountID: c.Account.ID, ConnectionLabel: c.Label,
+	rows, err := q.PendingOnConnection(ctx, db.PendingOnConnectionParams{
+		Integration: a.integ.ID, ConnectionID: a.inv.Connection.ID, Now: a.now,
 	})
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
-		ev := requestEvent(row, audit.ApprovalRequestCancelled, a.now, rechecker, a.integ.Tenant)
-		ev.Reason = causeAccount
-		if err := audit.Append(ctx, q, ev); err != nil {
+		if accountOf(row.AccountVerified, row.AccountID, row.ConnectionLabel) == a.inv.Connection.account() {
+			continue
+		}
+		event := func(typ audit.EventType) audit.Event { return requestEvent(row, typ, a.now, rechecker, a.integ.Tenant) }
+		if err := cancel(ctx, q, row, causeAccount, a.now, event); err != nil {
 			return err
 		}
 	}
@@ -83,9 +83,11 @@ func invalidity(tenant *policy.Tenant, row db.ApprovalRequest) string {
 	return ""
 }
 
-// cancel cancels a locked pending request for the reason.
+// cancel cancels a pending request for the reason, unless it was settled
+// meanwhile.
 func cancel(ctx context.Context, q *db.Queries, row db.ApprovalRequest, reason string, now time.Time, event func(audit.EventType) audit.Event) error {
-	if err := q.CancelRequest(ctx, db.CancelRequestParams{ID: row.ID, Reason: reason, DecidedAt: now}); err != nil {
+	n, err := q.CancelRequest(ctx, db.CancelRequestParams{ID: row.ID, Reason: reason, DecidedAt: now})
+	if err != nil || n == 0 {
 		return err
 	}
 	ev := event(audit.ApprovalRequestCancelled)
@@ -111,6 +113,8 @@ func (s *Service) Recheck(ctx context.Context, tenant *policy.Tenant) error {
 	return errors.Join(errs...)
 }
 
+// recheck re-checks one pending request in q's transaction, as Recheck
+// describes.
 func (s *Service) recheck(ctx context.Context, q *db.Queries, tenant *policy.Tenant, id uuid.UUID) error {
 	row, err := q.LockTenantRequest(ctx, db.LockTenantRequestParams{ID: id, Tenant: tenant.Slug})
 	if err != nil {
@@ -132,7 +136,7 @@ func (s *Service) recheck(ctx context.Context, q *db.Queries, tenant *policy.Ten
 	if !ok || r.Unmet() > 0 {
 		return nil
 	}
-	last, ok := lastChoice(decisions, r.MetBy)
+	last, reviewer, ok := lastChoice(decisions, r.MetBy)
 	if !ok {
 		return cancel(ctx, q, row, reasonChoice, now, event)
 	}
@@ -140,33 +144,31 @@ func (s *Service) recheck(ctx context.Context, q *db.Queries, tenant *policy.Ten
 	if err != nil {
 		return cancel(ctx, q, row, reasonChoice, now, event)
 	}
-	return approve(ctx, q, tenant, row, chosen, now, event)
+	// The Grant is the Reviewer's choice, issued on their behalf.
+	return approve(ctx, q, tenant, row, chosen, now, func(typ audit.EventType) audit.Event {
+		ev := event(typ)
+		ev.Reviewer = reviewer
+		return ev
+	})
 }
 
 // lastChoice is the Grant chosen by the last of the Reviewers who meet the
-// requirements to approve. ok is false when that Decision predates recording
-// the whole choice.
-func lastChoice(decisions []db.Decision, metBy []string) (Choice, bool) {
+// requirements to approve, and who they are. ok is false when that Decision
+// predates recording the whole choice.
+func lastChoice(decisions []db.Decision, metBy []string) (c Choice, reviewer string, ok bool) {
 	for _, d := range slices.Backward(decisions) {
 		if d.Verdict != string(Approve) || !slices.Contains(metBy, d.Reviewer) {
 			continue
 		}
 		if d.Shape == nil || d.OneTime == nil || d.Ceiling == nil || d.LifetimeSeconds == nil {
-			return Choice{}, false
+			return Choice{}, "", false
 		}
-		c := Choice{Lifetime: time.Duration(*d.LifetimeSeconds) * time.Second, Ceiling: Permission(*d.Ceiling)}
-		switch Shape(*d.Shape) {
-		case ShapeExact:
-			c.Card = CardExact
-		case ShapeNamed:
-			c.Card = CardNamedReusable
-			if *d.OneTime {
-				c.Card = CardNamedOnce
-			}
-		case ShapeLease:
-			c.Card = CardLease
+		i := slices.IndexFunc(cards, func(o Offer) bool { return o.Shape == Shape(*d.Shape) && o.Reusable == !*d.OneTime })
+		if i < 0 {
+			return Choice{}, "", false
 		}
-		return c, true
+		c := Choice{Card: cards[i].Card, Lifetime: time.Duration(*d.LifetimeSeconds) * time.Second, Ceiling: Permission(*d.Ceiling)}
+		return c, d.Reviewer, true
 	}
-	return Choice{}, false
+	return Choice{}, "", false
 }

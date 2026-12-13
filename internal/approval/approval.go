@@ -190,8 +190,11 @@ func (s *Service) Authorize(ctx context.Context, integ *policy.Integration, inv 
 			}
 		}
 		if a.refusal == nil {
-			detail := strings.TrimSpace(a.cause + " Approval was requested.")
-			a.refusal = &Refusal{Code: CodeApprovalPending, Detail: detail, Request: a.req}
+			a.refusal = &Refusal{Code: CodeApprovalPending, Detail: "Approval was requested.", Request: a.req}
+		}
+		if a.cause != "" {
+			// Why the Grant that matches no longer applies.
+			a.refusal.Detail = a.cause + " " + a.refusal.Detail
 		}
 		refusal = a.refusal
 		return a.recordRefusal(ctx, q, audit.AuthorizationDenied)
@@ -219,7 +222,7 @@ func (s *Service) OpenToWait(ctx context.Context, integ *policy.Integration, inv
 		if err != nil || a.refusal != nil {
 			return err
 		}
-		if g, err := s.coveringGrants(ctx, q, a); err != nil || len(g) > 0 {
+		if g, _, err := s.coveringGrants(ctx, q, a); err != nil || len(g) > 0 {
 			return err
 		}
 		if err := s.open(ctx, q, a); err != nil || a.refusal != nil {
@@ -262,7 +265,7 @@ const recentGrants = 24 * time.Hour
 // the Grant.
 const (
 	causeExpired  = "The Grant has expired."
-	causeConsumed = "The Grant was used up."
+	causeConsumed = "The Grant was consumed."
 	causeRevoked  = "The Grant was revoked."
 	causeRemapped = "The Runtime's Represented User changed."
 	causeAccount  = "The connection's provider account changed."
@@ -271,40 +274,35 @@ const (
 )
 
 // coveringGrants are the Runtime's Grants on the attempt's connection that
-// authorize its Invocation now, soonest to expire first. With none, the
-// attempt's cause says why the last to expire of those that match the
-// Invocation no longer does.
-func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt) ([]db.Grant, error) {
+// authorize its Invocation now, soonest to expire first, and why the last
+// to expire of the others that match the Invocation no longer does.
+func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt) (out []db.Grant, cause string, err error) {
 	grants, err := q.RecentGrants(ctx, db.RecentGrantsParams{
 		Integration: a.integ.ID, RuntimeID: a.rt.ID, ConnectionID: a.inv.Connection.ID,
 		Since: a.now.Add(-recentGrants),
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	var out []db.Grant
-	a.cause = ""
 	for _, g := range grants {
 		if !matches(g, a.inv) {
 			continue
 		}
-		if cause := a.invalidation(g); cause != "" {
-			a.cause = cause
+		if c := a.invalidation(g); c != "" {
+			cause = c
 		} else {
 			out = append(out, g)
 		}
 	}
-	if len(out) > 0 {
-		a.cause = ""
-	}
-	return out, nil
+	return out, cause, nil
 }
 
 // useGrant authorizes the attempt's Invocation under the first active Grant
 // that covers it, consuming the Grant if it is one-time. ok is false when no
 // Grant covers it.
 func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth Authorization, ok bool, err error) {
-	grants, err := s.coveringGrants(ctx, q, a)
+	grants, cause, err := s.coveringGrants(ctx, q, a)
+	a.cause = cause
 	if err != nil {
 		return auth, false, err
 	}
@@ -492,11 +490,12 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	}
 	// Read the time only once the lock is held: waiting for it can take a while.
 	a.now = s.clock.Now()
-	if !rt.Enabled {
-		return refuse(CodeRuntimeDisabled, "This Runtime is disabled.")
-	}
+	// A disabled Runtime still shows which account the connection reaches.
 	if err := s.cancelOnOtherAccount(ctx, q, a); err != nil {
 		return nil, err
+	}
+	if !rt.Enabled {
+		return refuse(CodeRuntimeDisabled, reasonDisabled)
 	}
 	ev := tenant.Evaluate(policy.Invocation{
 		Integration: integ.ID, Runtime: rt.ID, RepresentedUser: rt.Person,
