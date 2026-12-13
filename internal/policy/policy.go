@@ -384,10 +384,11 @@ func (t *Tenant) Review(inv Invocation, approved []string) (r Review, ok bool) {
 // satisfies reports whether the Person may meet the requirement for a
 // request raised on behalf of representedUser. The Represented User meets
 // one only through an explicit represented_user, never as a named handle or
-// a group's member.
+// a group's member, and only while still a Person of the Tenant.
 func (t *Tenant) satisfies(r Requirement, representedUser, handle string) bool {
 	if isRepresentedUser(representedUser, handle) {
-		return slices.Contains(r, entry{kind: representedUserEntry})
+		_, stillAPerson := t.people[handle]
+		return stillAPerson && slices.Contains(r, entry{kind: representedUserEntry})
 	}
 	return slices.ContainsFunc(r, func(e entry) bool {
 		return e.kind == handleEntry && e.name == handle ||

@@ -410,3 +410,71 @@ func TestRules_ADecisionByAReviewerWhoLeftIsRefused(t *testing.T) {
 		t.Errorf("decision.refused = %v", refused)
 	}
 }
+
+func TestRules_ARepeatedDecisionByAReviewerWhoLeftIsRefused(t *testing.T) {
+	oa := oatest.Start(t, selfAndParent, reloading())
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+	form := requestPage(t, oa, "bob-subject", ref).Form("decision")
+	form.Set("verdict", "approve")
+	form.Submit()
+
+	writePolicy(t, oa, "tenant.yaml", strings.Replace(selfAndParent, "[alice, bob, sam]", "[alice, sam]", 1))
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 2 })
+	if page := form.Submit(); page.Status != http.StatusNotFound {
+		t.Errorf("bob's repeated Decision got %d", page.Status)
+	}
+	if refused := eventsOfType(oa.AuditEvents(), "decision.refused"); len(refused) != 1 || refused[0]["reviewer"] != "bob" {
+		t.Errorf("decision.refused = %v", refused)
+	}
+}
+
+func TestRules_ARequestThePolicyNoLongerAllowsCountsNoApprovals(t *testing.T) {
+	oa := oatest.Start(t, selfAndParent, reloading())
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+	decideAs(t, oa, "alice-subject", ref, "approve", nil)
+
+	writePolicy(t, oa, "tenant.yaml", strings.Replace(selfAndParent, `"fakecrm.*"`, `"calendar.*"`, 1))
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 2 })
+	if got := requestPage(t, oa, "alice-subject", ref).Text("approvals"); got != "0 of 2 approved" {
+		t.Errorf("approvals = %q", got)
+	}
+}
+
+func TestRules_ARepresentedUserRemovedFromThePolicyNoLongerMeetsARequirement(t *testing.T) {
+	policy := replaceRules(`  - match: {action: "fakecrm.*"}
+    requirements:
+      - [represented_user, sam]
+      - [bob]
+`)
+	oa := oatest.Start(t, policy, reloading())
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+	decideAs(t, oa, "alice-subject", ref, "approve", nil)
+
+	// Alice leaves the household; her Runtime now acts for no one.
+	gone := strings.Replace(policy, "  alice:\n    subject: alice-subject\n", "", 1)
+	gone = strings.Replace(gone, "admins: [alice]", "admins: [bob]", 1)
+	gone = strings.Replace(gone, "    alice-assistant:\n      person: alice\n", "    alice-assistant: {}\n", 1)
+	writePolicy(t, oa, "tenant.yaml", gone)
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 2 })
+	decideAs(t, oa, "bob-subject", ref, "approve", nil)
+	if n := unmet(t, gw, ref); n != 1 {
+		t.Errorf("unmet = %d, want sam still needed", n)
+	}
+}
+
+func TestRules_AskingAgainReportsTheRequirementsStillUnmet(t *testing.T) {
+	oa := oatest.Start(t, selfAndParent)
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+	decideAs(t, oa, "alice-subject", ref, "approve", nil)
+
+	res := gw.Post("/v1/approval-requests", map[string]any{"invocation": invocation("alice-assistant", "dana-phone")}, "k2")
+	var again gen.ApprovalRequest
+	res.JSON(t, &again)
+	if res.Status != http.StatusOK || again.Id != ref.Id || again.UnmetRequirements != 1 {
+		t.Errorf("asking again: %d, request %s, unmet %d; want the same request with 1 unmet", res.Status, again.Id, again.UnmetRequirements)
+	}
+}

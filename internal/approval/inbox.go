@@ -136,9 +136,13 @@ func summarize(tenant *policy.Tenant, row db.ApprovalRequest, decisions []db.Dec
 		sum.Decisions = append(sum.Decisions, toDecision(d))
 	}
 	approved := approvedBy(decisions)
-	sum.Approvals = min(len(approved), sum.Requirements)
-	if r, ok := review(tenant, row, approved, now); ok {
+	// A pending request is counted under the current Policy, and one it no
+	// longer allows counts no approvals; a settled one as it was decided.
+	switch r, ok := review(tenant, row, approved, now); {
+	case ok:
 		sum.Requirements, sum.Approvals = len(r.Requirements), len(r.Requirements)-r.Unmet()
+	case sum.State != StatePending:
+		sum.Approvals = min(len(approved), sum.Requirements)
 	}
 	return sum
 }

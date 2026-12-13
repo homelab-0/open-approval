@@ -468,9 +468,9 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 	})
 	switch {
 	case err == nil:
-		req := toRequest(existing, a.now)
+		req, err := present(ctx, q, integ.Tenant, existing, a.now)
 		a.req = &req
-		return nil
+		return err
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
@@ -551,28 +551,39 @@ func policyVersion(t *policy.Tenant) *int64 {
 }
 
 // Request returns one of the Integration's Approval Requests.
-func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uuid.UUID) (Request, error) {
-	row, err := db.New(s.pool).GetApprovalRequest(ctx, db.GetApprovalRequestParams{ID: id, Integration: integ.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Request{}, ErrNotFound
+func (s *Service) Request(ctx context.Context, integ *policy.Integration, id uuid.UUID) (req Request, err error) {
+	// One snapshot, so the request, its Decisions and its Grant agree.
+	err = s.inSnapshot(ctx, func(q *db.Queries) error {
+		row, err := q.GetApprovalRequest(ctx, db.GetApprovalRequestParams{ID: id, Integration: integ.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		now := s.clock.Now()
+		if req, err = present(ctx, q, integ.Tenant, row, now); err != nil {
+			return err
+		}
+		req.Grant, err = requestGrant(ctx, q, id, now)
+		return err
+	})
+	return req, err
+}
+
+// present presents a stored request, counting a pending one's unmet Review
+// Requirements under the current Policy.
+func present(ctx context.Context, q *db.Queries, tenant *policy.Tenant, row db.ApprovalRequest, now time.Time) (Request, error) {
+	req := toRequest(row, now)
+	if req.State != StatePending {
+		return req, nil
 	}
+	decisions, err := q.ListDecisions(ctx, row.ID)
 	if err != nil {
 		return Request{}, err
 	}
-	now := s.clock.Now()
-	q := db.New(s.pool)
-	req := toRequest(row, now)
-	if req.State == StatePending {
-		decisions, err := q.ListDecisions(ctx, id)
-		if err != nil {
-			return Request{}, err
-		}
-		if r, ok := review(integ.Tenant, row, approvedBy(decisions), now); ok {
-			req.UnmetRequirements = r.Unmet()
-		}
-	}
-	if req.Grant, err = requestGrant(ctx, q, id, now); err != nil {
-		return Request{}, err
+	if r, ok := review(tenant, row, approvedBy(decisions), now); ok {
+		req.UnmetRequirements = r.Unmet()
 	}
 	return req, nil
 }

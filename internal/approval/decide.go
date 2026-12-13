@@ -117,9 +117,6 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(decisions, func(d db.Decision) bool { return d.Reviewer == reviewer }) {
-			return ErrAlreadyDecided // a repeated submission, not a refusal
-		}
 		now := s.clock.Now()
 		person := audit.Actor{Kind: audit.ActorPerson, ID: reviewer}
 		event := func(typ audit.EventType) audit.Event {
@@ -138,6 +135,9 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 			// Someone who may not see the request learns nothing of it, but
 			// a Reviewer who has just lost eligibility is on the record.
 			return refuse(ErrNotFound, "not_eligible", "The Person may not see the request under the current Policy.")
+		}
+		if slices.ContainsFunc(decisions, func(d db.Decision) bool { return d.Reviewer == reviewer }) {
+			return ErrAlreadyDecided // a repeated submission, not a refusal
 		}
 		if state := toRequest(row, now).State; state != StatePending {
 			return refuse(&NotPendingError{State: state}, "not_pending", "The request is no longer pending: it is "+string(state)+".")
