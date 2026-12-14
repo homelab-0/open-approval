@@ -42,6 +42,7 @@ type Fake struct {
 	runners       []func(context.Context, channel.Press)
 	presses       int
 	acks          map[string]int
+	ackFails      bool
 	replies       map[string]chan channel.Message
 	hold          chan struct{} // closed to release held messages
 	held          int           // messages waiting on hold
@@ -388,10 +389,26 @@ func (f *Fake) Acknowledgements(eventID string) int {
 	return f.acks[eventID]
 }
 
+// FailAcknowledgements makes acknowledging presses fail, as when the
+// platform has given up on them, until restore is called.
+func (f *Fake) FailAcknowledgements() (restore func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ackFails = true
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.ackFails = false
+	}
+}
+
 // Acknowledge implements channel.Channel.
 func (f *Fake) Acknowledge(_ context.Context, p channel.Press) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.ackFails {
+		return errors.New("channeltest: the interaction has expired")
+	}
 	f.acks[p.ReplyToken]++
 	return nil
 }

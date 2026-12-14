@@ -398,7 +398,7 @@ func (a *Announcer) renderDecision(ctx context.Context, q *db.Queries, tenant *p
 	if la.RevokedAt != nil {
 		return rendered{}, false, nil
 	}
-	d, err := q.GetDecision(ctx, *m.DecisionID)
+	d, err := q.GetDecision(ctx, db.GetDecisionParams{ID: *m.DecisionID, Tenant: tenant.Slug})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return rendered{}, false, nil
 	}

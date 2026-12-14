@@ -203,14 +203,14 @@ type deliveryError struct{ err error }
 func (e deliveryError) Error() string { return "confirm the link: " + e.err.Error() }
 func (e deliveryError) Unwrap() error { return e.err }
 
-// Also is more to do in an unlink's transaction, once the account is
+// UnlinkHook is more to do in an unlink's transaction, once the account is
 // unlinked, such as revoking the Grants decided from it.
-type Also func(ctx context.Context, q *db.Queries, linkedAccountID uuid.UUID) error
+type UnlinkHook func(ctx context.Context, q *db.Queries, linkedAccountID uuid.UUID) error
 
 // Unlink ends a Linked Account at once, for its Person or a Tenant admin,
-// doing also, if set, in the same transaction. Nothing is sent to the
+// running hook, if set, in the same transaction. Nothing is sent to the
 // account.
-func (s *Service) Unlink(ctx context.Context, tenant *policy.Tenant, actor string, id uuid.UUID, also Also) error {
+func (s *Service) Unlink(ctx context.Context, tenant *policy.Tenant, actor string, id uuid.UUID, hook UnlinkHook) error {
 	now := s.clock.Now()
 	return store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
@@ -228,8 +228,8 @@ func (s *Service) Unlink(ctx context.Context, tenant *policy.Tenant, actor strin
 		if err := q.RevokeLinkedAccount(ctx, db.RevokeLinkedAccountParams{ID: id, Now: now}); err != nil {
 			return err
 		}
-		if also != nil {
-			if err := also(ctx, q, id); err != nil {
+		if hook != nil {
+			if err := hook(ctx, q, id); err != nil {
 				return err
 			}
 		}

@@ -98,4 +98,4 @@ WHERE d.approval_request_id = @approval_request_id AND d.reviewer = @reviewer AN
 ON CONFLICT (decision_id, linked_account_id) DO NOTHING;
 
 -- name: GetDecision :one
-SELECT * FROM decisions WHERE id = @id;
+SELECT * FROM decisions WHERE id = @id AND tenant = @tenant;

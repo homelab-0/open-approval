@@ -16,11 +16,30 @@ import (
 
 // Run runs job while this replica holds the lock named name, trying to take
 // it every retry, and checking it still holds it as often, until ctx ends.
+// A replica waiting its turn keeps one connection for its tries.
 func Run(ctx context.Context, pool *pgxpool.Pool, name string, retry time.Duration, log *slog.Logger, job func(context.Context)) {
+	var conn *pgx.Conn
+	drop := func() {
+		if conn != nil {
+			_ = conn.Close(context.WithoutCancel(ctx)) // closing frees the lock either way
+			conn = nil
+		}
+	}
+	defer drop()
 	for ctx.Err() == nil {
-		held, err := lead(ctx, pool.Config().ConnConfig, name, retry, job)
+		var held bool
+		var err error
+		if conn == nil {
+			conn, err = pgx.ConnectConfig(ctx, pool.Config().ConnConfig.Copy())
+		}
+		if err == nil {
+			held, err = lead(ctx, conn, name, retry, job)
+		}
 		if err != nil && ctx.Err() == nil {
 			log.Warn("leader election failed", "lock", name, "error", err.Error())
+		}
+		if held || err != nil {
+			drop() // the lock goes with the connection
 		}
 		if held {
 			continue // try again at once: the job stopped, perhaps on its own
@@ -32,15 +51,10 @@ func Run(ctx context.Context, pool *pgxpool.Pool, name string, retry time.Durati
 	}
 }
 
-// lead takes the lock if it is free and, if it does, runs job until ctx
-// ends, the job returns or the lock's connection fails. held says whether
-// it took the lock.
-func lead(ctx context.Context, cfg *pgx.ConnConfig, name string, check time.Duration, job func(context.Context)) (held bool, err error) {
-	conn, err := pgx.ConnectConfig(ctx, cfg.Copy())
-	if err != nil {
-		return false, err
-	}
-	defer conn.Close(context.WithoutCancel(ctx)) //nolint:errcheck // closing frees the lock either way
+// lead takes the lock on conn if it is free and, if it does, runs job until
+// ctx ends, the job returns or conn fails. held says whether it took the
+// lock, which conn then holds until it is closed.
+func lead(ctx context.Context, conn *pgx.Conn, name string, check time.Duration, job func(context.Context)) (held bool, err error) {
 	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", name).Scan(&held); err != nil || !held {
 		return false, err
 	}

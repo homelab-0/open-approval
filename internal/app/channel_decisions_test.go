@@ -103,7 +103,7 @@ func TestAcceptance_AnApprovalFromDiscordThatOthersMustJoinSaysWhatItWaitsOn(t *
 	}
 }
 
-func TestAcceptance_APressThatCantDecideIsRefusedAndRecordsNothing(t *testing.T) {
+func TestAcceptance_APressThatCantDecideIsRefusedAndDecidesNothing(t *testing.T) {
 	for name, tc := range map[string]struct {
 		policy string
 		// before happens between the DM and the press. The DM's edits fail
@@ -112,32 +112,34 @@ func TestAcceptance_APressThatCantDecideIsRefusedAndRecordsNothing(t *testing.T)
 		// presser presses the button; alice's account unless set.
 		presser string
 		says    string
+		// refused is the decision.refused code recorded; none if empty.
+		refused string
 	}{
 		"the button is out of date": {aliceAndBob, func(t *testing.T, oa *oatest.Instance, ref *gen.ApprovalRequestRef) {
 			decide(t, oa, "bob-subject", ref, "approve")
 			editedTo(t, oa, oatest.DiscordID, ref, "bob approved it.")
-		}, "", "out of date"},
+		}, "", "out of date", ""},
 		"another account presses it": {channelDecisions, func(t *testing.T, oa *oatest.Instance, _ *gen.ApprovalRequestRef) {
 			linkAs(t, oa, "bob-subject", bobsDiscord)
-		}, bobsDiscord, "isn't the linked account"},
+		}, bobsDiscord, "isn't the linked account", "not_linked"},
 		"alice has unlinked the account": {channelDecisions, func(t *testing.T, oa *oatest.Instance, _ *gen.ApprovalRequestRef) {
 			oa.Channel.FailMessagesTo(oatest.DiscordID)
 			linkedAccountsPage(t, oa, "alice-subject").Form("unlink-discord").Submit()
-		}, "", "isn't the linked account"},
+		}, "", "isn't the linked account", "not_linked"},
 		"the Policy changed since": {channelDecisions, func(t *testing.T, oa *oatest.Instance, _ *gen.ApprovalRequestRef) {
 			oa.Channel.FailMessagesTo(oatest.DiscordID)
 			writePolicy(t, oa, "tenant.yaml", withRule("    channel_decisions: true\n    pending_lifetime: 2h\n"))
 			waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 2 })
-		}, "", "changed since"},
+		}, "", "changed since", "changed"},
 		"the request expired": {channelDecisions, func(t *testing.T, oa *oatest.Instance, ref *gen.ApprovalRequestRef) {
 			oa.Channel.FailMessagesTo(oatest.DiscordID)
 			oa.Clock.Advance(time.Hour)
 			waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "approval_request.expired")) == 1 })
-		}, "", "no longer pending. It was expired."},
+		}, "", "no longer pending. It was expired.", "not_pending"},
 		"alice has decided in the inbox": {aliceAndBob, func(t *testing.T, oa *oatest.Instance, ref *gen.ApprovalRequestRef) {
 			oa.Channel.FailMessagesTo(oatest.DiscordID)
 			decide(t, oa, "alice-subject", ref, "approve")
-		}, "", "already decided"},
+		}, "", "already decided", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			oa := oatest.Start(t, tc.policy, reloading(), sweeping())
@@ -147,16 +149,34 @@ func TestAcceptance_APressThatCantDecideIsRefusedAndRecordsNothing(t *testing.T)
 			approve := verdictButtons(announcement(t, oa, oatest.DiscordID, ref))["Approve"]
 			tc.before(t, oa, ref)
 			decided := len(eventsOfType(oa.AuditEvents(), "decision.recorded"))
+			refusals := len(eventsOfType(oa.AuditEvents(), "decision.refused"))
 
 			presser := tc.presser
 			if presser == "" {
 				presser = oatest.DiscordID
 			}
-			if _, reply := pressAs(t, oa, presser, approve); !strings.Contains(reply.Text, tc.says) {
+			p, reply := pressAs(t, oa, presser, approve)
+			if !strings.Contains(reply.Text, tc.says) {
 				t.Errorf("the reply says %q, want it to say %q", reply.Text, tc.says)
 			}
 			if n := len(eventsOfType(oa.AuditEvents(), "decision.recorded")); n != decided {
 				t.Errorf("%d Decisions recorded, want %d", n, decided)
+			}
+
+			// The refusal is on the record, saying where the press came from.
+			refused := eventsOfType(oa.AuditEvents(), "decision.refused")[refusals:]
+			if tc.refused == "" {
+				if len(refused) != 0 {
+					t.Errorf("refusals recorded: %v", refused)
+				}
+				return
+			}
+			if len(refused) != 1 || refused[0]["code"] != tc.refused {
+				t.Fatalf("refusals recorded: %v, want one %s", refused, tc.refused)
+			}
+			prov, _ := refused[0]["provenance"].(map[string]any)
+			if prov["via"] != "discord" || prov["platform_user_id"] != presser || prov["interaction_id"] != p.EventID {
+				t.Errorf("the refusal's provenance = %v", prov)
 			}
 		})
 	}
@@ -178,6 +198,28 @@ func TestAcceptance_APressDeliveredTwiceIsHandledOnce(t *testing.T) {
 	if n := len(eventsOfType(oa.AuditEvents(), "decision.recorded")); n != 1 {
 		t.Errorf("%d Decisions recorded", n)
 	}
+}
+
+func TestAcceptance_APressThatCantBeAcknowledgedDecidesNothing(t *testing.T) {
+	oa := oatest.Start(t, channelDecisions)
+	linkAs(t, oa, "alice-subject", oatest.DiscordID)
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	approve := verdictButtons(announcement(t, oa, oatest.DiscordID, ref))["Approve"]
+
+	// Discord has told alice the press failed, so it mustn't count.
+	restore := oa.Channel.FailAcknowledgements()
+	if err := oa.Channel.Send(oa.Channel.NewPress(oatest.DiscordID, approve)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return strings.Contains(oa.Logs(), "acknowledging a press failed") })
+	time.Sleep(300 * time.Millisecond) // for anything the press would go on to do
+	if n := len(eventsOfType(oa.AuditEvents(), "decision.recorded")); n != 0 {
+		t.Fatalf("%d Decisions recorded from a press that failed", n)
+	}
+
+	// She presses again.
+	restore()
+	approveFromDiscord(t, oa, oatest.DiscordID, ref)
 }
 
 // confirmations are the DMs to the account confirming Decisions recorded
@@ -268,6 +310,28 @@ func TestAcceptance_PlainUnlinkingRevokesNothing(t *testing.T) {
 		t.Errorf("%d Grants revoked by a plain unlink", n)
 	}
 	allowed(t, authorize(gw, "alice-assistant", "dana-phone", "k2"))
+}
+
+func TestConcurrent_AnApprovalPressedWhileTheAccountIsUnlinkedAndRevokedLeavesNoGrant(t *testing.T) {
+	oa := oatest.Start(t, channelDecisions)
+	linkAs(t, oa, "alice-subject", oatest.DiscordID)
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
+	approve := verdictButtons(announcement(t, oa, oatest.DiscordID, ref))["Approve"]
+	unlink := linkedAccountsPage(t, oa, "alice-subject").Form("unlink-revoke-discord")
+
+	pressed := make(chan error, 1)
+	go func() {
+		_, err := oa.Channel.Deliver(oa.Channel.NewPress(oatest.DiscordID, approve))
+		pressed <- err
+	}()
+	unlink.Submit()
+	if err := <-pressed; err != nil {
+		t.Fatal(err)
+	}
+
+	// Whichever went first, no Grant decided from the account survives.
+	pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k2"))
 }
 
 // runsTheChannel reports whether the instance has said it runs Discord.

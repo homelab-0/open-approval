@@ -95,7 +95,7 @@ type payload struct {
 func (c *Channel) Run(ctx context.Context, handle func(context.Context, channel.Press)) error {
 	var presses sync.WaitGroup
 	defer presses.Wait()
-	pass := func(p channel.Press) {
+	dispatch := func(p channel.Press) {
 		presses.Go(func() { handle(ctx, p) })
 	}
 
@@ -110,7 +110,7 @@ func (c *Channel) Run(ctx context.Context, handle func(context.Context, channel.
 			}
 			gateway = u
 		}
-		started, wait, err := c.connect(ctx, gateway, &s, pass)
+		started, wait, err := c.connect(ctx, gateway, &s, dispatch)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -166,7 +166,7 @@ func (c *Channel) gatewayURL(ctx context.Context) (string, error) {
 // identifies otherwise, then reads until the connection ends. It says
 // whether the session got going, how long to wait before the next
 // connection, and why this one ended.
-func (c *Channel) connect(ctx context.Context, gateway string, s *session, pass func(channel.Press)) (started bool, wait time.Duration, err error) {
+func (c *Channel) connect(ctx context.Context, gateway string, s *session, dispatch func(channel.Press)) (started bool, wait time.Duration, err error) {
 	target := gateway
 	if s.resumable() && s.resumeURL != "" {
 		target = s.resumeURL
@@ -255,7 +255,7 @@ func (c *Channel) connect(ctx context.Context, gateway string, s *session, pass 
 				started = true
 			case "INTERACTION_CREATE":
 				if press, ok := toPress(p.D); ok {
-					pass(press)
+					dispatch(press)
 				}
 			}
 		case opHeartbeat:
@@ -325,6 +325,7 @@ func seqOrNull(s *session) any {
 	return nil
 }
 
+// send sends the Gateway a payload.
 func send(ctx context.Context, conn *websocket.Conn, op int, d any) error {
 	raw, err := json.Marshal(map[string]any{"op": op, "d": d})
 	if err != nil {
@@ -336,6 +337,7 @@ func send(ctx context.Context, conn *websocket.Conn, op int, d any) error {
 	return nil
 }
 
+// closeReason is the reason the Gateway gave for closing, if it did.
 func closeReason(err error) string {
 	var ce websocket.CloseError
 	if errors.As(err, &ce) {
@@ -398,6 +400,7 @@ func toPress(raw json.RawMessage) (channel.Press, bool) {
 	}, true
 }
 
+// readReplyToken is what acknowledging and answering the press takes.
 func readReplyToken(p channel.Press) (replyToken, error) {
 	var t replyToken
 	if err := json.Unmarshal([]byte(p.ReplyToken), &t); err != nil || t.App == "" || t.ID == "" || t.Token == "" {

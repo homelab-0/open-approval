@@ -224,11 +224,16 @@ func (q *Queries) GetChannelHandle(ctx context.Context, handle string) (GetChann
 }
 
 const getDecision = `-- name: GetDecision :one
-SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds, linked_account_id FROM decisions WHERE id = $1
+SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds, linked_account_id FROM decisions WHERE id = $1 AND tenant = $2
 `
 
-func (q *Queries) GetDecision(ctx context.Context, id uuid.UUID) (Decision, error) {
-	row := q.db.QueryRow(ctx, getDecision, id)
+type GetDecisionParams struct {
+	ID     uuid.UUID
+	Tenant string
+}
+
+func (q *Queries) GetDecision(ctx context.Context, arg GetDecisionParams) (Decision, error) {
+	row := q.db.QueryRow(ctx, getDecision, arg.ID, arg.Tenant)
 	var i Decision
 	err := row.Scan(
 		&i.ID,

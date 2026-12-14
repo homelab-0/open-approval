@@ -38,3 +38,9 @@ ORDER BY channel;
 -- name: ActiveLinkedAccountOf :one
 SELECT * FROM linked_accounts
 WHERE tenant = @tenant AND person = @person AND channel = @channel AND revoked_at IS NULL;
+
+-- name: ShareLinkedAccount :one
+-- Locks one of the Tenant's Linked Accounts against unlinking while a
+-- Decision from it is recorded, so an unlink that revokes the Grants
+-- decided from it sees that Decision's.
+SELECT * FROM linked_accounts WHERE id = @id AND tenant = @tenant FOR SHARE;

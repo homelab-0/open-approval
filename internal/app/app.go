@@ -158,7 +158,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		presses := press.New(press.Deps{Pool: pool, Clock: opts.Clock, Policies: policies, Approvals: svc, Channels: chans, PublicURL: cfg.PublicURL, Log: log})
 		for _, ch := range chans {
 			s.jobs.Go(func() {
-				leader.Run(jobs, pool, "open-approval channel "+ch.Name(), leaderRetry, log, func(ctx context.Context) {
+				leader.Run(jobs, pool, "open_approval.channel:"+ch.Name(), leaderRetry, log, func(ctx context.Context) {
 					log.Info("running the channel", "channel", ch.Name())
 					runChannel(ctx, ch, presses.Handle, log)
 				})
@@ -288,8 +288,6 @@ const announcePoll = 250 * time.Millisecond
 // events.
 const auditStdoutPoll = 250 * time.Millisecond
 
-// channels are the Channels the deployment offers: those given, as in
-// tests, or else those whose keys are configured.
 // leaderRetry is how often a replica tries to take over running a Channel,
 // and checks it still holds it.
 const leaderRetry = 2 * time.Second
@@ -312,6 +310,8 @@ func runChannel(ctx context.Context, ch channel.Channel, handle func(context.Con
 	}
 }
 
+// channels are the Channels the deployment offers: those given, as in
+// tests, or else those whose keys are configured.
 func channels(d config.Discord, given []channel.Channel, log *slog.Logger) []channel.Channel {
 	if given != nil {
 		return given

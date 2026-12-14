@@ -206,6 +206,35 @@ func (q *Queries) RevokeLinkedAccount(ctx context.Context, arg RevokeLinkedAccou
 	return err
 }
 
+const shareLinkedAccount = `-- name: ShareLinkedAccount :one
+SELECT id, tenant, person, channel, platform_user_id, mfa_at_link, linked_at, revoked_at, undeliverable_since FROM linked_accounts WHERE id = $1 AND tenant = $2 FOR SHARE
+`
+
+type ShareLinkedAccountParams struct {
+	ID     uuid.UUID
+	Tenant string
+}
+
+// Locks one of the Tenant's Linked Accounts against unlinking while a
+// Decision from it is recorded, so an unlink that revokes the Grants
+// decided from it sees that Decision's.
+func (q *Queries) ShareLinkedAccount(ctx context.Context, arg ShareLinkedAccountParams) (LinkedAccount, error) {
+	row := q.db.QueryRow(ctx, shareLinkedAccount, arg.ID, arg.Tenant)
+	var i LinkedAccount
+	err := row.Scan(
+		&i.ID,
+		&i.Tenant,
+		&i.Person,
+		&i.Channel,
+		&i.PlatformUserID,
+		&i.MfaAtLink,
+		&i.LinkedAt,
+		&i.RevokedAt,
+		&i.UndeliverableSince,
+	)
+	return i, err
+}
+
 const undeliverableChannelsOf = `-- name: UndeliverableChannelsOf :many
 SELECT channel FROM linked_accounts
 WHERE tenant = $1 AND person = $2 AND revoked_at IS NULL AND undeliverable_since IS NOT NULL

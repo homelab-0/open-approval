@@ -28,9 +28,9 @@ import (
 const (
 	// handleTimeout bounds handling one press.
 	handleTimeout = 30 * time.Second
-	// remembered is how long a press is remembered as handled, to drop a
+	// pressMemory is how long a press is remembered as handled, to drop a
 	// second delivery of it.
-	remembered = 24 * time.Hour
+	pressMemory = 24 * time.Hour
 )
 
 // Handler handles presses.
@@ -83,8 +83,11 @@ func (h *Handler) Handle(ctx context.Context, p channel.Press) {
 	case !first:
 		return
 	}
+	// A press the platform has already given up on isn't decided: the
+	// presser has been told it failed, and may press again.
 	if err := ch.Acknowledge(ctx, p); err != nil {
-		h.log.Warn("acknowledging a press failed", "channel", p.Channel, "error", err.Error())
+		h.log.Warn("acknowledging a press failed; nothing was recorded", "channel", p.Channel, "error", err.Error())
+		return
 	}
 	reply := h.decide(ctx, p)
 	if err := ch.Reply(ctx, p, channel.Message{Text: reply}); err != nil {
@@ -97,7 +100,7 @@ func (h *Handler) Handle(ctx context.Context, p channel.Press) {
 func (h *Handler) claim(ctx context.Context, p channel.Press) (bool, error) {
 	q := db.New(h.pool)
 	now := h.clock.Now()
-	if err := q.ForgetPresses(ctx, now.Add(-remembered)); err != nil {
+	if err := q.ForgetPresses(ctx, now.Add(-pressMemory)); err != nil {
 		return false, err
 	}
 	n, err := q.ClaimPress(ctx, db.ClaimPressParams{Channel: p.Channel, EventID: p.EventID, Now: now})
@@ -116,9 +119,6 @@ func (h *Handler) decide(ctx context.Context, p channel.Press) string {
 	}
 	btn, la := row.ChannelHandle, row.LinkedAccount
 	open := h.publicURL.JoinPath("requests", btn.ApprovalRequestID.String()).String() //nolint:gosec // a UUID has no path separators
-	if la.Channel != p.Channel || la.PlatformUserID != p.PlatformUserID || la.RevokedAt != nil {
-		return "This account isn't the linked account this button was sent to, so it can't decide the request."
-	}
 	tenant, ok := h.policies.Current().Tenant(btn.Tenant)
 	if !ok {
 		return "You can't decide this request now."
@@ -138,6 +138,8 @@ func (h *Handler) decide(ctx context.Context, p channel.Press) string {
 		return h.recorded(ctx, tenant, btn, verdict)
 	case errors.As(err, &notPending):
 		return fmt.Sprintf("Nothing was recorded: the request is no longer pending. It was %s.", notPending.State)
+	case errors.Is(err, approval.ErrNotLinked):
+		return "This account isn't the linked account this button was sent to, so it can't decide the request."
 	case errors.Is(err, approval.ErrAlreadyDecided):
 		return "You have already decided this request."
 	case errors.Is(err, approval.ErrChanged):
