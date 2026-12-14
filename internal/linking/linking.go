@@ -237,11 +237,14 @@ func (s *Service) refuse(ctx context.Context, tenant, person string, ch channel.
 	return why
 }
 
-// confirmation is the message that completes a link.
+// confirmation is the message that completes a link. It is sent before the
+// link commits, so it says only that the link is being made, and where to
+// see that it was.
 func (s *Service) confirmation(ch channel.Channel, person string) channel.Message {
 	return channel.Message{Text: fmt.Sprintf(
-		"This %s account is now linked to %s on open-approval, so what you decide here is recorded as theirs. "+
-			"If you didn't link it, unlink it now on the Linked accounts page: %s",
+		"This %s account is being linked to %s on open-approval. Once linked, what you decide here is recorded as theirs. "+
+			"See whether it finished, or unlink it, on the Linked accounts page: %s. "+
+			"If you didn't start this, someone else is using this account: unlink it there and secure the account.",
 		ch.Title(), person, s.publicURL.JoinPath("linked-accounts"))}
 }
 

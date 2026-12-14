@@ -178,6 +178,14 @@ func (i *Instance) Restart(policyYAML string) *Instance {
 	return launch(i.t, env, i.Clock, i.Issuer, i.Channel)
 }
 
+// RestartWithoutChannel restarts the service like Restart, but with no
+// Channel, as when an operator removes the Discord keys.
+func (i *Instance) RestartWithoutChannel() *Instance {
+	i.t.Helper()
+	i.stop()
+	return launch(i.t, maps.Clone(i.env), i.Clock, i.Issuer, nil)
+}
+
 func launch(t testing.TB, env map[string]string, fake *clock.Fake, issuer *oidctest.Issuer, ch *channeltest.Fake) *Instance {
 	t.Helper()
 	logs, stdout := &SyncBuffer{}, &SyncBuffer{}

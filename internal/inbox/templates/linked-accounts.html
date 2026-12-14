@@ -1,12 +1,12 @@
 {{define "content"}}
 <div class="page-h"><div><h1>Linked accounts</h1><p>A linked account is yours on a Channel: what you decide there is recorded as yours.</p></div></div>
 <div class="stack">
-{{if .ReauthIgnored}}<div class="callout" id="reauth-ignored" role="alert">{{icon "shield"}}<div class="body">Your identity provider didn't sign you in again, so linking can't go on. Sign out of it, then link again.</div></div>{{end}}
+{{if .ReauthIgnored}}<div class="callout" id="reauth-ignored" role="alert">{{icon "shield"}}<div class="body">Your identity provider didn't confirm that you just signed in, so linking can't go on. Sign out of it, then link again.</div></div>{{end}}
 {{range .Channels}}
 <section class="card" aria-labelledby="channel-{{.Name}}-h">
   <div class="card-h"><h2 id="channel-{{.Name}}-h">{{.Title}}</h2></div>
   <div class="card-b">
-  {{with .Linked}}
+  {{if .Linked}}{{with .Linked}}
     <dl class="facts">
       <dt>Account</dt><dd><code id="{{.Channel}}-account">{{.PlatformUserID}}</code></dd>
       <dt>MFA when linked</dt><dd id="{{.Channel}}-mfa">{{if .MFA}}On{{else}}Off{{end}}</dd>
@@ -15,7 +15,7 @@
     <form id="unlink-{{.Channel}}" method="post" action="/linked-accounts/{{.ID}}/unlink">
       <button class="btn btn-sm btn-danger" type="submit">Unlink</button>
     </form>
-  {{else}}
+  {{end}}{{else}}
     <p class="small muted">Not linked. Linking needs a sign-in in the last 15 minutes, and sends a message to the account to confirm it.</p>
     {{if eq $.Continue .Name}}<p class="small" id="continue-note">You signed in again. Continue to {{.Title}} to finish linking.</p>
     <form id="continue-{{.Name}}" method="post" action="/linked-accounts/{{.Name}}/link">
@@ -29,7 +29,7 @@
 {{else}}
 <div class="empty" id="no-channels"><div class="title">No Channels</div><div class="small">This deployment offers no Channel to link.</div></div>
 {{end}}
-{{if .Viewer.Admin}}{{if .Channels}}
+{{if and .Viewer.Admin (or .Channels .Others)}}
 <section class="card" aria-labelledby="others-h">
   <div class="card-h"><h2 id="others-h">Other people's linked accounts</h2></div>
   {{with .Others}}<table class="table" id="others">
@@ -46,6 +46,6 @@
     </tr>{{end}}</tbody>
   </table>{{else}}<div class="empty small" id="no-others">No one else in the Tenant has linked an account.</div>{{end}}
 </section>
-{{end}}{{end}}
+{{end}}
 </div>
 {{end}}

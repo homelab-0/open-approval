@@ -277,7 +277,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := s.Clock.Now()
-	authTime, err := authTimeOf(idt, now)
+	authTime, err := authTimeOf(idt)
 	if err != nil {
 		failed("ID token: " + err.Error())
 		return
@@ -294,7 +294,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := q.InsertSession(ctx, db.InsertSessionParams{
 			TokenHash: hash, Issuer: &idt.Issuer, Subject: &idt.Subject,
-			CreatedAt: now, ExpiresAt: now.Add(s.Sessions.AbsoluteTimeout), AuthTime: &authTime,
+			CreatedAt: now, ExpiresAt: now.Add(s.Sessions.AbsoluteTimeout), AuthTime: authTime,
 		}); err != nil {
 			return err
 		}
@@ -323,23 +323,25 @@ func (s *server) signInUnavailable(w http.ResponseWriter, err error) {
 }
 
 // authTimeOf is when the ID token says the Person authenticated at the
-// issuer. An issuer that doesn't say vouched for them just now, as it
-// issued the token, so the sign-in itself counts.
-func authTimeOf(idt *oidc.IDToken, now time.Time) (time.Time, error) {
+// issuer, or nil if it doesn't say. Issuing a token proves no recent
+// sign-in, as the issuer may have reused an old session, so a token without
+// auth_time leaves it unknown.
+func authTimeOf(idt *oidc.IDToken) (*time.Time, error) {
 	var claims struct {
 		AuthTime *json.Number `json:"auth_time"`
 	}
 	if err := idt.Claims(&claims); err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
 	if claims.AuthTime == nil {
-		return now, nil
+		return nil, nil
 	}
 	secs, err := claims.AuthTime.Int64()
 	if err != nil {
-		return time.Time{}, fmt.Errorf("auth_time: %w", err)
+		return nil, fmt.Errorf("auth_time: %w", err)
 	}
-	return time.Unix(secs, 0).UTC(), nil
+	t := time.Unix(secs, 0).UTC()
+	return &t, nil
 }
 
 // logout ends the session here, then at the issuer when it advertises an

@@ -51,7 +51,8 @@ func TestAcceptance_APersonLinksDiscordFromTheInbox(t *testing.T) {
 		t.Error("a linked account still offers linking, or no unlinking")
 	}
 	// The confirmation reached the account before the link was made.
-	if dms := oa.Channel.Messages(id); len(dms) != 1 || !strings.Contains(dms[0].Text, "alice") {
+	if dms := oa.Channel.Messages(id); len(dms) != 1 || !strings.Contains(dms[0].Text, "alice") ||
+		!strings.Contains(dms[0].Text, oatest.PublicURL+"/linked-accounts") {
 		t.Errorf("confirmation DMs = %+v", dms)
 	}
 	linked := eventsOfType(oa.AuditEvents(), "linked_account.linked")
@@ -116,13 +117,29 @@ func TestAcceptance_LinkingIsRefusedWhenTheIssuerWontSignThePersonInAgain(t *tes
 	}
 }
 
-func TestAcceptance_AnIssuerThatGivesNoAuthTimeCountsTheSignInItself(t *testing.T) {
+// Acceptance: a token without auth_time doesn't prove a recent sign-in,
+// since the issuer may have reused an old session. Linking asks for one with
+// max_age, which obliges the issuer to say when; one that still won't can't
+// link.
+func TestAcceptance_AnIssuerThatGivesNoAuthTimeCantVouchForARecentSignIn(t *testing.T) {
 	oa := oatest.Start(t, household, oatest.WithIssuerOptions(oidctest.WithoutAuthTime()))
 	b := oa.Browser(t)
 	b.SignIn("alice-subject")
-	oa.Clock.Advance(14 * time.Minute)
-	if page := linkDiscord(t, b.Get("/linked-accounts")); page.Text("discord-account") != oatest.DiscordID {
-		t.Fatalf("linking 14 minutes after sign-in: %d at %s\n%s", page.Status, page.URL, page.Body)
+
+	login := b.Get("/linked-accounts").Form("link-discord").Submit()
+	if login.Form("login") == nil {
+		t.Fatalf("linking right after a sign-in with no auth_time didn't ask for a new one: %d at %s\n%s", login.Status, login.URL, login.Body)
+	}
+	starts := oa.Issuer.Authorizations()
+	if got := starts[len(starts)-1].Get("max_age"); got != "900" {
+		t.Errorf("max_age = %q, want 900", got)
+	}
+	back := login.Form("login").Set("subject", "alice-subject").Submit()
+	if back.URL.Path != "/linked-accounts" || !back.Has("reauth-ignored") || back.Has("continue-discord") {
+		t.Fatalf("after a re-auth with no auth_time: %d at %s\n%s", back.Status, back.URL, back.Body)
+	}
+	if dms := oa.Channel.Messages(oatest.DiscordID); len(dms) != 0 {
+		t.Errorf("DMs = %+v", dms)
 	}
 }
 
@@ -413,6 +430,32 @@ func TestAcceptance_WithNoDiscordKeysThereIsNothingToLink(t *testing.T) {
 	}
 	if logs := oa.Logs(); strings.Contains(strings.ToLower(logs), "discord") {
 		t.Errorf("the service complained about Discord:\n%s", logs)
+	}
+}
+
+// Acceptance: removing the Discord keys stops new links but keeps the ones
+// made visible and unlinkable.
+func TestAcceptance_LinksOutliveTheirChannelsKeys(t *testing.T) {
+	oa := oatest.Start(t, household)
+	linkDiscord(t, linkedAccountsPage(t, oa, "alice-subject"))
+	oa.Channel.SignInAs(channel.Account{PlatformUserID: "100000000000000002", MFA: true})
+	if got := linkDiscord(t, linkedAccountsPage(t, oa, "bob-subject")).Text("discord-account"); got != "100000000000000002" {
+		t.Fatalf("bob's link = %q", got)
+	}
+	oa = oa.RestartWithoutChannel()
+
+	page := linkedAccountsPage(t, oa, "alice-subject")
+	if page.Text("discord-account") != oatest.DiscordID || page.Has("link-discord") || !page.Has("unlink-discord") {
+		t.Fatalf("alice's page with the keys removed:\n%s", page.Body)
+	}
+	if !page.Has("unlink-person-bob-discord") {
+		t.Errorf("an admin can't unlink bob's account with the keys removed:\n%s", page.Body)
+	}
+	if page = page.Form("unlink-discord").Submit(); page.Has("discord-account") {
+		t.Fatalf("after unlinking with the keys removed: %d\n%s", page.Status, page.Body)
+	}
+	if page.Has("link-discord") || !page.Has("no-channels") {
+		t.Errorf("with nothing left to show:\n%s", page.Body)
 	}
 }
 

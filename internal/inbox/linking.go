@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,7 +24,7 @@ const linkWindow = 10 * time.Minute
 // viewer's account on it or a way to link one.
 type linkedAccountsPage struct {
 	shellPage
-	Channels []channelView
+	Channels []*channelView
 	// Others are other People's accounts, for an admin to unlink.
 	Others []othersAccount
 	// Continue is the Channel whose linking resumes after signing in again.
@@ -39,6 +40,9 @@ type othersAccount struct {
 	ChannelTitle string
 }
 
+// channelView is a Channel the deployment offers, or one it no longer
+// offers on which the viewer has an account, kept so they can see and
+// unlink it.
 type channelView struct {
 	Name, Title string
 	// Linked is the viewer's account on the Channel, if any.
@@ -54,18 +58,26 @@ func (s *server) linkedAccountsPage(w http.ResponseWriter, r *http.Request, v *v
 	page := linkedAccountsPage{
 		shellPage: shellPage{Title: "Linked accounts", Nav: "linked-accounts", Viewer: v.view(), NeedsCount: s.needsCount(r, v)},
 	}
+	views := map[string]*channelView{}
 	for _, ch := range s.Channels {
-		cv := channelView{Name: ch.Name(), Title: ch.Title()}
-		for _, a := range accounts {
-			switch {
-			case a.Channel != ch.Name():
-			case a.Person == v.person.Handle:
-				cv.Linked = &a
-			case v.tenant.IsAdmin(v.person.Handle):
-				page.Others = append(page.Others, othersAccount{LinkedAccount: a, ChannelTitle: ch.Title()})
-			}
+		views[ch.Name()] = &channelView{Name: ch.Name(), Title: ch.Title()}
+		page.Channels = append(page.Channels, views[ch.Name()])
+	}
+	for _, a := range accounts {
+		cv, ok := views[a.Channel]
+		if !ok {
+			cv = &channelView{Name: a.Channel, Title: channelTitle(a.Channel)}
+			views[a.Channel] = cv
 		}
-		page.Channels = append(page.Channels, cv)
+		switch {
+		case a.Person == v.person.Handle:
+			cv.Linked = &a
+			if !ok {
+				page.Channels = append(page.Channels, cv)
+			}
+		case v.tenant.IsAdmin(v.person.Handle):
+			page.Others = append(page.Others, othersAccount{LinkedAccount: a, ChannelTitle: cv.Title})
+		}
 	}
 	if ch, ok := s.channel(r.URL.Query().Get("continue")); ok {
 		if s.recentlyAuthenticated(v) {
@@ -215,6 +227,15 @@ func (s *server) linkFailed(w http.ResponseWriter, ch channel.Channel, reason st
 
 func (s *server) noSuchChannel(w http.ResponseWriter) {
 	s.problem(w, http.StatusNotFound, "not-found", "No such Channel", "This deployment doesn't offer it.")
+}
+
+// channelTitle names a Channel the deployment no longer offers, from its
+// name, as "Discord" for "discord".
+func channelTitle(name string) string {
+	if name == "" {
+		return ""
+	}
+	return strings.ToUpper(name[:1]) + name[1:]
 }
 
 // recentlyAuthenticated says whether the viewer authenticated at the issuer
