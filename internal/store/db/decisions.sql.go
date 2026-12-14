@@ -35,7 +35,7 @@ func (q *Queries) CancelRequest(ctx context.Context, arg CancelRequestParams) (i
 }
 
 const getRequestGrant = `-- name: GetRequestGrant :one
-SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified FROM grants WHERE approval_request_id = $1
+SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at FROM grants WHERE approval_request_id = $1
 `
 
 func (q *Queries) GetRequestGrant(ctx context.Context, approvalRequestID uuid.UUID) (Grant, error) {
@@ -64,6 +64,7 @@ func (q *Queries) GetRequestGrant(ctx context.Context, approvalRequestID uuid.UU
 		&i.PolicyVersion,
 		&i.ConnectionLabel,
 		&i.AccountVerified,
+		&i.RevokedAt,
 	)
 	return i, err
 }
@@ -177,7 +178,7 @@ INSERT INTO grants (
     $7, $8, $9, $10, $11, $12, $13, $14,
     $15, $16, $17, 'active', $18, $19, $20
 )
-RETURNING id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified
+RETURNING id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at
 `
 
 type InsertGrantParams struct {
@@ -250,6 +251,7 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Grant
 		&i.PolicyVersion,
 		&i.ConnectionLabel,
 		&i.AccountVerified,
+		&i.RevokedAt,
 	)
 	return i, err
 }
@@ -390,6 +392,53 @@ func (q *Queries) ListTenantDecided(ctx context.Context, arg ListTenantDecidedPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockIntegrationRequest = `-- name: LockIntegrationRequest :one
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason FROM approval_requests
+WHERE id = $1 AND integration = $2
+FOR UPDATE
+`
+
+type LockIntegrationRequestParams struct {
+	ID          uuid.UUID
+	Integration string
+}
+
+// Locks one of the Integration's Approval Requests for it to cancel.
+func (q *Queries) LockIntegrationRequest(ctx context.Context, arg LockIntegrationRequestParams) (ApprovalRequest, error) {
+	row := q.db.QueryRow(ctx, lockIntegrationRequest, arg.ID, arg.Integration)
+	var i ApprovalRequest
+	err := row.Scan(
+		&i.ID,
+		&i.Tenant,
+		&i.Integration,
+		&i.RuntimeID,
+		&i.RepresentedUser,
+		&i.ConnectionID,
+		&i.ConnectionLabel,
+		&i.AccountID,
+		&i.AccountVerified,
+		&i.ActionID,
+		&i.ActionTitle,
+		&i.ActionDescription,
+		&i.DeclaredPermission,
+		&i.DeclaredScopes,
+		&i.EffectivePermission,
+		&i.Resource,
+		&i.DigestVersion,
+		&i.Digest,
+		&i.Preview,
+		&i.RequirementCount,
+		&i.State,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.DecidedAt,
+		&i.PolicyVersion,
+		&i.SuggestedShape,
+		&i.CancelReason,
+	)
+	return i, err
 }
 
 const lockTenantRequest = `-- name: LockTenantRequest :one

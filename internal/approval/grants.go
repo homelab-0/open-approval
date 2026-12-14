@@ -86,6 +86,15 @@ var cards = []Offer{
 	{Card: CardLease, Shape: ShapeLease, Reusable: true},
 }
 
+// cardOf is the card that issues a Grant of the shape, reusable or not.
+func cardOf(shape Shape, reusable bool) Card {
+	i := slices.IndexFunc(cards, func(o Offer) bool { return o.Shape == shape && o.Reusable == reusable })
+	if i < 0 {
+		return ""
+	}
+	return cards[i].Card
+}
+
 // offersFor lays out the decision panel's cards for a request under the
 // Tenant's current Policy, which allows the request whenever someone may
 // decide it.

@@ -1,5 +1,7 @@
 -- name: LockRuntime :exec
--- Serializes request creation per Runtime, so dedupe and the pending cap agree.
+-- Serializes request creation and Authorization per Runtime, so dedupe and
+-- the pending cap agree, and against revocation, so the next Authorization
+-- sees a Grant revoked.
 SELECT pg_advisory_xact_lock(hashtextextended(@integration::text || E'\x1f' || @runtime_id::text, 0));
 
 -- name: ExpireDuePending :many
@@ -68,3 +70,16 @@ SELECT * FROM approval_requests
 WHERE id = ANY(@ids::uuid[]) AND state = 'pending'
 ORDER BY id
 FOR UPDATE;
+
+-- name: DueRequests :many
+-- Pending requests past their expiry, soonest first, for the sweep.
+SELECT id FROM approval_requests
+WHERE state = 'pending' AND expires_at <= @now
+ORDER BY expires_at
+LIMIT 500;
+
+-- name: ExpireRequest :one
+UPDATE approval_requests
+SET state = 'expired'
+WHERE id = @id AND state = 'pending' AND expires_at <= @now
+RETURNING *;

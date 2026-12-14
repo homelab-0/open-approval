@@ -55,6 +55,10 @@ func (r *Refusal) Error() string { return string(r.Code) + ": " + r.Detail }
 // ErrNotFound means the object does not exist for this Integration.
 var ErrNotFound = errors.New("not found")
 
+// ErrNotPermitted means a Person who may see something may not do what they
+// asked to it, such as cancel a request without being an admin.
+var ErrNotPermitted = errors.New("not permitted")
+
 // State is an Approval Request's state.
 type State string
 
@@ -219,17 +223,24 @@ const pollInterval = 200 * time.Millisecond
 func (s *Service) OpenToWait(ctx context.Context, integ *policy.Integration, inv Invocation) (id uuid.UUID, ok bool, err error) {
 	err = s.inTx(ctx, func(q *db.Queries) error {
 		a, err := s.admit(ctx, q, integ, inv)
-		if err != nil || a.refusal != nil {
+		if err != nil {
 			return err
 		}
-		if g, _, err := s.coveringGrants(ctx, q, a); err != nil || len(g) > 0 {
-			return err
+		if a.refusal == nil {
+			g, _, err := s.coveringGrants(ctx, q, a)
+			if err != nil {
+				return err
+			}
+			if len(g) == 0 {
+				if err := s.open(ctx, q, a); err != nil {
+					return err
+				}
+				if a.refusal == nil {
+					id, ok = a.req.ID, true
+				}
+			}
 		}
-		if err := s.open(ctx, q, a); err != nil || a.refusal != nil {
-			return err
-		}
-		id, ok = a.req.ID, true
-		return nil
+		return a.flush(ctx, q)
 	})
 	return id, ok && err == nil, err
 }
@@ -344,7 +355,7 @@ func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth
 			ev := a.event(typ)
 			ev.ApprovalRequestID, ev.GrantID, ev.AuthorizationID = &g.ApprovalRequestID, &g.ID, &row.ID
 			ev.Scope.Permission = row.Permission
-			if err := audit.Append(ctx, q, ev); err != nil {
+			if err := a.append(ctx, q, ev); err != nil {
 				return auth, false, err
 			}
 		}
@@ -432,11 +443,14 @@ func (s *Service) OpenRequest(ctx context.Context, integ *policy.Integration, in
 			return err
 		}
 		if a.refusal == nil {
-			if err := s.open(ctx, q, a); err != nil || a.refusal == nil {
+			if err := s.open(ctx, q, a); err != nil {
 				return err
 			}
 		}
-		return a.recordRefusal(ctx, q, audit.ApprovalRequestRefused)
+		if a.refusal != nil {
+			return a.recordRefusal(ctx, q, audit.ApprovalRequestRefused)
+		}
+		return a.flush(ctx, q)
 	})
 	switch {
 	case err != nil:
@@ -462,10 +476,13 @@ type attempt struct {
 	// bound is the widest Grant the Policy allows for the Invocation.
 	bound policy.Bound
 	// cause is why no Grant authorizes the Invocation, when one matches it.
-	cause   string
-	req     *Request
-	created bool
-	refusal *Refusal
+	cause string
+	// deferred are audit events held back until the attempt has locked
+	// everything it changes (see append).
+	deferred []audit.Event
+	req      *Request
+	created  bool
+	refusal  *Refusal
 }
 
 // admit resolves the Invocation's Runtime, takes its lock and evaluates the
@@ -561,14 +578,38 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 	}
 	req := toRequest(row, a.now)
 	a.req, a.created = &req, true
-	return audit.Append(ctx, q, a.event(audit.ApprovalRequestCreated))
+	return a.append(ctx, q, a.event(audit.ApprovalRequestCreated))
 }
 
 // recordRefusal appends the attempt's refusal as an event of type typ.
 func (a *attempt) recordRefusal(ctx context.Context, q *db.Queries, typ audit.EventType) error {
 	ev := a.event(typ)
 	ev.Code, ev.Reason = string(a.refusal.Code), a.refusal.Detail
+	return a.append(ctx, q, ev)
+}
+
+// append appends an event of the attempt, after those it held back. The
+// first append takes the Tenant's audit lock, which a Decision, a
+// revocation or the sweep may wait on while holding a row the attempt is
+// about to lock; so every event comes after the attempt's last lock.
+func (a *attempt) append(ctx context.Context, q *db.Queries, ev audit.Event) error {
+	if err := a.flush(ctx, q); err != nil {
+		return err
+	}
 	return audit.Append(ctx, q, ev)
+}
+
+// flush appends the events the attempt held back. Each caller flushes
+// before it commits.
+func (a *attempt) flush(ctx context.Context, q *db.Queries) error {
+	for len(a.deferred) > 0 {
+		ev := a.deferred[0]
+		a.deferred = a.deferred[1:]
+		if err := audit.Append(ctx, q, ev); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // event is the audit event of type typ about the attempt. Its scope and
@@ -604,8 +645,11 @@ func (a *attempt) event(typ audit.EventType) audit.Event {
 }
 
 // policyVersion is the Tenant's Policy version in force, to record with
-// what is created under it.
+// what is created under it; nil for a Tenant no longer loaded.
 func policyVersion(t *policy.Tenant) *int64 {
+	if t == nil {
+		return nil
+	}
 	v := t.Version().Number
 	return &v
 }
@@ -680,6 +724,26 @@ func requestEvent(row db.ApprovalRequest, typ audit.EventType, now time.Time, ac
 	}
 	if row.Resource != nil {
 		ev.Scope.Resource = *row.Resource
+	}
+	return ev
+}
+
+// grantEvent is the audit event of type typ about a Grant, under the
+// Tenant's Policy in force (nil when no longer loaded). Its scope is what
+// the Grant covers.
+func grantEvent(g db.Grant, typ audit.EventType, now time.Time, actor audit.Actor, tenant *policy.Tenant) audit.Event {
+	ev := audit.Event{
+		Tenant: g.Tenant, Type: typ, OccurredAt: now, Actor: actor,
+		Requester: g.RuntimeID, RepresentedUser: deref(g.RepresentedUser), Integration: g.Integration,
+		ApprovalRequestID: &g.ApprovalRequestID, GrantID: &g.ID,
+		Scope: &audit.Scope{
+			Connection: g.ConnectionID, Account: g.AccountID, Resource: deref(g.Resource),
+			Action: g.ActionPattern, Permission: g.Ceiling,
+		},
+		PolicyVersion: policyVersion(tenant),
+	}
+	if g.Digest != nil {
+		ev.Digest = &audit.Digest{Version: int(*g.DigestVersion), Value: *g.Digest}
 	}
 	return ev
 }

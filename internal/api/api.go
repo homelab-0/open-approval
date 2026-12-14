@@ -275,6 +275,15 @@ func (s *server) GetApprovalRequest(w http.ResponseWriter, r *http.Request, id o
 	httpx.WriteJSON(w, http.StatusOK, s.approvalRequest(req))
 }
 
+func (s *server) CancelApprovalRequest(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, _ gen.CancelApprovalRequestParams) {
+	req, err := s.Service.CancelAsIntegration(r.Context(), integrationFrom(r.Context()), id)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, s.approvalRequest(req))
+}
+
 // waitFor is how long a long-poll may wait; the contract bounds it to 50 s.
 func waitFor(seconds *int) time.Duration {
 	if seconds == nil {
@@ -299,6 +308,7 @@ var refusalStatus = map[approval.Code]int{
 
 func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var refusal *approval.Refusal
+	var settled *approval.NotPendingError
 	switch {
 	case errors.As(err, &refusal):
 		status, ok := refusalStatus[refusal.Code]
@@ -321,6 +331,8 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.WriteProblem(w, status, string(refusal.Code), refusal.Detail, extra)
 	case errors.Is(err, approval.ErrNotFound):
 		httpx.WriteProblem(w, http.StatusNotFound, "not_found", "No such object for this Integration.", nil)
+	case errors.As(err, &settled):
+		httpx.WriteProblem(w, http.StatusConflict, "not_pending", "The Approval Request is no longer pending: it is "+string(settled.State)+".", nil)
 	case errors.Is(err, approval.ErrOutcomeReported):
 		httpx.WriteProblem(w, http.StatusConflict, "outcome_reported", "This Authorization's Outcome was already reported.", nil)
 	default:

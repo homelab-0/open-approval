@@ -29,6 +29,34 @@ func (q *Queries) CountPending(ctx context.Context, arg CountPendingParams) (int
 	return count, err
 }
 
+const dueRequests = `-- name: DueRequests :many
+SELECT id FROM approval_requests
+WHERE state = 'pending' AND expires_at <= $1
+ORDER BY expires_at
+LIMIT 500
+`
+
+// Pending requests past their expiry, soonest first, for the sweep.
+func (q *Queries) DueRequests(ctx context.Context, now time.Time) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, dueRequests, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const expireDuePending = `-- name: ExpireDuePending :many
 UPDATE approval_requests
 SET state = 'expired'
@@ -89,6 +117,53 @@ func (q *Queries) ExpireDuePending(ctx context.Context, arg ExpireDuePendingPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const expireRequest = `-- name: ExpireRequest :one
+UPDATE approval_requests
+SET state = 'expired'
+WHERE id = $1 AND state = 'pending' AND expires_at <= $2
+RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason
+`
+
+type ExpireRequestParams struct {
+	ID  uuid.UUID
+	Now time.Time
+}
+
+func (q *Queries) ExpireRequest(ctx context.Context, arg ExpireRequestParams) (ApprovalRequest, error) {
+	row := q.db.QueryRow(ctx, expireRequest, arg.ID, arg.Now)
+	var i ApprovalRequest
+	err := row.Scan(
+		&i.ID,
+		&i.Tenant,
+		&i.Integration,
+		&i.RuntimeID,
+		&i.RepresentedUser,
+		&i.ConnectionID,
+		&i.ConnectionLabel,
+		&i.AccountID,
+		&i.AccountVerified,
+		&i.ActionID,
+		&i.ActionTitle,
+		&i.ActionDescription,
+		&i.DeclaredPermission,
+		&i.DeclaredScopes,
+		&i.EffectivePermission,
+		&i.Resource,
+		&i.DigestVersion,
+		&i.Digest,
+		&i.Preview,
+		&i.RequirementCount,
+		&i.State,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.DecidedAt,
+		&i.PolicyVersion,
+		&i.SuggestedShape,
+		&i.CancelReason,
+	)
+	return i, err
 }
 
 const findDenied = `-- name: FindDenied :one
@@ -479,7 +554,9 @@ type LockRuntimeParams struct {
 	RuntimeID   string
 }
 
-// Serializes request creation per Runtime, so dedupe and the pending cap agree.
+// Serializes request creation and Authorization per Runtime, so dedupe and
+// the pending cap agree, and against revocation, so the next Authorization
+// sees a Grant revoked.
 func (q *Queries) LockRuntime(ctx context.Context, arg LockRuntimeParams) error {
 	_, err := q.db.Exec(ctx, lockRuntime, arg.Integration, arg.RuntimeID)
 	return err

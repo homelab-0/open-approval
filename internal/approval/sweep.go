@@ -1,0 +1,69 @@
+package approval
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/homelab-0/open-approval/internal/audit"
+	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/store/db"
+)
+
+// expirer is the actor of what open-approval does when something expires.
+var expirer = audit.Actor{Kind: audit.ActorSystem, ID: "expiry"}
+
+// Sweep marks every pending request and active Grant past its expiry as
+// expired, each in its own transaction with its audit event. Expiry counts
+// as a denial; reads already treat both as expired before the sweep runs.
+func (s *Service) Sweep(ctx context.Context, policies *policy.Set) error {
+	now := s.clock.Now()
+	q := db.New(s.pool)
+	requests, err := q.DueRequests(ctx, now)
+	if err != nil {
+		return err
+	}
+	grants, err := q.DueGrants(ctx, now)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, id := range requests {
+		errs = append(errs, s.inTx(ctx, func(q *db.Queries) error { return expireRequest(ctx, q, policies, id, now) }))
+	}
+	for _, id := range grants {
+		errs = append(errs, s.inTx(ctx, func(q *db.Queries) error { return expireGrant(ctx, q, policies, id, now) }))
+	}
+	return errors.Join(errs...)
+}
+
+// expireRequest expires a pending request past its expiry, unless it was
+// settled meanwhile.
+func expireRequest(ctx context.Context, q *db.Queries, policies *policy.Set, id uuid.UUID, now time.Time) error {
+	row, err := q.ExpireRequest(ctx, db.ExpireRequestParams{ID: id, Now: now})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // settled meanwhile
+	}
+	if err != nil {
+		return err
+	}
+	tenant, _ := policies.Tenant(row.Tenant)
+	return audit.Append(ctx, q, requestEvent(row, audit.ApprovalRequestExpired, now, expirer, tenant))
+}
+
+// expireGrant expires an active Grant past its expiry, unless it was
+// consumed or revoked meanwhile.
+func expireGrant(ctx context.Context, q *db.Queries, policies *policy.Set, id uuid.UUID, now time.Time) error {
+	g, err := q.ExpireGrant(ctx, db.ExpireGrantParams{ID: id, Now: now})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // consumed or revoked meanwhile
+	}
+	if err != nil {
+		return err
+	}
+	tenant, _ := policies.Tenant(g.Tenant)
+	return audit.Append(ctx, q, grantEvent(g, audit.GrantExpired, now, expirer, tenant))
+}

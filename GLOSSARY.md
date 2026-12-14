@@ -68,6 +68,10 @@ _Avoid_: Lease, receipt, token, approval
 A **Grant** additionally bound to the input digest of exactly one **Invocation**.
 _Avoid_: Pinned grant, argument-bound approval
 
+**Kill Switch**:
+A **Runtime**'s "Revoke all": it revokes every active **Grant** of that **Runtime** at once. Its **Represented User** can use it on their own **Runtimes**; an admin on any.
+_Avoid_: Panic button, emergency stop
+
 **Authorization**:
 An **Integration**'s check, immediately before dispatch, that a valid **Grant** covers the action; it consumes a one-time **Grant**.
 _Avoid_: Execution check, verify, redeem

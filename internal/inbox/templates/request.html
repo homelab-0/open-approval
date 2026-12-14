@@ -76,6 +76,9 @@
     </div>
   {{end}}
   </section>
+  {{if .CanCancel}}<form id="cancel" method="post" action="/requests/{{.ID}}/cancel">
+    <button class="btn btn-sm btn-danger" type="submit">{{icon "x"}}Cancel request</button>
+  </form>{{end}}
 </aside>
 </div>
 {{end}}{{end}}

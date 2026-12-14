@@ -21,8 +21,8 @@ var rechecker = audit.Actor{Kind: audit.ActorSystem, ID: "recheck"}
 // of its Runtime past their expiry, and those on its connection that were
 // asked for another provider account than the Invocation shows, since
 // nothing else tells the service the account changed. Every request it
-// changes is locked before the first audit event, which takes the Tenant's
-// audit lock: a Decision holding one of them waits for that lock too.
+// changes is locked before any audit event: their events are held back
+// (see attempt.append).
 func (s *Service) settleStale(ctx context.Context, q *db.Queries, a *attempt) error {
 	expired, err := q.ExpireDuePending(ctx, db.ExpireDuePendingParams{Integration: a.integ.ID, RuntimeID: a.rt.ID, Now: a.now})
 	if err != nil {
@@ -33,16 +33,12 @@ func (s *Service) settleStale(ctx context.Context, q *db.Queries, a *attempt) er
 		return err
 	}
 	for _, row := range expired {
-		if err := audit.Append(ctx, q, requestEvent(row, audit.ApprovalRequestExpired, a.now, audit.Actor{Kind: audit.ActorSystem, ID: "expiry"}, a.integ.Tenant)); err != nil {
-			return err
-		}
+		a.deferred = append(a.deferred, requestEvent(row, audit.ApprovalRequestExpired, a.now, expirer, a.integ.Tenant))
 	}
 	for _, row := range moved {
 		ev := requestEvent(row, audit.ApprovalRequestCancelled, a.now, rechecker, a.integ.Tenant)
 		ev.Reason = causeAccount
-		if err := audit.Append(ctx, q, ev); err != nil {
-			return err
-		}
+		a.deferred = append(a.deferred, ev)
 	}
 	return nil
 }
@@ -202,11 +198,11 @@ func lastChoice(decisions []db.Decision, metBy []string) (c Choice, reviewer str
 		if d.Shape == nil || d.OneTime == nil || d.Ceiling == nil || d.LifetimeSeconds == nil {
 			return Choice{}, "", false
 		}
-		i := slices.IndexFunc(cards, func(o Offer) bool { return o.Shape == Shape(*d.Shape) && o.Reusable == !*d.OneTime })
-		if i < 0 {
+		card := cardOf(Shape(*d.Shape), !*d.OneTime)
+		if card == "" {
 			return Choice{}, "", false
 		}
-		c := Choice{Card: cards[i].Card, Lifetime: time.Duration(*d.LifetimeSeconds) * time.Second, Ceiling: Permission(*d.Ceiling)}
+		c := Choice{Card: card, Lifetime: time.Duration(*d.LifetimeSeconds) * time.Second, Ceiling: Permission(*d.Ceiling)}
 		return c, d.Reviewer, true
 	}
 	return Choice{}, "", false
