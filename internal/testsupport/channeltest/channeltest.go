@@ -1,7 +1,7 @@
 // Package channeltest is a fake Channel for in-process tests. It stands in
 // for Discord: its sign-in sends the browser straight back with a code for
 // whichever account the test chose, checking PKCE as Discord would, and it
-// records the direct messages it is asked to send.
+// records the direct messages it is asked to send, as they are edited.
 package channeltest
 
 import (
@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -29,12 +30,20 @@ type Fake struct {
 	mu            sync.Mutex
 	next          channel.Account
 	codes         map[string]consent
-	dms           map[string][]channel.Message
+	dms           map[string][]sent
 	undeliverable map[string]bool
 	broken        map[string]bool
 	sent          int
+	attempts      map[string]int
+	nonces        map[string]channel.MessageRef
 	hold          chan struct{} // closed to release held messages
 	held          int           // messages waiting on hold
+}
+
+// sent is a direct message as it now reads.
+type sent struct {
+	ref channel.MessageRef
+	msg channel.Message
 }
 
 type consent struct {
@@ -54,7 +63,7 @@ func Start(t testing.TB) *Fake {
 	t.Helper()
 	f := &Fake{
 		next:  channel.Account{PlatformUserID: DefaultAccount, MFA: true},
-		codes: map[string]consent{}, dms: map[string][]channel.Message{}, undeliverable: map[string]bool{}, broken: map[string]bool{},
+		codes: map[string]consent{}, dms: map[string][]sent{}, undeliverable: map[string]bool{}, broken: map[string]bool{}, attempts: map[string]int{}, nonces: map[string]channel.MessageRef{},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(f.authorize))
 	t.Cleanup(srv.Close)
@@ -70,26 +79,49 @@ func (f *Fake) SignInAs(a channel.Account) {
 }
 
 // RefuseMessagesTo makes direct messages to the account fail, as when it
-// accepts none from the Channel.
-func (f *Fake) RefuseMessagesTo(platformUserID string) {
+// accepts none from the Channel, until accept is called.
+func (f *Fake) RefuseMessagesTo(platformUserID string) (accept func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.undeliverable[platformUserID] = true
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.undeliverable, platformUserID)
+	}
 }
 
-// FailMessagesTo makes every message to the account fail to send, as when
-// the platform can't be reached.
-func (f *Fake) FailMessagesTo(platformUserID string) {
+// FailMessagesTo makes every message to the account, and every edit, fail
+// to send, as when the platform can't be reached, until restore is called.
+func (f *Fake) FailMessagesTo(platformUserID string) (restore func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.broken[platformUserID] = true
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.broken, platformUserID)
+	}
 }
 
-// Messages returns the direct messages delivered to the account.
+// Attempts returns how many times the fake was asked to message the
+// account or edit a message to it, whether or not that worked.
+func (f *Fake) Attempts(platformUserID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.attempts[platformUserID]
+}
+
+// Messages returns the direct messages delivered to the account, in order,
+// as they now read.
 func (f *Fake) Messages(platformUserID string) []channel.Message {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]channel.Message(nil), f.dms[platformUserID]...)
+	var out []channel.Message
+	for _, s := range f.dms[platformUserID] {
+		out = append(out, s.msg)
+	}
+	return out
 }
 
 // Name implements channel.Channel. The fake stands in for Discord.
@@ -171,8 +203,63 @@ func (f *Fake) Held() int {
 	return f.held
 }
 
-// DirectMessage implements channel.Channel.
+// DirectMessage implements channel.Channel. A message with a Nonce already
+// sent returns the message sent, as Discord's enforced nonces do.
 func (f *Fake) DirectMessage(ctx context.Context, platformUserID string, m channel.Message) (channel.MessageRef, error) {
+	if err := f.lockWhenReleased(ctx); err != nil {
+		return channel.MessageRef{}, err
+	}
+	defer f.mu.Unlock()
+	f.attempts[platformUserID]++
+	if f.undeliverable[platformUserID] {
+		return channel.MessageRef{}, channel.ErrUndeliverable
+	}
+	if f.broken[platformUserID] {
+		return channel.MessageRef{}, errUnreachable
+	}
+	if ref, ok := f.nonces[m.Nonce]; ok && m.Nonce != "" {
+		return ref, nil // as Discord does, the message already sent
+	}
+	f.sent++
+	ref := channel.MessageRef{ConversationID: conversationPrefix + platformUserID, MessageID: strconv.Itoa(f.sent)}
+	f.dms[platformUserID] = append(f.dms[platformUserID], sent{ref: ref, msg: m})
+	if m.Nonce != "" {
+		f.nonces[m.Nonce] = ref
+	}
+	return ref, nil
+}
+
+// UpdateMessage implements channel.Channel: it edits a direct message the
+// fake sent.
+func (f *Fake) UpdateMessage(ctx context.Context, ref channel.MessageRef, m channel.Message) error {
+	if err := f.lockWhenReleased(ctx); err != nil {
+		return err
+	}
+	defer f.mu.Unlock()
+	platformUserID, ok := strings.CutPrefix(ref.ConversationID, conversationPrefix)
+	f.attempts[platformUserID]++
+	if f.broken[platformUserID] {
+		return errUnreachable
+	}
+	for i, s := range f.dms[platformUserID] {
+		if ok && s.ref == ref {
+			f.dms[platformUserID][i].msg = m
+			return nil
+		}
+	}
+	return fmt.Errorf("channeltest: no message %+v", ref)
+}
+
+// conversationPrefix and the account's id make the conversation id of its
+// direct messages.
+const conversationPrefix = "dm-"
+
+// errUnreachable is how a message fails while FailMessagesTo holds.
+var errUnreachable = errors.New("channeltest: the platform can't be reached")
+
+// lockWhenReleased locks the fake once HoldMessages releases messages, or
+// fails when ctx ends first.
+func (f *Fake) lockWhenReleased(ctx context.Context) error {
 	f.mu.Lock()
 	if hold := f.hold; hold != nil {
 		f.held++
@@ -185,24 +272,10 @@ func (f *Fake) DirectMessage(ctx context.Context, platformUserID string, m chann
 		f.held--
 		if err := ctx.Err(); err != nil {
 			f.mu.Unlock()
-			return channel.MessageRef{}, err
+			return err
 		}
 	}
-	defer f.mu.Unlock()
-	if f.undeliverable[platformUserID] {
-		return channel.MessageRef{}, channel.ErrUndeliverable
-	}
-	if f.broken[platformUserID] {
-		return channel.MessageRef{}, errors.New("channeltest: the platform can't be reached")
-	}
-	f.dms[platformUserID] = append(f.dms[platformUserID], m)
-	f.sent++
-	return channel.MessageRef{ConversationID: "dm-" + platformUserID, MessageID: strconv.Itoa(f.sent)}, nil
-}
-
-// UpdateMessage implements channel.Channel.
-func (f *Fake) UpdateMessage(context.Context, channel.MessageRef, channel.Message) error {
-	return fmt.Errorf("channeltest: %w", errors.ErrUnsupported)
+	return nil
 }
 
 // Run implements channel.Channel: the fake has no presses yet.

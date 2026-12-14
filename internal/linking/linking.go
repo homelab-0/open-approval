@@ -100,6 +100,9 @@ type LinkedAccount struct {
 	// was linked.
 	MFA      bool
 	LinkedAt time.Time
+	// UndeliverableSince is when the Channel began refusing to deliver to
+	// it, until a message arrives again.
+	UndeliverableSince *time.Time
 }
 
 // Accounts returns the Tenant's Linked Accounts in use, by Person and
@@ -114,6 +117,12 @@ func (s *Service) Accounts(ctx context.Context, tenant string) ([]LinkedAccount,
 		out = append(out, accountOf(r))
 	}
 	return out, nil
+}
+
+// Undeliverable returns the Channels on which the Person's account in use
+// refuses the messages sent to it, by name.
+func (s *Service) Undeliverable(ctx context.Context, tenant, person string) ([]string, error) {
+	return db.New(s.pool).UndeliverableChannelsOf(ctx, db.UndeliverableChannelsOfParams{Tenant: tenant, Person: person})
 }
 
 // Link binds the account a Person proved on a Channel to them. The link is
@@ -265,6 +274,6 @@ func linkedData(id uuid.UUID, data map[string]string) map[string]string {
 func accountOf(r db.LinkedAccount) LinkedAccount {
 	return LinkedAccount{
 		ID: r.ID, Person: r.Person, Channel: r.Channel, PlatformUserID: r.PlatformUserID,
-		MFA: r.MfaAtLink, LinkedAt: r.LinkedAt,
+		MFA: r.MfaAtLink, LinkedAt: r.LinkedAt, UndeliverableSince: r.UndeliverableSince,
 	}
 }

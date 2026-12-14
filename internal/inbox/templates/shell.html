@@ -51,6 +51,10 @@
 </body>
 </html>{{end}}
 
+{{define "unreachable"}}<a class="callout" id="channel-unreachable-{{.Name}}" href="/linked-accounts" role="alert">{{icon "x"}}<span class="body">
+  <span class="t">{{.Title}} can't reach you</span>
+  <span class="small">Your linked account takes no direct messages from the open-approval bot, so requests aren't reaching you there. Allow direct messages from it in {{.Title}}'s privacy settings; until then, find requests here.</span>
+</span></a>{{end}}
 {{define "avatar"}}<span class="avatar sm av-{{avatarClass .}}" aria-hidden="true">{{initial .}}</span>{{end}}
 {{define "permission"}}<span class="badge b-{{.}}">{{.}}</span>{{end}}
 {{define "state"}}<span class="badge b-{{.}}">{{.}}</span>{{end}}

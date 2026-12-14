@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/oauth2"
 
@@ -136,10 +137,11 @@ func (c *Channel) DirectMessage(ctx context.Context, platformUserID string, m ch
 	return channel.MessageRef{ConversationID: dm.ID, MessageID: sent.ID}, nil
 }
 
-// UpdateMessage implements channel.Channel. Editing messages comes with
-// announcements.
-func (c *Channel) UpdateMessage(context.Context, channel.MessageRef, channel.Message) error {
-	return fmt.Errorf("discord: update a message: %w", errors.ErrUnsupported)
+// UpdateMessage implements channel.Channel: it replaces the message's text
+// and buttons.
+func (c *Channel) UpdateMessage(ctx context.Context, ref channel.MessageRef, m channel.Message) error {
+	m.Nonce = "" // names a new message only
+	return c.call(ctx, http.MethodPatch, "/channels/"+ref.ConversationID+"/messages/"+ref.MessageID, c.bot(), render(m), nil)
 }
 
 // Run implements channel.Channel. Presses arrive over the Gateway, which
@@ -161,10 +163,15 @@ func (c *Channel) Reply(context.Context, channel.Press, channel.Message) error {
 
 func (c *Channel) bot() string { return "Bot " + c.botToken }
 
-// message is a Discord message as created.
+// message is a Discord message as created or edited. Components are always
+// sent, since an edit without them keeps the old ones.
 type message struct {
 	Content    string      `json:"content"`
-	Components []component `json:"components,omitempty"`
+	Components []component `json:"components"`
+	// Nonce with EnforceNonce makes Discord return the message it already
+	// created with that nonce, within minutes, instead of a second one.
+	Nonce        string `json:"nonce,omitempty"`
+	EnforceNonce bool   `json:"enforce_nonce,omitempty"`
 	// AllowedMentions stops the text from pinging anyone.
 	AllowedMentions struct {
 		Parse []string `json:"parse"`
@@ -189,10 +196,13 @@ const (
 	styleLink    = 5
 )
 
-// render is a Message as Discord shows it: the text, and its buttons in one
-// row.
+// maxContent is the most characters Discord takes in a message's content.
+const maxContent = 2000
+
+// render is a Message as Discord shows it: the text, cut to what Discord
+// takes, and its buttons in one row.
 func render(m channel.Message) message {
-	out := message{Content: m.Text}
+	out := message{Content: fit(m.Text), Components: []component{}, Nonce: m.Nonce, EnforceNonce: m.Nonce != ""}
 	out.AllowedMentions.Parse = []string{}
 	if len(m.Buttons) == 0 {
 		return out
@@ -211,13 +221,23 @@ func render(m channel.Message) message {
 	return out
 }
 
+// fit cuts text longer than Discord takes, marking the cut with an
+// ellipsis.
+func fit(text string) string {
+	if utf8.RuneCountInString(text) <= maxContent {
+		return text
+	}
+	return string([]rune(text)[:maxContent-1]) + "…"
+}
+
 // apiError is an error body from Discord's API.
 type apiError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 }
 
-// call makes one request to the REST API and decodes its answer into out.
+// call makes one request to the REST API and decodes its answer into out,
+// unless out is nil.
 func (c *Channel) call(ctx context.Context, method, path, auth string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -252,6 +272,9 @@ func (c *Channel) call(ctx context.Context, method, path, auth string, in, out a
 			return fmt.Errorf("discord: %s: %w", e.Message, channel.ErrUndeliverable)
 		}
 		return fmt.Errorf("discord: %s %s: %s (code %d: %s)", method, path, res.Status, e.Code, e.Message)
+	}
+	if out == nil {
+		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("discord: %s %s: %w", method, path, err)

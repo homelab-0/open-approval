@@ -13,7 +13,7 @@ import (
 )
 
 const activeLinkedAccountOf = `-- name: ActiveLinkedAccountOf :one
-SELECT id, tenant, person, channel, platform_user_id, mfa_at_link, linked_at, revoked_at FROM linked_accounts
+SELECT id, tenant, person, channel, platform_user_id, mfa_at_link, linked_at, revoked_at, undeliverable_since FROM linked_accounts
 WHERE tenant = $1 AND person = $2 AND channel = $3 AND revoked_at IS NULL
 `
 
@@ -35,12 +35,13 @@ func (q *Queries) ActiveLinkedAccountOf(ctx context.Context, arg ActiveLinkedAcc
 		&i.MfaAtLink,
 		&i.LinkedAt,
 		&i.RevokedAt,
+		&i.UndeliverableSince,
 	)
 	return i, err
 }
 
 const activeLinkedAccounts = `-- name: ActiveLinkedAccounts :many
-SELECT id, tenant, person, channel, platform_user_id, mfa_at_link, linked_at, revoked_at FROM linked_accounts
+SELECT id, tenant, person, channel, platform_user_id, mfa_at_link, linked_at, revoked_at, undeliverable_since FROM linked_accounts
 WHERE tenant = $1 AND revoked_at IS NULL
 ORDER BY person, channel
 `
@@ -64,6 +65,7 @@ func (q *Queries) ActiveLinkedAccounts(ctx context.Context, tenant string) ([]Li
 			&i.MfaAtLink,
 			&i.LinkedAt,
 			&i.RevokedAt,
+			&i.UndeliverableSince,
 		); err != nil {
 			return nil, err
 		}
@@ -164,7 +166,7 @@ func (q *Queries) InsertPendingLink(ctx context.Context, arg InsertPendingLinkPa
 }
 
 const lockLinkedAccount = `-- name: LockLinkedAccount :one
-SELECT id, tenant, person, channel, platform_user_id, mfa_at_link, linked_at, revoked_at FROM linked_accounts WHERE id = $1 AND tenant = $2 FOR UPDATE
+SELECT id, tenant, person, channel, platform_user_id, mfa_at_link, linked_at, revoked_at, undeliverable_since FROM linked_accounts WHERE id = $1 AND tenant = $2 FOR UPDATE
 `
 
 type LockLinkedAccountParams struct {
@@ -185,6 +187,7 @@ func (q *Queries) LockLinkedAccount(ctx context.Context, arg LockLinkedAccountPa
 		&i.MfaAtLink,
 		&i.LinkedAt,
 		&i.RevokedAt,
+		&i.UndeliverableSince,
 	)
 	return i, err
 }
@@ -201,4 +204,36 @@ type RevokeLinkedAccountParams struct {
 func (q *Queries) RevokeLinkedAccount(ctx context.Context, arg RevokeLinkedAccountParams) error {
 	_, err := q.db.Exec(ctx, revokeLinkedAccount, arg.Now, arg.ID)
 	return err
+}
+
+const undeliverableChannelsOf = `-- name: UndeliverableChannelsOf :many
+SELECT channel FROM linked_accounts
+WHERE tenant = $1 AND person = $2 AND revoked_at IS NULL AND undeliverable_since IS NOT NULL
+ORDER BY channel
+`
+
+type UndeliverableChannelsOfParams struct {
+	Tenant string
+	Person string
+}
+
+// The Channels on which a Person's account in use takes no messages.
+func (q *Queries) UndeliverableChannelsOf(ctx context.Context, arg UndeliverableChannelsOfParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, undeliverableChannelsOf, arg.Tenant, arg.Person)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var channel string
+		if err := rows.Scan(&channel); err != nil {
+			return nil, err
+		}
+		items = append(items, channel)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

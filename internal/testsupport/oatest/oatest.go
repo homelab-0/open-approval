@@ -178,6 +178,13 @@ func (i *Instance) Restart(policyYAML string) *Instance {
 	return launch(i.t, env, i.Clock, i.Issuer, i.Channel)
 }
 
+// Replica starts another replica of the service on the same database, OIDC
+// issuer, Clock and Channel, until the test ends.
+func (i *Instance) Replica() *Instance {
+	i.t.Helper()
+	return launch(i.t, maps.Clone(i.env), i.Clock, i.Issuer, i.Channel)
+}
+
 // RestartWithoutChannel restarts the service like Restart, but with no
 // Channel, as when an operator removes the Discord keys.
 func (i *Instance) RestartWithoutChannel() *Instance {

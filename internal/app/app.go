@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/homelab-0/open-approval/internal/announce"
 	"github.com/homelab-0/open-approval/internal/api"
 	"github.com/homelab-0/open-approval/internal/approval"
 	"github.com/homelab-0/open-approval/internal/audit"
@@ -145,6 +146,14 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 			}
 		})
 	})
+	chans := channels(cfg.Discord, opts.Channels)
+	if len(chans) > 0 {
+		announcer := announce.New(announce.Deps{
+			Pool: pool, Clock: opts.Clock, Policies: policies, Approvals: svc,
+			Channels: chans, PublicURL: cfg.PublicURL, Log: log,
+		})
+		s.jobs.Go(func() { announcer.Run(jobs, announcePoll) })
+	}
 	if cfg.Audit.Stdout && opts.Stdout != nil {
 		s.jobs.Go(func() { audit.CopyToStdout(jobs, pool, opts.Stdout, auditStdoutPoll, log) })
 	}
@@ -164,7 +173,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	inboxHandler, err := inbox.NewHandler(inbox.Deps{
 		Policies: policies, Service: svc, Pool: pool, Clock: opts.Clock,
 		PublicURL: cfg.PublicURL, OIDC: cfg.OIDC, Sessions: cfg.Sessions, Log: log,
-		Channels: channels(cfg.Discord, opts.Channels), Linking: linking.New(pool, opts.Clock, cfg.PublicURL, map[string]bool{discord.Name: cfg.Discord.RequireMFA}),
+		Channels: chans, Linking: linking.New(pool, opts.Clock, cfg.PublicURL, map[string]bool{discord.Name: cfg.Discord.RequireMFA}),
 	})
 	if err != nil {
 		return nil, err
@@ -260,6 +269,9 @@ func every(ctx context.Context, interval time.Duration, job func()) {
 		}
 	}
 }
+
+// announcePoll is how often the Channels' messages are queued and sent.
+const announcePoll = 250 * time.Millisecond
 
 // auditStdoutPoll is how often the Audit Trail's stdout copy looks for new
 // events.

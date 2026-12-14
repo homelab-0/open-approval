@@ -6,7 +6,7 @@
 <section class="card" aria-labelledby="channel-{{.Name}}-h">
   <div class="card-h"><h2 id="channel-{{.Name}}-h">{{.Title}}</h2></div>
   <div class="card-b">
-  {{if .Linked}}{{with .Linked}}
+  {{if .Linked}}{{if .Linked.UndeliverableSince}}{{template "unreachable" .}}{{end}}{{with .Linked}}
     <dl class="facts">
       <dt>Account</dt><dd><code id="{{.Channel}}-account">{{.PlatformUserID}}</code></dd>
       <dt>MFA when linked</dt><dd id="{{.Channel}}-mfa">{{if .MFA}}On{{else}}Off{{end}}</dd>

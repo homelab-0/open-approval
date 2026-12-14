@@ -246,6 +246,7 @@ type limits struct {
 	maxShape                   Shape
 	maxCeiling                 Permission
 	allowReusable              *bool
+	channelDecisions           bool
 	pending, oneTime, reusable time.Duration
 }
 
@@ -282,8 +283,11 @@ type Bound struct {
 	MaxShape Shape
 	// MaxCeiling caps a lease's Permission ceiling. Exact and named Grants
 	// carry the Invocation's own effective Permission.
-	MaxCeiling       Permission
-	AllowReusable    bool
+	MaxCeiling    Permission
+	AllowReusable bool
+	// ChannelDecisions is whether every matching rule lets the request be
+	// decided in a Channel, as well as in the inbox.
+	ChannelDecisions bool
 	PendingLifetime  time.Duration
 	OneTimeLifetime  time.Duration
 	ReusableLifetime time.Duration
@@ -447,10 +451,12 @@ func (t *Tenant) Runtime(integration, id string) (*Runtime, bool) {
 // wins; with none, at least one allow rule must match. Every matching allow
 // rule's requirements apply, and for each setting the most restrictive value
 // any of them sets wins; a setting none sets is the widest shape and
-// ceiling, reusable allowed, or the built-in default lifetime.
+// ceiling, reusable allowed, or the built-in default lifetime. Channel
+// Decisions, which no rule allows by default, need every matching rule to
+// allow them.
 func (t *Tenant) Evaluate(inv Invocation) Evaluation {
 	ev := Evaluation{Admission: NoMatchingRule}
-	b := Bound{AllowReusable: true}
+	b := Bound{AllowReusable: true, ChannelDecisions: true}
 	for _, r := range t.rules {
 		if !r.match.matches(inv) {
 			continue
@@ -486,10 +492,12 @@ func (t *Tenant) Evaluate(inv Invocation) Evaluation {
 		if l.allowReusable != nil && !*l.allowReusable {
 			b.AllowReusable = false
 		}
+		b.ChannelDecisions = b.ChannelDecisions && l.channelDecisions
 		b.PendingLifetime = shortest(b.PendingLifetime, l.pending)
 		b.OneTimeLifetime = shortest(b.OneTimeLifetime, l.oneTime)
 		b.ReusableLifetime = shortest(b.ReusableLifetime, l.reusable)
 	}
+	b.ChannelDecisions = b.ChannelDecisions && ev.Admission == Allowed
 	b.MaxShape = cmp.Or(b.MaxShape, ShapeLease)
 	b.MaxCeiling = cmp.Or(b.MaxCeiling, Destructive)
 	b.PendingLifetime = cmp.Or(b.PendingLifetime, DefaultPendingLifetime)
@@ -554,6 +562,7 @@ type ruleDoc struct {
 	MaxShape         string     `yaml:"max_shape"`
 	MaxCeiling       string     `yaml:"max_ceiling"`
 	AllowReusable    *bool      `yaml:"allow_reusable"`
+	ChannelDecisions bool       `yaml:"channel_decisions"`
 	PendingLifetime  string     `yaml:"pending_lifetime"`
 	OneTimeLifetime  string     `yaml:"one_time_lifetime"`
 	ReusableLifetime string     `yaml:"reusable_lifetime"`
@@ -890,7 +899,10 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 			}
 			reqs = append(reqs, parsed)
 		}
-		l := limits{maxShape: Shape(r.MaxShape), maxCeiling: Permission(r.MaxCeiling), allowReusable: r.AllowReusable}
+		l := limits{
+			maxShape: Shape(r.MaxShape), maxCeiling: Permission(r.MaxCeiling), allowReusable: r.AllowReusable,
+			channelDecisions: r.ChannelDecisions,
+		}
 		if r.MaxShape != "" && l.maxShape.Rank() < 0 {
 			errs = append(errs, fail("rules[%d].max_shape: invalid shape %q (exact, named or lease)", i, r.MaxShape))
 		}

@@ -64,6 +64,10 @@ type Message struct {
 	Text string
 	// Buttons are offered beneath the text, in order.
 	Buttons []Button
+	// Nonce, if set, names a direct message across retries: sending again
+	// with the same Nonce within minutes returns the message already sent
+	// instead of sending a second. At most 25 characters.
+	Nonce string
 }
 
 // Button is either a link, opened in the browser, or an action whose press

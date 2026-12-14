@@ -159,16 +159,34 @@ type soloPage struct {
 	Back string
 }
 
+// inboxPage is the inbox: what waits on the viewer, and the Channels that
+// can't reach them.
+type inboxPage struct {
+	shellPage
+	Unreachable []*channelView
+}
+
 func (s *server) inboxPage(w http.ResponseWriter, r *http.Request, v *viewer) {
 	in, err := s.Service.Inbox(r.Context(), v.tenant, v.person.Handle)
 	if err != nil {
 		s.unavailable(w, err)
 		return
 	}
-	s.render(w, "inbox", shellPage{
+	unreachable, err := s.Linking.Undeliverable(r.Context(), v.tenant.Slug, v.person.Handle)
+	if err != nil {
+		s.unavailable(w, err)
+		return
+	}
+	page := inboxPage{shellPage: shellPage{
 		Title: "Inbox", Nav: "inbox", Viewer: v.view(),
 		NeedsCount: len(in.NeedsYou), Inbox: in,
-	})
+	}}
+	for _, name := range unreachable {
+		if ch, ok := s.channel(name); ok {
+			page.Unreachable = append(page.Unreachable, &channelView{Name: ch.Name(), Title: ch.Title()})
+		}
+	}
+	s.render(w, "inbox", page)
 }
 
 // requestPage is the request page: what is asked, and the decision panel.
