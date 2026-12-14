@@ -1,0 +1,290 @@
+package app_test
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/homelab-0/open-approval/internal/api/gen"
+	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
+)
+
+// reusableRequest has Alice approve "this action, repeatedly" for her
+// Runtime, and returns the request that issued the Grant.
+func reusableRequest(t *testing.T, oa *oatest.Instance, gw *oatest.Client) *gen.ApprovalRequestRef {
+	t.Helper()
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "ask", "ask"))
+	decideAs(t, oa, "alice-subject", ref, "approve", map[string]string{"shape": "named-reusable"})
+	return ref
+}
+
+// reportOutcome reports a claim's Outcome.
+func reportOutcome(gw *oatest.Client, claim gen.Authorization, outcome, key string) *oatest.Response {
+	return gw.Post("/v1/authorizations/"+claim.Id.String()+"/outcome", map[string]any{"outcome": outcome}, key)
+}
+
+// unsettled checks that a call was refused with outcome_unsettled, pointing
+// at the request page where it can be settled.
+func unsettled(t *testing.T, res *oatest.Response, ref *gen.ApprovalRequestRef) {
+	t.Helper()
+	refusedWith(t, res, "outcome_unsettled")
+	p := res.Problem(t)
+	if p.Detail == nil || !strings.Contains(*p.Detail, oatest.PublicURL+requestPath(ref)) || p.ApprovalRequest != nil {
+		t.Fatalf("outcome_unsettled: %s", res.Body)
+	}
+}
+
+func TestAcceptance_AnUnknownOutcomeBlocksOnlyTheIdenticalCall(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	ref := reusableRequest(t, oa, gw)
+	claim := allowed(t, authorize(gw, "alice-assistant", "doubtful", "k1"))
+
+	if res := reportOutcome(gw, claim, "unknown", "o1"); res.Status != http.StatusOK {
+		t.Fatalf("reporting unknown: %d %s", res.Status, res.Body)
+	}
+	unsettled(t, authorize(gw, "alice-assistant", "doubtful", "k2"), ref)
+	unsettled(t, gw.Post("/v1/approval-requests", map[string]any{"invocation": invocation("alice-assistant", "doubtful")}, "k3"), ref)
+	// Another Invocation, and the same one from another Runtime, are unaffected.
+	allowed(t, authorize(gw, "alice-assistant", "another", "k4"))
+	pendingRef(t, authorize(gw, "bob-assistant", "doubtful", "k5"))
+
+	// Each refusal is on the record.
+	events := oa.AuditEvents()
+	for _, typ := range []string{"authorization.denied", "approval_request.refused"} {
+		n := 0
+		for _, ev := range eventsOfType(events, typ) {
+			if ev["code"] == "outcome_unsettled" {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%d %s events for outcome_unsettled, want 1", n, typ)
+		}
+	}
+}
+
+func TestAcceptance_AClaimWithNoReportBecomesUnknownAndALateReportSettlesIt(t *testing.T) {
+	oa := oatest.Start(t, household, sweeping())
+	gw := oa.Integration(gatewayToken)
+	ref := reusableRequest(t, oa, gw)
+	claim := allowed(t, authorize(gw, "alice-assistant", "silent", "k1"))
+
+	oa.Clock.Advance(5 * time.Minute)
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "outcome.timed_out")) == 1 })
+	if ev := eventsOfType(oa.AuditEvents(), "outcome.timed_out")[0]; ev["authorization_id"] != claim.Id.String() ||
+		ev["actor"].(map[string]any)["kind"] != "system" || ev["approval_request_id"] != ref.Id.String() {
+		t.Errorf("outcome.timed_out = %v", ev)
+	}
+	unsettled(t, authorize(gw, "alice-assistant", "silent", "k2"), ref)
+
+	// The Integration finds out after all: that settles it.
+	if res := reportOutcome(gw, claim, "executed", "o1"); res.Status != http.StatusOK {
+		t.Fatalf("the late report: %d %s", res.Status, res.Body)
+	}
+	settled := eventsOfType(oa.AuditEvents(), "outcome.settled")
+	if len(settled) != 1 || settled[0]["authorization_id"] != claim.Id.String() ||
+		settled[0]["actor"].(map[string]any)["kind"] != "integration" || settled[0]["actor"].(map[string]any)["id"] != "gateway" ||
+		settled[0]["data"].(map[string]any)["outcome"] != "executed" {
+		t.Errorf("outcome.settled events = %v", settled)
+	}
+	allowed(t, authorize(gw, "alice-assistant", "silent", "k3"))
+	for _, outcome := range []string{"not-executed", "unknown"} {
+		if res := reportOutcome(gw, claim, outcome, "again-"+outcome); res.Status != http.StatusConflict || res.Problem(t).Code != "outcome_reported" {
+			t.Errorf("reporting %s after settling: %d %s", outcome, res.Status, res.Body)
+		}
+	}
+}
+
+func TestOutcome_AnUnknownReportIsNotASettlement(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	ref := reusableRequest(t, oa, gw)
+	claim := allowed(t, authorize(gw, "alice-assistant", "doubtful", "k1"))
+	reportOutcome(gw, claim, "unknown", "o1")
+
+	if res := reportOutcome(gw, claim, "unknown", "o2"); res.Status != http.StatusConflict || res.Problem(t).Code != "outcome_reported" {
+		t.Errorf("reporting unknown twice: %d %s", res.Status, res.Body)
+	}
+	unsettled(t, authorize(gw, "alice-assistant", "doubtful", "k2"), ref)
+	if res := reportOutcome(gw, claim, "not-executed", "o3"); res.Status != http.StatusOK {
+		t.Fatalf("settling: %d %s", res.Status, res.Body)
+	}
+	allowed(t, authorize(gw, "alice-assistant", "doubtful", "k3"))
+	reported := eventsOfType(oa.AuditEvents(), "outcome.reported")
+	if len(reported) != 1 || reported[0]["data"].(map[string]any)["outcome"] != "unknown" {
+		t.Errorf("outcome.reported events = %v", reported)
+	}
+}
+
+func TestOutcome_AReportAfterTheClaimWindowSettlesItEvenBeforeTheSweep(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	reusableRequest(t, oa, gw)
+	claim := allowed(t, authorize(gw, "alice-assistant", "late", "k1"))
+	oa.Clock.Advance(5 * time.Minute)
+
+	if res := reportOutcome(gw, claim, "not-executed", "o1"); res.Status != http.StatusOK {
+		t.Fatalf("the late report: %d %s", res.Status, res.Body)
+	}
+	events := oa.AuditEvents()
+	if len(eventsOfType(events, "outcome.timed_out")) != 1 || len(eventsOfType(events, "outcome.settled")) != 1 || len(eventsOfType(events, "outcome.reported")) != 0 {
+		t.Errorf("events: %d timed out, %d settled, %d reported", len(eventsOfType(events, "outcome.timed_out")),
+			len(eventsOfType(events, "outcome.settled")), len(eventsOfType(events, "outcome.reported")))
+	}
+	allowed(t, authorize(gw, "alice-assistant", "late", "k2"))
+}
+
+// inboxPage signs subject in and opens the inbox.
+func inboxPage(t *testing.T, oa *oatest.Instance, subject string) *oatest.Page {
+	t.Helper()
+	b := oa.Browser(t)
+	b.SignIn(subject)
+	return b.Get("/")
+}
+
+// settleFrom submits a settle form on the request page as subject.
+func settleFrom(t *testing.T, oa *oatest.Instance, subject string, ref *gen.ApprovalRequestRef, claim gen.Authorization, outcome string) *oatest.Page {
+	t.Helper()
+	page := requestPage(t, oa, subject, ref)
+	form := page.Form("settle-" + claim.Id.String())
+	if form == nil {
+		t.Fatalf("%s has no settle form: %d", subject, page.Status)
+	}
+	form.Set("outcome", outcome)
+	return form.Submit()
+}
+
+func TestAcceptance_APersonSettlesAnUnknownOutcomeFromTheRequestPage(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	ref := reusableRequest(t, oa, gw)
+	claim := allowed(t, authorize(gw, "alice-assistant", "doubtful", "k1"))
+	reportOutcome(gw, claim, "unknown", "o1")
+
+	// Alice, the Represented User, is told in her inbox; Bob isn't.
+	inbox := inboxPage(t, oa, "alice-subject")
+	if callout := inbox.Text("unknown-" + claim.Id.String()); !strings.Contains(callout, "alice-assistant") || !strings.Contains(callout, "fakecrm.contacts.update") {
+		t.Errorf("Alice's callout: %q", callout)
+	}
+	if href := inbox.Attr("unknown-"+claim.Id.String(), "href"); href != requestPath(ref) {
+		t.Errorf("the callout links to %q", href)
+	}
+	if inboxPage(t, oa, "bob-subject").Has("unknown-" + claim.Id.String()) {
+		t.Errorf("Bob is shown Alice's unknown Outcome")
+	}
+
+	page := settleFrom(t, oa, "alice-subject", ref, claim, "not-executed")
+	if page.Status != http.StatusOK || page.Has("settle-"+claim.Id.String()) {
+		t.Fatalf("after settling: %d", page.Status)
+	}
+	if inboxPage(t, oa, "alice-subject").Has("unknown-" + claim.Id.String()) {
+		t.Errorf("the callout outlived the settlement")
+	}
+	settled := eventsOfType(oa.AuditEvents(), "outcome.settled")
+	if len(settled) != 1 || settled[0]["actor"].(map[string]any)["kind"] != "person" || settled[0]["actor"].(map[string]any)["id"] != "alice" ||
+		settled[0]["data"].(map[string]any)["outcome"] != "not-executed" {
+		t.Errorf("outcome.settled events = %v", settled)
+	}
+	allowed(t, authorize(gw, "alice-assistant", "doubtful", "k2"))
+
+	// Settling it again changes nothing; nor does the Integration's report.
+	alice := oa.Browser(t)
+	alice.SignIn("alice-subject")
+	if p := alice.PostForm("/outcomes/"+claim.Id.String()+"/settle", url.Values{"outcome": {"executed"}}, oatest.PublicURL); p.Status != http.StatusConflict {
+		t.Errorf("settling again: %d", p.Status)
+	}
+	if res := reportOutcome(gw, claim, "executed", "o2"); res.Status != http.StatusConflict {
+		t.Errorf("a report after settling: %d", res.Status)
+	}
+}
+
+func TestSettle_TheRepresentedUserAnEligibleReviewerOrAnAdminMay(t *testing.T) {
+	onlySam := replaceRules(`  - match: {}
+    requirements:
+      - [sam]
+`)
+	for name, tc := range map[string]struct {
+		policy, runtime, approver, settler string
+	}{
+		"the Represented User": {onlySam, "bob-assistant", "sam-subject", "bob-subject"},
+		"an eligible Reviewer": {onlySam, "bob-assistant", "sam-subject", "sam-subject"},
+		"an admin":             {household, "bob-assistant", "bob-subject", "alice-subject"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			oa := oatest.Start(t, tc.policy)
+			gw := oa.Integration(gatewayToken)
+			ref := pendingRef(t, authorize(gw, tc.runtime, "ask", "ask"))
+			decideAs(t, oa, tc.approver, ref, "approve", map[string]string{"shape": "named-reusable"})
+			claim := allowed(t, authorize(gw, tc.runtime, "doubtful", "k1"))
+			reportOutcome(gw, claim, "unknown", "o1")
+
+			if !inboxPage(t, oa, tc.settler).Has("unknown-" + claim.Id.String()) {
+				t.Errorf("no callout")
+			}
+			if page := settleFrom(t, oa, tc.settler, ref, claim, "executed"); page.Status != http.StatusOK {
+				t.Fatalf("settling: %d", page.Status)
+			}
+			allowed(t, authorize(gw, tc.runtime, "doubtful", "k2"))
+		})
+	}
+}
+
+func TestSettle_NoOneElseMay(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	reusableRequest(t, oa, gw)
+	claim := allowed(t, authorize(gw, "alice-assistant", "doubtful", "k1"))
+	reportOutcome(gw, claim, "unknown", "o1")
+
+	for _, subject := range []string{"bob-subject", "sam-subject"} {
+		b := oa.Browser(t)
+		b.SignIn(subject)
+		if p := b.PostForm("/outcomes/"+claim.Id.String()+"/settle", url.Values{"outcome": {"executed"}}, oatest.PublicURL); p.Status != http.StatusNotFound {
+			t.Errorf("%s settling: %d", subject, p.Status)
+		}
+	}
+	alice := oa.Browser(t)
+	alice.SignIn("alice-subject")
+	if p := alice.PostForm("/outcomes/"+claim.Id.String()+"/settle", url.Values{"outcome": {"unknown"}}, oatest.PublicURL); p.Status != http.StatusBadRequest {
+		t.Errorf("settling as unknown: %d", p.Status)
+	}
+	if n := len(eventsOfType(oa.AuditEvents(), "outcome.settled")); n != 0 {
+		t.Errorf("%d settlements", n)
+	}
+}
+
+func TestSettle_NeverRestoresTheGrant(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	ref := approvedInvocation(t, oa, gw, "once")
+	claim := allowed(t, authorize(gw, "alice-assistant", "once", "k1"))
+	reportOutcome(gw, claim, "unknown", "o1")
+
+	settleFrom(t, oa, "alice-subject", ref, claim, "not-executed")
+	// It didn't run, but its one-time Grant is still used up.
+	pendingRef(t, authorize(gw, "alice-assistant", "once", "k2"))
+}
+
+func TestAcceptance_AClaimPastItsWindowIsUnknownBeforeTheSweepRuns(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	ref := reusableRequest(t, oa, gw)
+	claim := allowed(t, authorize(gw, "alice-assistant", "silent", "k1"))
+	oa.Clock.Advance(5 * time.Minute)
+
+	unsettled(t, authorize(gw, "alice-assistant", "silent", "k2"), ref)
+	if !inboxPage(t, oa, "alice-subject").Has("unknown-" + claim.Id.String()) {
+		t.Errorf("no callout")
+	}
+	if page := settleFrom(t, oa, "alice-subject", ref, claim, "executed"); page.Status != http.StatusOK {
+		t.Fatalf("settling: %d", page.Status)
+	}
+	events := oa.AuditEvents()
+	if len(eventsOfType(events, "outcome.timed_out")) != 1 || len(eventsOfType(events, "outcome.settled")) != 1 {
+		t.Errorf("events: %d timed out, %d settled", len(eventsOfType(events, "outcome.timed_out")), len(eventsOfType(events, "outcome.settled")))
+	}
+	allowed(t, authorize(gw, "alice-assistant", "silent", "k3"))
+}

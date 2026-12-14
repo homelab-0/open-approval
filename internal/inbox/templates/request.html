@@ -6,6 +6,17 @@
   <p id="asking">{{if eq .State "pending"}}{{.RuntimeID}} is asking{{if .RepresentedUser}} on behalf of {{.RepresentedUser}}{{end}} · expires {{until .ExpiresAt}}{{else}}{{.RuntimeID}} asked{{if .RepresentedUser}} on behalf of {{.RepresentedUser}}{{end}} {{ago .CreatedAt}}{{end}}</p>
 </div></div>
 
+{{with .Unknown}}<div class="callouts" aria-label="Unknown Outcomes">{{range .}}
+  <div class="callout" id="unknown-{{.AuthorizationID}}">{{icon "clock"}}<div class="body">
+    <span class="t">No one knows whether this ran</span>
+    <span class="small">{{.RuntimeID}} was allowed <code>{{.ActionID}}</code>{{with .RepresentedUser}} for {{.}}{{end}} {{ago .AuthorizedAt}}, and no one knows whether it went through. The same call is blocked until someone checks the provider and settles it.</span>
+    <form id="settle-{{.AuthorizationID}}" method="post" action="/outcomes/{{.AuthorizationID}}/settle">
+      <button class="btn btn-sm" type="submit" name="outcome" value="executed">{{icon "check"}}It happened</button>
+      <button class="btn btn-sm" type="submit" name="outcome" value="not-executed">{{icon "x"}}It didn't happen</button>
+    </form>
+  </div></div>{{end}}
+</div>{{end}}
+
 <div class="detail">
 <div class="stack">
   <section class="card" aria-labelledby="request-h">

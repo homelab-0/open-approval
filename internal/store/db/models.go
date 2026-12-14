@@ -53,19 +53,23 @@ type AuditEvent struct {
 }
 
 type Authorization struct {
-	ID            uuid.UUID
-	Tenant        string
-	Integration   string
-	RuntimeID     string
-	GrantID       uuid.UUID
-	ActionID      string
-	Permission    string
-	DigestVersion int32
-	Digest        string
-	AuthorizedAt  time.Time
-	OutcomeDueBy  *time.Time
-	Outcome       *string
-	OutcomeAt     *time.Time
+	ID             uuid.UUID
+	Tenant         string
+	Integration    string
+	RuntimeID      string
+	GrantID        uuid.UUID
+	ActionID       string
+	Permission     string
+	DigestVersion  int32
+	Digest         string
+	AuthorizedAt   time.Time
+	OutcomeDueBy   *time.Time
+	Outcome        *string
+	OutcomeAt      *time.Time
+	SettledOutcome *string
+	SettledAt      *time.Time
+	SettledByKind  *string
+	SettledBy      *string
 }
 
 type Decision struct {

@@ -3,6 +3,7 @@ package approval
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -19,14 +20,22 @@ type Outcome string
 const (
 	Executed    Outcome = "executed"
 	NotExecuted Outcome = "not-executed"
+	// Unknown means no one knows whether it ran.
+	Unknown Outcome = "unknown"
 )
 
-// ErrOutcomeReported means the claim's Outcome is already recorded.
+// ErrOutcomeReported means the claim's Outcome is already recorded, or its
+// unknown Outcome already settled.
 var ErrOutcomeReported = errors.New("outcome already reported")
 
+// claimWindow is the actor of an Outcome that became unknown because none
+// was reported in time.
+var claimWindow = audit.Actor{Kind: audit.ActorSystem, ID: "claim-window"}
+
 // ReportOutcome records the Outcome of one of the Integration's claims. A
-// read has no claim, so it is ErrNotFound. Reporting never restores the Grant
-// the Invocation used.
+// read has no claim, so it is ErrNotFound. A claim whose window ended
+// unreported is unknown; a definitive report then settles it. Reporting
+// never restores the Grant the Invocation used.
 func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, id uuid.UUID, outcome Outcome) error {
 	return s.inTx(ctx, func(q *db.Queries) error {
 		claim, err := q.LockClaim(ctx, db.LockClaimParams{ID: id, Integration: integ.ID})
@@ -36,29 +45,80 @@ func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, 
 		if err != nil {
 			return err
 		}
-		if claim.Outcome != nil {
-			return ErrOutcomeReported
-		}
 		g, err := q.GetGrant(ctx, claim.GrantID)
 		if err != nil {
 			return err
 		}
 		now := s.clock.Now()
-		if err := q.RecordOutcome(ctx, db.RecordOutcomeParams{ID: id, Outcome: (*string)(&outcome), Now: now}); err != nil {
-			return err
+		if claim.Outcome == nil && !now.Before(*claim.OutcomeDueBy) {
+			timedOut, ok, err := timeOut(ctx, q, id, now, integ.Tenant)
+			if err != nil {
+				return err
+			}
+			if ok {
+				claim = timedOut
+			}
 		}
-		return audit.Append(ctx, q, audit.Event{
-			Tenant: claim.Tenant, Type: audit.OutcomeReported, OccurredAt: now,
-			Actor:     audit.Actor{Kind: audit.ActorIntegration, ID: integ.ID},
-			Requester: claim.RuntimeID, RepresentedUser: deref(g.RepresentedUser), Integration: claim.Integration,
-			ApprovalRequestID: &g.ApprovalRequestID, GrantID: &claim.GrantID, AuthorizationID: &claim.ID,
-			Scope: &audit.Scope{
-				Connection: g.ConnectionID, Account: g.AccountID, Resource: deref(g.Resource),
-				Action: claim.ActionID, Permission: claim.Permission,
-			},
-			Digest:        &audit.Digest{Version: int(claim.DigestVersion), Value: claim.Digest},
-			PolicyVersion: policyVersion(integ.Tenant),
-			Data:          map[string]string{"outcome": string(outcome)},
-		})
+		actor := audit.Actor{Kind: audit.ActorIntegration, ID: integ.ID}
+		switch {
+		case claim.Outcome == nil:
+			if err := q.RecordOutcome(ctx, db.RecordOutcomeParams{ID: id, Outcome: (*string)(&outcome), Now: now}); err != nil {
+				return err
+			}
+			return audit.Append(ctx, q, outcomeEvent(claim, g, audit.OutcomeReported, now, actor, integ.Tenant, outcome))
+		case unsettled(claim) && outcome != Unknown:
+			return settle(ctx, q, claim, g, now, actor, integ.Tenant, outcome)
+		}
+		return ErrOutcomeReported
 	})
+}
+
+// unsettled reports whether the claim's Outcome is unknown and no one has
+// said what happened.
+func unsettled(claim db.Authorization) bool {
+	return claim.Outcome != nil && Outcome(*claim.Outcome) == Unknown && claim.SettledAt == nil
+}
+
+// timeOut makes a claim's Outcome unknown once its window has ended
+// unreported, and returns it so. ok is false for a claim reported meanwhile.
+func timeOut(ctx context.Context, q *db.Queries, id uuid.UUID, now time.Time, tenant *policy.Tenant) (claim db.Authorization, ok bool, err error) {
+	claim, err = q.TimeOutClaim(ctx, db.TimeOutClaimParams{ID: id, Now: now})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return claim, false, nil
+	}
+	if err != nil {
+		return claim, false, err
+	}
+	g, err := q.GetGrant(ctx, claim.GrantID)
+	if err != nil {
+		return claim, false, err
+	}
+	return claim, true, audit.Append(ctx, q, outcomeEvent(claim, g, audit.OutcomeTimedOut, now, claimWindow, tenant, Unknown))
+}
+
+// settle records what happened in the locked claim whose Outcome is
+// unknown, and who said so. It never restores the Grant.
+func settle(ctx context.Context, q *db.Queries, claim db.Authorization, g db.Grant, now time.Time, by audit.Actor, tenant *policy.Tenant, outcome Outcome) error {
+	if err := q.SettleClaim(ctx, db.SettleClaimParams{
+		ID: claim.ID, Outcome: string(outcome), Now: now, ByKind: string(by.Kind), By: by.ID,
+	}); err != nil {
+		return err
+	}
+	return audit.Append(ctx, q, outcomeEvent(claim, g, audit.OutcomeSettled, now, by, tenant, outcome))
+}
+
+// outcomeEvent is an event of type typ about a claim's Outcome.
+func outcomeEvent(claim db.Authorization, g db.Grant, typ audit.EventType, now time.Time, actor audit.Actor, tenant *policy.Tenant, outcome Outcome) audit.Event {
+	return audit.Event{
+		Tenant: claim.Tenant, Type: typ, OccurredAt: now, Actor: actor,
+		Requester: claim.RuntimeID, RepresentedUser: deref(g.RepresentedUser), Integration: claim.Integration,
+		ApprovalRequestID: &g.ApprovalRequestID, GrantID: &claim.GrantID, AuthorizationID: &claim.ID,
+		Scope: &audit.Scope{
+			Connection: g.ConnectionID, Account: g.AccountID, Resource: deref(g.Resource),
+			Action: claim.ActionID, Permission: claim.Permission,
+		},
+		Digest:        &audit.Digest{Version: int(claim.DigestVersion), Value: claim.Digest},
+		PolicyVersion: policyVersion(tenant),
+		Data:          map[string]string{"outcome": string(outcome)},
+	}
 }

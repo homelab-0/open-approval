@@ -96,6 +96,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /requests/{id}", s.signedIn(s.requestPage))
 	mux.HandleFunc("POST /requests/{id}/decision", s.signedIn(s.decide))
 	mux.HandleFunc("POST /requests/{id}/cancel", s.signedIn(s.cancel))
+	mux.HandleFunc("POST /outcomes/{id}/settle", s.signedIn(s.settle))
 	mux.HandleFunc("GET /policy", s.signedIn(s.policyPage))
 	mux.HandleFunc("GET /grants", s.signedIn(s.grantsPage))
 	mux.HandleFunc("POST /grants/{id}/revoke", s.signedIn(s.revoke))
@@ -312,6 +313,38 @@ func (s *server) cancel(w http.ResponseWriter, r *http.Request, v *viewer) {
 	default:
 		s.unavailable(w, err)
 	}
+}
+
+// settle records what happened in a call whose Outcome is unknown, from its
+// callout's buttons, and returns to the request page.
+func (s *server) settle(w http.ResponseWriter, r *http.Request, v *viewer) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		s.noSuchOutcome(w)
+		return
+	}
+	outcome := approval.Outcome(r.PostFormValue("outcome"))
+	if outcome != approval.Executed && outcome != approval.NotExecuted {
+		s.problem(w, http.StatusBadRequest, "bad-outcome", "That answer isn't possible", "Choose It happened or It didn't happen.")
+		return
+	}
+	request, err := s.Service.Settle(r.Context(), v.tenant, v.person.Handle, id, outcome)
+	back := "/requests/" + request.String()
+	switch {
+	case err == nil:
+		http.Redirect(w, r, back, http.StatusSeeOther) //nolint:gosec // a local path built from a UUID
+	case errors.Is(err, approval.ErrOutcomeReported):
+		s.refused(w, http.StatusConflict, "already-settled", "This Outcome is already known",
+			"Someone settled it, or the Integration reported it, first. Nothing changed.", back)
+	case errors.Is(err, approval.ErrNotFound):
+		s.noSuchOutcome(w)
+	default:
+		s.unavailable(w, err)
+	}
+}
+
+func (s *server) noSuchOutcome(w http.ResponseWriter) {
+	s.problem(w, http.StatusNotFound, "not-found", "No such Outcome", "It doesn't exist, or it isn't yours to settle.")
 }
 
 // choiceFrom reads the Grant chosen on the decision panel: the card, its

@@ -12,6 +12,12 @@
 
 {{define "content"}}
 <div class="page-h"><div><h1>Inbox</h1><p>Approval Requests waiting for a person.</p></div></div>
+{{with .Inbox.Unknown}}<div class="callouts" aria-label="Unknown Outcomes">{{range .}}
+  <a class="callout" id="unknown-{{.AuthorizationID}}" href="/requests/{{.RequestID}}">{{icon "clock"}}<span class="body">
+    <span class="t">No one knows whether this ran</span>
+    <span class="small">{{.RuntimeID}} was allowed <code>{{.ActionID}}</code>{{with .RepresentedUser}} for {{.}}{{end}} {{ago .AuthorizedAt}}. The same call is blocked until someone checks and settles it.</span>
+  </span></a>{{end}}
+</div>{{end}}
 <div class="stack">
 <section class="card" aria-labelledby="needs-h">
   <div class="card-h"><h2 id="needs-h">Needs your decision</h2><span class="badge b-brand plain">{{len .Inbox.NeedsYou}}</span></div>

@@ -54,7 +54,7 @@ func (s *Service) Grants(ctx context.Context, tenant *policy.Tenant, handle stri
 	var out []RuntimeGrants
 	for _, row := range rows {
 		g, r := row.Grant, row.ApprovalRequest
-		revocable := mayRevoke(tenant, g, r, handle)
+		revocable := answersFor(tenant, r, handle)
 		if !revocable && !mayKill(tenant, g.Integration, g.RuntimeID, handle) {
 			continue
 		}
@@ -77,11 +77,13 @@ func (s *Service) Grants(ctx context.Context, tenant *policy.Tenant, handle stri
 	return out, nil
 }
 
-// mayRevoke reports whether the Person may revoke the Grant the request
-// issued.
-func mayRevoke(tenant *policy.Tenant, g db.Grant, r db.ApprovalRequest, handle string) bool {
-	return deref(g.RepresentedUser) == handle ||
-		tenant.Eligible(policyInvocation(r), handle) || tenant.IsAdmin(handle)
+// answersFor reports whether the Person answers for the Grant the request
+// issued: as its Represented User, a Reviewer eligible for the request under
+// the current Policy, or a Tenant admin, the people who may see the request.
+// They may revoke the Grant, and settle the unknown Outcomes of the calls it
+// authorized.
+func answersFor(tenant *policy.Tenant, r db.ApprovalRequest, handle string) bool {
+	return tenant.CanSee(policyInvocation(r), handle)
 }
 
 // mayKill reports whether the Person may use a Runtime's Kill Switch: their
@@ -117,7 +119,7 @@ func (s *Service) Revoke(ctx context.Context, tenant *policy.Tenant, handle stri
 			return err
 		}
 		g := row.Grant
-		if !mayRevoke(tenant, g, row.ApprovalRequest, handle) {
+		if !answersFor(tenant, row.ApprovalRequest, handle) {
 			return ErrNotFound
 		}
 		now := s.clock.Now()

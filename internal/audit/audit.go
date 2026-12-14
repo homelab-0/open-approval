@@ -51,6 +51,8 @@ const (
 	GrantRevoked             EventType = "grant.revoked"
 	RuntimeKillSwitch        EventType = "runtime.kill_switch"
 	OutcomeReported          EventType = "outcome.reported"
+	OutcomeTimedOut          EventType = "outcome.timed_out"
+	OutcomeSettled           EventType = "outcome.settled"
 	SessionLogin             EventType = "session.login"
 	SessionLoginRefused      EventType = "session.login_refused"
 	SessionLogout            EventType = "session.logout"

@@ -24,6 +24,9 @@ const (
 
 // Inbox is what one Person sees of their Tenant's Approval Requests.
 type Inbox struct {
+	// Unknown are the calls whose Outcome no one knows that the Person may
+	// settle, oldest first.
+	Unknown []UnknownOutcome
 	// NeedsYou are pending requests the Person is eligible to review and has
 	// not decided yet.
 	NeedsYou []Summary
@@ -105,6 +108,9 @@ func (s *Service) inbox(ctx context.Context, q *db.Queries, tenant *policy.Tenan
 	}
 
 	var in Inbox
+	if in.Unknown, err = unknownOutcomes(ctx, q, tenant, handle, nil, now); err != nil {
+		return Inbox{}, err
+	}
 	for _, row := range pending {
 		sum := summarize(tenant, row, byRequest[row.ID], now)
 		if !decidedBy(sum.Decisions, handle) && wouldCount(tenant, row, approvedBy(byRequest[row.ID]), handle, now) {
@@ -185,6 +191,9 @@ type Detail struct {
 	CanDecide bool
 	// CanCancel is whether the viewer, as a Tenant admin, may cancel it.
 	CanCancel bool
+	// Unknown are the calls its Grant authorized whose Outcome no one knows;
+	// whoever sees the request may settle them.
+	Unknown []UnknownOutcome
 	// ReviewRequirements are those of a pending request under the current
 	// Policy, in order.
 	ReviewRequirements []ReviewRequirement
@@ -250,6 +259,9 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 		}
 	}
 	if d.Grant, err = requestGrant(ctx, q, id, now); err != nil {
+		return Detail{}, err
+	}
+	if d.Unknown, err = unknownOutcomes(ctx, q, tenant, handle, &id, now); err != nil {
 		return Detail{}, err
 	}
 	return d, nil

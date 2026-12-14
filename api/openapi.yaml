@@ -65,8 +65,13 @@ paths:
       description: |
         Records the Outcome of a write or destructive Invocation the service
         authorized. A read has no Outcome to report. `not-executed` never
-        restores the Grant the Invocation used. Once an Outcome is recorded,
-        another report is refused with 409 `outcome_reported`.
+        restores the Grant the Invocation used. Report `unknown` when it isn't
+        known whether the write ran; with no report within the claim window,
+        the Outcome becomes `unknown` anyway. While it is unknown, the same
+        call from the same Runtime is refused with `outcome_unsettled`. A
+        later `executed` or `not-executed` settles it. Once an Outcome is
+        recorded or settled, another report is refused with 409
+        `outcome_reported`.
       parameters:
         - name: id
           in: path
@@ -401,7 +406,7 @@ components:
           $ref: "#/components/schemas/ReportedOutcome"
     ReportedOutcome:
       type: string
-      enum: [executed, not-executed]
+      enum: [executed, not-executed, unknown]
     OutcomeReport:
       type: object
       required: [id, outcome]

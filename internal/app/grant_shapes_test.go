@@ -268,9 +268,10 @@ func TestGrant_AReusableNamedGrantAuthorizesRepeatedlyUntilItExpires(t *testing.
 	}
 	// Another action isn't covered.
 	pendingRef(t, authorizeAs(gw, "other", "fakecrm.contacts.delete", "write", "other"))
-	// Nor is anything once it expires.
+	// Nor is anything once it expires. (The calls above, never reported,
+	// are unknown by then, so a new one shows it.)
 	oa.Clock.Advance(30 * time.Minute)
-	pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "late"))
+	pendingRef(t, authorize(gw, "alice-assistant", "frank-phone", "late"))
 }
 
 func TestGrant_AOneTimeNamedGrantAuthorizesOneCallOfTheAction(t *testing.T) {

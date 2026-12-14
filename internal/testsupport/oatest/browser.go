@@ -275,6 +275,16 @@ func (p *Page) HasAttr(id, key string) bool {
 	return n != nil && hasAttr(n, key)
 }
 
+// Attr returns the attribute of the element with the id, or "" when there
+// is no such element or attribute.
+func (p *Page) Attr(id, key string) string {
+	n := p.ByID(id)
+	if n == nil {
+		return ""
+	}
+	return attr(n, key)
+}
+
 // Options lists the values of the select with the id, and the value a
 // browser would submit: the selected option's, or else the first's. ok is
 // false when there is no such select.
