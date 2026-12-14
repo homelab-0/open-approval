@@ -44,9 +44,15 @@ const (
 	firstRetry = 5 * time.Second
 	lastRetry  = 5 * time.Minute
 	// finalAttempts is how often a message about something settled is
-	// tried. Editing it is best-effort: what a press may do is checked
-	// when it is pressed.
-	finalAttempts = 5
+	// tried, for about an hour. Editing it is best-effort: what a press may
+	// do is checked when it is pressed.
+	finalAttempts = 16
+)
+
+// Kinds of message, as channel_messages records them.
+const (
+	kindRequest        = "request"
+	kindOutcomeUnknown = "outcome_unknown"
 )
 
 // rendered is what a message says now, and whether what it is about is
@@ -54,6 +60,11 @@ const (
 type rendered struct {
 	msg   channel.Message
 	final bool
+	// buttons are the handles of its Approve and Deny buttons, by verdict,
+	// kept once it is sent with the digest and Policy version shown.
+	buttons       map[approval.Verdict]string
+	digest        approval.Digest
+	policyVersion int64
 }
 
 // Announcer queues and sends the Channels' messages.
@@ -128,28 +139,39 @@ func (a *Announcer) queue(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// queueTenant reads the Tenant's events after its cursor, unless another
+// replica is, and brings its messages in line with a Policy version they
+// weren't rendered under.
 func (a *Announcer) queueTenant(ctx context.Context, slug string) error {
 	if err := db.New(a.pool).EnsureChannelCursor(ctx, slug); err != nil {
 		return err
 	}
 	return store.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
-		after, err := q.LockChannelCursor(ctx, slug)
+		cursor, err := q.LockChannelCursor(ctx, slug)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // another replica is reading it
 		}
 		if err != nil {
 			return err
 		}
-		rows, err := q.EventsAfter(ctx, db.EventsAfterParams{Tenant: slug, After: after, Max: eventBatch})
-		if err != nil || len(rows) == 0 {
+		tenant, ok := a.policies.Current().Tenant(slug)
+		if !ok {
+			return nil // a Tenant no Policy names has no one to tell
+		}
+		next := db.AdvanceChannelCursorParams{Tenant: slug, Seq: cursor.Seq, PolicyVersion: tenant.Version().Number}
+		if next.PolicyVersion != cursor.PolicyVersion {
+			// Who may review, and how, may have changed for every pending
+			// request.
+			if err := a.reconcilePending(ctx, q, tenant); err != nil {
+				return err
+			}
+		}
+		rows, err := q.EventsAfter(ctx, db.EventsAfterParams{Tenant: slug, After: cursor.Seq, Max: eventBatch})
+		if err != nil {
 			return err
 		}
-		tenant, ok := a.policies.Current().Tenant(slug)
 		for _, row := range rows {
-			if !ok {
-				break // a Tenant no Policy names has no one to tell
-			}
 			var ev audit.Event
 			if err := json.Unmarshal(row.Event, &ev); err != nil {
 				return fmt.Errorf("event %d of %s: %w", row.Seq, slug, err)
@@ -157,8 +179,12 @@ func (a *Announcer) queueTenant(ctx context.Context, slug string) error {
 			if err := a.handle(ctx, q, tenant, ev); err != nil {
 				return err
 			}
+			next.Seq = row.Seq
 		}
-		return q.AdvanceChannelCursor(ctx, db.AdvanceChannelCursorParams{Tenant: slug, Seq: rows[len(rows)-1].Seq})
+		if next.Seq == cursor.Seq && next.PolicyVersion == cursor.PolicyVersion {
+			return nil
+		}
+		return q.AdvanceChannelCursor(ctx, next)
 	})
 }
 
@@ -176,19 +202,25 @@ func (a *Announcer) handle(ctx context.Context, q *db.Queries, tenant *policy.Te
 		}
 	case audit.OutcomeSettled:
 		if ev.AuthorizationID != nil {
-			return q.RefreshOutcomeMessages(ctx, db.RefreshOutcomeMessagesParams{AuthorizationID: ev.AuthorizationID, Now: a.clock.Now()})
+			return q.RefreshOutcomeMessages(ctx, ev.AuthorizationID)
 		}
-	case audit.PolicyLoaded, audit.LinkedAccountLinked, audit.LinkedAccountUnlinked:
-		// Who may review, and who can be told, may have changed for every
-		// pending request.
-		pending, err := q.ListTenantPending(ctx, db.ListTenantPendingParams{Tenant: tenant.Slug, Now: a.clock.Now()})
-		if err != nil {
+	case audit.LinkedAccountLinked, audit.LinkedAccountUnlinked:
+		// Who can be told, and act, may have changed for every pending
+		// request. Policy changes are seen by the cursor's version.
+		return a.reconcilePending(ctx, q, tenant)
+	}
+	return nil
+}
+
+// reconcilePending reconciles every pending request of the Tenant.
+func (a *Announcer) reconcilePending(ctx context.Context, q *db.Queries, tenant *policy.Tenant) error {
+	pending, err := q.ListTenantPending(ctx, db.ListTenantPendingParams{Tenant: tenant.Slug, Now: a.clock.Now()})
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		if err := a.reconcile(ctx, q, tenant, p.ID); err != nil {
 			return err
-		}
-		for _, p := range pending {
-			if err := a.reconcile(ctx, q, tenant, p.ID); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -199,7 +231,7 @@ func (a *Announcer) handle(ctx context.Context, q *db.Queries, tenant *policy.Te
 // Reviewers that has none.
 func (a *Announcer) reconcile(ctx context.Context, q *db.Queries, tenant *policy.Tenant, id uuid.UUID) error {
 	now := a.clock.Now()
-	if err := q.RefreshRequestMessages(ctx, db.RefreshRequestMessagesParams{ApprovalRequestID: &id, Now: now}); err != nil {
+	if err := q.RefreshRequestMessages(ctx, &id); err != nil {
 		return err
 	}
 	ann, err := a.approvals.Announcement(ctx, tenant, id)
@@ -269,7 +301,7 @@ func (a *Announcer) sendOne(ctx context.Context) (found bool, err error) {
 		}
 		found = true
 		m, la := row.ChannelMessage, row.LinkedAccount
-		r, ok, err := a.render(ctx, q, m, la)
+		r, ok, err := a.render(ctx, m, la)
 		switch {
 		case err != nil:
 			return err
@@ -302,6 +334,11 @@ func (a *Announcer) sendOne(ctx context.Context) (found bool, err error) {
 				return err
 			}
 		}
+		if m.ApprovalRequestID != nil {
+			if err := a.keepButtons(ctx, q, m, la, r); err != nil {
+				return err
+			}
+		}
 		return q.MarkMessageSent(ctx, db.MarkMessageSentParams{
 			ID: m.ID, Version: m.Version, ConversationID: &ref.ConversationID, MessageID: &ref.MessageID,
 		})
@@ -312,17 +349,17 @@ func (a *Announcer) sendOne(ctx context.Context) (found bool, err error) {
 // render is what a message says now. ok is false when nothing is worth
 // sending: what it is about is gone from the Policy or the database, or was
 // settled before its first message went out.
-func (a *Announcer) render(ctx context.Context, q *db.Queries, m db.ChannelMessage, la db.LinkedAccount) (rendered, bool, error) {
+func (a *Announcer) render(ctx context.Context, m db.ChannelMessage, la db.LinkedAccount) (rendered, bool, error) {
 	tenant, found := a.policies.Current().Tenant(m.Tenant)
 	switch {
 	case !found:
 		return rendered{}, false, nil
-	case m.AuthorizationID != nil:
+	case m.Kind == kindOutcomeUnknown:
 		return a.renderOutcome(ctx, tenant, m, la)
-	case m.ApprovalRequestID != nil:
-		return a.renderRequest(ctx, q, tenant, m, la)
+	case m.Kind == kindRequest:
+		return a.renderRequest(ctx, tenant, m, la)
 	}
-	return rendered{}, false, nil
+	return rendered{}, false, fmt.Errorf("channel message %s: unknown kind %q", m.ID, m.Kind)
 }
 
 // renderOutcome is what a message about an unknown Outcome says now.
@@ -341,7 +378,7 @@ func (a *Announcer) renderOutcome(ctx context.Context, tenant *policy.Tenant, m 
 }
 
 // renderRequest is what a message about a request says now.
-func (a *Announcer) renderRequest(ctx context.Context, q *db.Queries, tenant *policy.Tenant, m db.ChannelMessage, la db.LinkedAccount) (rendered, bool, error) {
+func (a *Announcer) renderRequest(ctx context.Context, tenant *policy.Tenant, m db.ChannelMessage, la db.LinkedAccount) (rendered, bool, error) {
 	ann, err := a.approvals.Announcement(ctx, tenant, *m.ApprovalRequestID)
 	if errors.Is(err, approval.ErrNotFound) {
 		return rendered{}, false, nil
@@ -352,35 +389,34 @@ func (a *Announcer) renderRequest(ctx context.Context, q *db.Queries, tenant *po
 	if m.MessageID == nil && (ann.State != approval.StatePending || la.RevokedAt != nil) {
 		return rendered{}, false, nil
 	}
-	var verdicts map[approval.Verdict]string
+	r := rendered{final: ann.State != approval.StatePending, digest: ann.Digest, policyVersion: ann.PolicyVersion}
 	if ann.ChannelDecisions && la.RevokedAt == nil && ann.MayDecide(la.Person) {
-		if verdicts, err = a.handles(ctx, q, m.Tenant, ann); err != nil {
-			return rendered{}, false, err
-		}
+		r.buttons = map[approval.Verdict]string{approval.Approve: newButtonHandle(), approval.Deny: newButtonHandle()}
 	}
-	return rendered{msg: requestMessage(ann, la.Person, verdicts, a.publicURL), final: ann.State != approval.StatePending}, true, nil
+	r.msg = requestMessage(ann, la.Person, r.buttons, a.publicURL)
+	return r, true, nil
 }
 
-// handles issues the Approve and Deny buttons' handles for a request, as
-// it is now.
-func (a *Announcer) handles(ctx context.Context, q *db.Queries, tenant string, ann approval.Announcement) (map[approval.Verdict]string, error) {
-	out := map[approval.Verdict]string{}
-	for _, v := range []approval.Verdict{approval.Approve, approval.Deny} {
-		h := randomHandle()
+// keepButtons makes the buttons just sent to the account the only ones of
+// its that work for the request.
+func (a *Announcer) keepButtons(ctx context.Context, q *db.Queries, m db.ChannelMessage, la db.LinkedAccount, r rendered) error {
+	if err := q.RetireChannelHandles(ctx, db.RetireChannelHandlesParams{ApprovalRequestID: *m.ApprovalRequestID, LinkedAccountID: la.ID}); err != nil {
+		return err
+	}
+	for verdict, h := range r.buttons {
 		if err := q.InsertChannelHandle(ctx, db.InsertChannelHandleParams{
-			Handle: h, Tenant: tenant, ApprovalRequestID: ann.ID, Verdict: string(v),
-			DigestVersion: int32(ann.Digest.Version), Digest: ann.Digest.Value, //nolint:gosec // digest versions are small
-			PolicyVersion: ann.PolicyVersion, CreatedAt: a.clock.Now(),
+			Handle: h, Tenant: m.Tenant, ApprovalRequestID: *m.ApprovalRequestID, LinkedAccountID: la.ID, Verdict: string(verdict),
+			DigestVersion: int32(r.digest.Version), Digest: r.digest.Value, //nolint:gosec // digest versions are small
+			PolicyVersion: r.policyVersion, CreatedAt: a.clock.Now(),
 		}); err != nil {
-			return nil, err
+			return err
 		}
-		out[v] = h
 	}
-	return out, nil
+	return nil
 }
 
-// randomHandle is an opaque, unguessable button handle.
-func randomHandle() string {
+// newButtonHandle is an opaque, unguessable handle for a button.
+func newButtonHandle() string {
 	b := make([]byte, 18)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
@@ -398,6 +434,7 @@ func backoff(attempts int32) time.Duration {
 	return d
 }
 
+// deref is the string p points to, or "" for nil.
 func deref(p *string) string {
 	if p == nil {
 		return ""

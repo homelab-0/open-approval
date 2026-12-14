@@ -3,10 +3,10 @@ INSERT INTO channel_cursors (tenant, seq) VALUES (@tenant, 0) ON CONFLICT DO NOT
 
 -- name: LockChannelCursor :one
 -- Takes a Tenant's cursor, unless another replica is reading its trail.
-SELECT seq FROM channel_cursors WHERE tenant = @tenant FOR UPDATE SKIP LOCKED;
+SELECT seq, policy_version FROM channel_cursors WHERE tenant = @tenant FOR UPDATE SKIP LOCKED;
 
 -- name: AdvanceChannelCursor :exec
-UPDATE channel_cursors SET seq = @seq WHERE tenant = @tenant;
+UPDATE channel_cursors SET seq = @seq, policy_version = @policy_version WHERE tenant = @tenant;
 
 -- name: EventsAfter :many
 SELECT seq, event FROM audit_events
@@ -16,15 +16,16 @@ LIMIT @max;
 
 -- name: QueueRequestMessage :exec
 -- Queues a request's message to an account, or, if it has one, asks for it
--- to be rendered again.
+-- to be rendered again. A message waiting out a failure keeps waiting.
 INSERT INTO channel_messages (id, tenant, kind, approval_request_id, linked_account_id, next_attempt_at, created_at)
 VALUES (@id, @tenant, 'request', @approval_request_id, @linked_account_id, @now, @now)
 ON CONFLICT (approval_request_id, linked_account_id) DO UPDATE
-SET version = channel_messages.version + 1, attempts = 0, next_attempt_at = @now;
+SET version = channel_messages.version + 1;
 
 -- name: RefreshRequestMessages :exec
--- Asks for every message about a request to be rendered again.
-UPDATE channel_messages SET version = version + 1, attempts = 0, next_attempt_at = @now
+-- Asks for every message about a request to be rendered again. A message
+-- waiting out a failure keeps waiting.
+UPDATE channel_messages SET version = version + 1
 WHERE approval_request_id = @approval_request_id;
 
 -- name: ClaimDueMessage :one
@@ -60,9 +61,13 @@ UPDATE linked_accounts SET undeliverable_since = NULL WHERE id = @id;
 SELECT * FROM linked_accounts
 WHERE tenant = @tenant AND person = @person AND revoked_at IS NULL AND channel = ANY(@channels::text[]);
 
+-- name: RetireChannelHandles :exec
+-- Ends the buttons an account was sent for a request.
+DELETE FROM channel_handles WHERE approval_request_id = @approval_request_id AND linked_account_id = @linked_account_id;
+
 -- name: InsertChannelHandle :exec
-INSERT INTO channel_handles (handle, tenant, approval_request_id, verdict, digest_version, digest, policy_version, created_at)
-VALUES (@handle, @tenant, @approval_request_id, @verdict, @digest_version, @digest, @policy_version, @created_at);
+INSERT INTO channel_handles (handle, tenant, approval_request_id, linked_account_id, verdict, digest_version, digest, policy_version, created_at)
+VALUES (@handle, @tenant, @approval_request_id, @linked_account_id, @verdict, @digest_version, @digest, @policy_version, @created_at);
 
 -- name: QueueOutcomeMessage :exec
 -- Queues the message about a claim's unknown Outcome to an account, once.
@@ -72,5 +77,5 @@ ON CONFLICT (authorization_id, linked_account_id) DO NOTHING;
 
 -- name: RefreshOutcomeMessages :exec
 -- Asks for every message about a claim's Outcome to be rendered again.
-UPDATE channel_messages SET version = version + 1, attempts = 0, next_attempt_at = @now
+UPDATE channel_messages SET version = version + 1
 WHERE authorization_id = @authorization_id;

@@ -26,8 +26,8 @@ var finalWords = map[approval.State]string{
 
 // requestMessage is the message to the Person, a Reviewer, about a request:
 // its metadata, never its preview, how it has been decided, a link to its
-// page and, given their handles, Approve and Deny buttons.
-func requestMessage(a approval.Announcement, person string, verdicts map[approval.Verdict]string, publicURL *url.URL) channel.Message {
+// page and, given their handles by verdict, Approve and Deny buttons.
+func requestMessage(a approval.Announcement, person string, buttonHandles map[approval.Verdict]string, publicURL *url.URL) channel.Message {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**%s**\n", a.Title)
 	who := a.RuntimeID
@@ -59,10 +59,10 @@ func requestMessage(a approval.Announcement, person string, verdicts map[approva
 		b.WriteString(finalWords[a.State])
 	}
 	buttons := []channel.Button{{Label: "Open the request", URL: publicURL.JoinPath("requests", a.ID.String()).String()}} //nolint:gosec // a UUID has no path separators
-	if h, ok := verdicts[approval.Approve]; ok {
+	if h, ok := buttonHandles[approval.Approve]; ok {
 		buttons = append(buttons, channel.Button{Label: "Approve", Handle: h})
 	}
-	if h, ok := verdicts[approval.Deny]; ok {
+	if h, ok := buttonHandles[approval.Deny]; ok {
 		buttons = append(buttons, channel.Button{Label: "Deny", Handle: h})
 	}
 	return channel.Message{Text: strings.TrimSpace(b.String()), Buttons: buttons}

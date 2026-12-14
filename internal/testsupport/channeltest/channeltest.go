@@ -246,6 +246,7 @@ func (f *Fake) UpdateMessage(ctx context.Context, ref channel.MessageRef, m chan
 // direct messages.
 const conversationPrefix = "dm-"
 
+// errUnreachable is how a message fails while FailMessagesTo holds.
 var errUnreachable = errors.New("channeltest: the platform can't be reached")
 
 // lockWhenReleased locks the fake once HoldMessages releases messages, or

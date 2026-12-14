@@ -280,6 +280,10 @@ func TestAcceptance_ADiscordOutageDelaysAnnouncementsWithBackoffAndNeverChangesA
 		t.Error("an outage says Discord can't reach alice")
 	}
 
+	// What happens to the request meanwhile doesn't hurry the next try.
+	linkAs(t, oa, "bob-subject", bobsDiscord)
+	quietFor(t, oa, oatest.DiscordID, sent+2)
+
 	restore()
 	oa.Clock.Advance(9 * time.Second)
 	quietFor(t, oa, oatest.DiscordID, sent+2)
@@ -401,7 +405,7 @@ func TestAcceptance_APersonDiscordCantReachIsToldInTheInbox(t *testing.T) {
 	}
 }
 
-func TestAcceptance_AnEditAboutAFinalRequestIsRetriedOnlyAFewTimes(t *testing.T) {
+func TestAcceptance_AnEditAboutAFinalRequestIsRetriedForAboutAnHour(t *testing.T) {
 	oa := oatest.Start(t, withRule("    channel_decisions: true\n"))
 	linkAs(t, oa, "alice-subject", oatest.DiscordID)
 	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
@@ -409,17 +413,19 @@ func TestAcceptance_AnEditAboutAFinalRequestIsRetriedOnlyAFewTimes(t *testing.T)
 	sent := oa.Channel.Attempts(oatest.DiscordID)
 
 	// Discord goes down as alice decides in the inbox: the edit is tried
-	// five times, then left; the press-time check guards what it shows.
+	// for about an hour, then left; the press-time check guards what it
+	// shows.
 	restore := oa.Channel.FailMessagesTo(oatest.DiscordID)
 	decide(t, oa, "alice-subject", ref, "deny")
-	for n := 1; n <= 5; n++ {
+	const tries = 16
+	for n := 1; n <= tries; n++ {
 		attemptsReach(t, oa, oatest.DiscordID, sent+n)
 		oa.Clock.Advance(5 * time.Minute)
 	}
-	quietFor(t, oa, oatest.DiscordID, sent+5)
+	quietFor(t, oa, oatest.DiscordID, sent+tries)
 	restore()
 	oa.Clock.Advance(time.Hour)
-	quietFor(t, oa, oatest.DiscordID, sent+5)
+	quietFor(t, oa, oatest.DiscordID, sent+tries)
 }
 
 func TestConcurrent_ReplicasSendAndEditEachDMOnce(t *testing.T) {
@@ -473,6 +479,13 @@ func TestAcceptance_DMsFollowLinkingUnlinkingAndThePolicy(t *testing.T) {
 	if got := verdictButtons(announcement(t, oa, bobsDiscord, ref)); len(got) != 2 {
 		t.Errorf("bob's buttons = %+v", got)
 	}
+
+	// A Policy without channel_decisions takes the buttons away, and one
+	// with it gives them back.
+	writePolicy(t, oa, "tenant.yaml", strings.Replace(aliceAndBob, "    channel_decisions: true\n", "", 1))
+	waitFor(t, func() bool { return len(verdictButtons(announcement(t, oa, bobsDiscord, ref))) == 0 })
+	writePolicy(t, oa, "tenant.yaml", aliceAndBob)
+	waitFor(t, func() bool { return len(verdictButtons(announcement(t, oa, bobsDiscord, ref))) == 2 })
 
 	// Once alice unlinks, her account can't act, so it loses its buttons.
 	linkedAccountsPage(t, oa, "alice-subject").Form("unlink-discord").Submit()

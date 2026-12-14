@@ -78,14 +78,16 @@ type Authorization struct {
 }
 
 type ChannelCursor struct {
-	Tenant string
-	Seq    int64
+	Tenant        string
+	Seq           int64
+	PolicyVersion int64
 }
 
 type ChannelHandle struct {
 	Handle            string
 	Tenant            string
 	ApprovalRequestID uuid.UUID
+	LinkedAccountID   uuid.UUID
 	Verdict           string
 	DigestVersion     int32
 	Digest            string

@@ -139,10 +139,7 @@ func (c *Channel) DirectMessage(ctx context.Context, platformUserID string, m ch
 // UpdateMessage implements channel.Channel: it replaces the message's text
 // and buttons.
 func (c *Channel) UpdateMessage(ctx context.Context, ref channel.MessageRef, m channel.Message) error {
-	var edited struct {
-		ID string `json:"id"`
-	}
-	return c.call(ctx, http.MethodPatch, "/channels/"+ref.ConversationID+"/messages/"+ref.MessageID, c.bot(), render(m), &edited)
+	return c.call(ctx, http.MethodPatch, "/channels/"+ref.ConversationID+"/messages/"+ref.MessageID, c.bot(), render(m), nil)
 }
 
 // Run implements channel.Channel. Presses arrive over the Gateway, which
@@ -221,7 +218,8 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
-// call makes one request to the REST API and decodes its answer into out.
+// call makes one request to the REST API and decodes its answer into out,
+// unless out is nil.
 func (c *Channel) call(ctx context.Context, method, path, auth string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -256,6 +254,9 @@ func (c *Channel) call(ctx context.Context, method, path, auth string, in, out a
 			return fmt.Errorf("discord: %s: %w", e.Message, channel.ErrUndeliverable)
 		}
 		return fmt.Errorf("discord: %s %s: %s (code %d: %s)", method, path, res.Status, e.Code, e.Message)
+	}
+	if out == nil {
+		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("discord: %s %s: %w", method, path, err)

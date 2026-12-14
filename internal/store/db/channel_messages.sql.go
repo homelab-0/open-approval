@@ -70,16 +70,17 @@ func (q *Queries) ActiveLinkedAccountsOf(ctx context.Context, arg ActiveLinkedAc
 }
 
 const advanceChannelCursor = `-- name: AdvanceChannelCursor :exec
-UPDATE channel_cursors SET seq = $1 WHERE tenant = $2
+UPDATE channel_cursors SET seq = $1, policy_version = $2 WHERE tenant = $3
 `
 
 type AdvanceChannelCursorParams struct {
-	Seq    int64
-	Tenant string
+	Seq           int64
+	PolicyVersion int64
+	Tenant        string
 }
 
 func (q *Queries) AdvanceChannelCursor(ctx context.Context, arg AdvanceChannelCursorParams) error {
-	_, err := q.db.Exec(ctx, advanceChannelCursor, arg.Seq, arg.Tenant)
+	_, err := q.db.Exec(ctx, advanceChannelCursor, arg.Seq, arg.PolicyVersion, arg.Tenant)
 	return err
 }
 
@@ -183,14 +184,15 @@ func (q *Queries) EventsAfter(ctx context.Context, arg EventsAfterParams) ([]Eve
 }
 
 const insertChannelHandle = `-- name: InsertChannelHandle :exec
-INSERT INTO channel_handles (handle, tenant, approval_request_id, verdict, digest_version, digest, policy_version, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO channel_handles (handle, tenant, approval_request_id, linked_account_id, verdict, digest_version, digest, policy_version, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 `
 
 type InsertChannelHandleParams struct {
 	Handle            string
 	Tenant            string
 	ApprovalRequestID uuid.UUID
+	LinkedAccountID   uuid.UUID
 	Verdict           string
 	DigestVersion     int32
 	Digest            string
@@ -203,6 +205,7 @@ func (q *Queries) InsertChannelHandle(ctx context.Context, arg InsertChannelHand
 		arg.Handle,
 		arg.Tenant,
 		arg.ApprovalRequestID,
+		arg.LinkedAccountID,
 		arg.Verdict,
 		arg.DigestVersion,
 		arg.Digest,
@@ -213,15 +216,20 @@ func (q *Queries) InsertChannelHandle(ctx context.Context, arg InsertChannelHand
 }
 
 const lockChannelCursor = `-- name: LockChannelCursor :one
-SELECT seq FROM channel_cursors WHERE tenant = $1 FOR UPDATE SKIP LOCKED
+SELECT seq, policy_version FROM channel_cursors WHERE tenant = $1 FOR UPDATE SKIP LOCKED
 `
 
+type LockChannelCursorRow struct {
+	Seq           int64
+	PolicyVersion int64
+}
+
 // Takes a Tenant's cursor, unless another replica is reading its trail.
-func (q *Queries) LockChannelCursor(ctx context.Context, tenant string) (int64, error) {
+func (q *Queries) LockChannelCursor(ctx context.Context, tenant string) (LockChannelCursorRow, error) {
 	row := q.db.QueryRow(ctx, lockChannelCursor, tenant)
-	var seq int64
-	err := row.Scan(&seq)
-	return seq, err
+	var i LockChannelCursorRow
+	err := row.Scan(&i.Seq, &i.PolicyVersion)
+	return i, err
 }
 
 const markAccountReachable = `-- name: MarkAccountReachable :exec
@@ -300,7 +308,7 @@ const queueRequestMessage = `-- name: QueueRequestMessage :exec
 INSERT INTO channel_messages (id, tenant, kind, approval_request_id, linked_account_id, next_attempt_at, created_at)
 VALUES ($1, $2, 'request', $3, $4, $5, $5)
 ON CONFLICT (approval_request_id, linked_account_id) DO UPDATE
-SET version = channel_messages.version + 1, attempts = 0, next_attempt_at = $5
+SET version = channel_messages.version + 1
 `
 
 type QueueRequestMessageParams struct {
@@ -312,7 +320,7 @@ type QueueRequestMessageParams struct {
 }
 
 // Queues a request's message to an account, or, if it has one, asks for it
-// to be rendered again.
+// to be rendered again. A message waiting out a failure keeps waiting.
 func (q *Queries) QueueRequestMessage(ctx context.Context, arg QueueRequestMessageParams) error {
 	_, err := q.db.Exec(ctx, queueRequestMessage,
 		arg.ID,
@@ -325,34 +333,40 @@ func (q *Queries) QueueRequestMessage(ctx context.Context, arg QueueRequestMessa
 }
 
 const refreshOutcomeMessages = `-- name: RefreshOutcomeMessages :exec
-UPDATE channel_messages SET version = version + 1, attempts = 0, next_attempt_at = $1
-WHERE authorization_id = $2
+UPDATE channel_messages SET version = version + 1
+WHERE authorization_id = $1
 `
 
-type RefreshOutcomeMessagesParams struct {
-	Now             time.Time
-	AuthorizationID *uuid.UUID
-}
-
 // Asks for every message about a claim's Outcome to be rendered again.
-func (q *Queries) RefreshOutcomeMessages(ctx context.Context, arg RefreshOutcomeMessagesParams) error {
-	_, err := q.db.Exec(ctx, refreshOutcomeMessages, arg.Now, arg.AuthorizationID)
+func (q *Queries) RefreshOutcomeMessages(ctx context.Context, authorizationID *uuid.UUID) error {
+	_, err := q.db.Exec(ctx, refreshOutcomeMessages, authorizationID)
 	return err
 }
 
 const refreshRequestMessages = `-- name: RefreshRequestMessages :exec
-UPDATE channel_messages SET version = version + 1, attempts = 0, next_attempt_at = $1
-WHERE approval_request_id = $2
+UPDATE channel_messages SET version = version + 1
+WHERE approval_request_id = $1
 `
 
-type RefreshRequestMessagesParams struct {
-	Now               time.Time
-	ApprovalRequestID *uuid.UUID
+// Asks for every message about a request to be rendered again. A message
+// waiting out a failure keeps waiting.
+func (q *Queries) RefreshRequestMessages(ctx context.Context, approvalRequestID *uuid.UUID) error {
+	_, err := q.db.Exec(ctx, refreshRequestMessages, approvalRequestID)
+	return err
 }
 
-// Asks for every message about a request to be rendered again.
-func (q *Queries) RefreshRequestMessages(ctx context.Context, arg RefreshRequestMessagesParams) error {
-	_, err := q.db.Exec(ctx, refreshRequestMessages, arg.Now, arg.ApprovalRequestID)
+const retireChannelHandles = `-- name: RetireChannelHandles :exec
+DELETE FROM channel_handles WHERE approval_request_id = $1 AND linked_account_id = $2
+`
+
+type RetireChannelHandlesParams struct {
+	ApprovalRequestID uuid.UUID
+	LinkedAccountID   uuid.UUID
+}
+
+// Ends the buttons an account was sent for a request.
+func (q *Queries) RetireChannelHandles(ctx context.Context, arg RetireChannelHandlesParams) error {
+	_, err := q.db.Exec(ctx, retireChannelHandles, arg.ApprovalRequestID, arg.LinkedAccountID)
 	return err
 }
 
