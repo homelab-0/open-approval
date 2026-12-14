@@ -288,6 +288,12 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 			func(t *testing.T, env map[string]string) {
 				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": household + "\n---\nunrecognized: true\n"})
 			}, "exactly one YAML document"},
+		"only some Discord keys": {
+			func(t *testing.T, env map[string]string) { env["OA_DISCORD_CLIENT_ID"] = "1234" },
+			"set all of OA_DISCORD_CLIENT_ID, OA_DISCORD_CLIENT_SECRET and OA_DISCORD_BOT_TOKEN, or none"},
+		"unreadable Discord MFA setting": {
+			func(t *testing.T, env map[string]string) { env["OA_DISCORD_REQUIRE_MFA"] = "maybe" },
+			"OA_DISCORD_REQUIRE_MFA must be true or false"},
 		"no policy files": {
 			func(t *testing.T, env map[string]string) { env["OA_POLICY_DIR"] = t.TempDir() },
 			"no *.yaml files"},

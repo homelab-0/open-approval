@@ -39,7 +39,24 @@ type Config struct {
 	OIDC          OIDC
 	Sessions      Sessions
 	Audit         Audit
+	Discord       Discord
 }
+
+// Discord configures the Discord Channel. With no keys it is off.
+type Discord struct {
+	// ClientID and ClientSecret are the Discord application's OAuth2
+	// client, for linking.
+	ClientID     string
+	ClientSecret string
+	// BotToken is the application's bot, which sends the messages.
+	BotToken string
+	// RequireMFA refuses to link a Discord account without multi-factor
+	// authentication.
+	RequireMFA bool
+}
+
+// Enabled says whether the Discord Channel is on: its keys are set.
+func (d Discord) Enabled() bool { return d.ClientID != "" }
 
 // Audit configures the Audit Trail's copies, Anchors and retention.
 type Audit struct {
@@ -115,6 +132,12 @@ func Load(getenv func(string) string) (Config, error) {
 			IdleTimeout:     r.duration("OA_SESSION_IDLE_TIMEOUT", DefaultSessionIdle),
 			AbsoluteTimeout: r.duration("OA_SESSION_ABSOLUTE_TIMEOUT", DefaultSessionAbsolute),
 		},
+		Discord: Discord{
+			ClientID:     r.str("OA_DISCORD_CLIENT_ID", ""),
+			ClientSecret: r.secret("OA_DISCORD_CLIENT_SECRET", false),
+			BotToken:     r.secret("OA_DISCORD_BOT_TOKEN", false),
+			RequireMFA:   r.boolean("OA_DISCORD_REQUIRE_MFA", true),
+		},
 		Audit: Audit{
 			Stdout:            r.boolean("OA_AUDIT_STDOUT", false),
 			AnchorInterval:    r.duration("OA_AUDIT_ANCHOR_INTERVAL", DefaultAnchorInterval),
@@ -127,6 +150,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.OIDC.ClientID == "" {
 		r.fail("OA_OIDC_CLIENT_ID is required")
+	}
+	if d := c.Discord; (d.ClientID == "") != (d.ClientSecret == "") || (d.ClientID == "") != (d.BotToken == "") {
+		r.fail("set all of OA_DISCORD_CLIENT_ID, OA_DISCORD_CLIENT_SECRET and OA_DISCORD_BOT_TOKEN, or none")
 	}
 	if c.Sessions.IdleTimeout > c.Sessions.AbsoluteTimeout {
 		r.fail("OA_SESSION_IDLE_TIMEOUT must not exceed OA_SESSION_ABSOLUTE_TIMEOUT")

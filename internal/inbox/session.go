@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,9 @@ const (
 	cookieName = "oa_session"
 	// signInWindow is how long a sign-in may take at the issuer.
 	signInWindow = 10 * time.Minute
+	// recentAuth is how recently a Person must have authenticated at the
+	// issuer to link an account.
+	recentAuth = 15 * time.Minute
 	// issuerTimeout bounds each call to the issuer: discovery, the code
 	// exchange and fetching its keys.
 	issuerTimeout = 10 * time.Second
@@ -51,6 +55,15 @@ type viewer struct {
 	tenant    *policy.Tenant
 	person    policy.Person
 	tokenHash []byte
+	// authTime is when they last authenticated at the issuer; nil if
+	// unknown.
+	authTime *time.Time
+}
+
+// authenticatedSince says whether the viewer authenticated at the issuer at
+// or after t.
+func (v *viewer) authenticatedSince(t time.Time) bool {
+	return v.authTime != nil && !v.authTime.Before(t)
 }
 
 // identity is the OIDC side of the inbox: the deployment's one issuer,
@@ -148,18 +161,25 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	httpx.RecordRoute(r)
 	p, err := s.identity.discover(r.Context())
 	if err != nil {
-		s.Log.Warn("sign-in unavailable", "error", err.Error())
-		s.problem(w, http.StatusServiceUnavailable, "sign-in-unavailable", "Sign-in is unavailable", "The identity provider could not be reached. Try again shortly.")
+		s.signInUnavailable(w, err)
 		return
 	}
-	ctx := r.Context()
 	next := safeNext(r.URL.Query().Get("next"))
 	// Someone already signed in goes straight on: a link to /login must not
 	// be a way to sign a Person out from another site.
-	if _, ok := s.viewer(ctx, r); ok {
+	if _, ok := s.viewer(r.Context(), r); ok {
 		http.Redirect(w, r, next, http.StatusSeeOther) //nolint:gosec // safeNext allows only a local path
 		return
 	}
+	s.beginSignIn(w, r, p, next, 0)
+}
+
+// beginSignIn replaces the request's session with a sign-in in progress and
+// sends the browser to the issuer, to come back to next. A maxAge above zero
+// asks the issuer to authenticate the Person again unless they did within
+// it.
+func (s *server) beginSignIn(w http.ResponseWriter, r *http.Request, p *oidc.Provider, next string, maxAge time.Duration) {
+	ctx := r.Context()
 	now := s.Clock.Now()
 	q := db.New(s.Pool)
 	// A sign-in left unfinished, and any other ended session, is swept here,
@@ -182,7 +202,11 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setCookie(w, token)
-	to := s.identity.oauth(p).AuthCodeURL(ls.State, oidc.Nonce(ls.Nonce), oauth2.S256ChallengeOption(ls.Verifier))
+	opts := []oauth2.AuthCodeOption{oidc.Nonce(ls.Nonce), oauth2.S256ChallengeOption(ls.Verifier)}
+	if maxAge > 0 {
+		opts = append(opts, oauth2.SetAuthURLParam("max_age", strconv.Itoa(int(maxAge/time.Second))))
+	}
+	to := s.identity.oauth(p).AuthCodeURL(ls.State, opts...)
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
@@ -253,6 +277,11 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := s.Clock.Now()
+	authTime, err := authTimeOf(idt)
+	if err != nil {
+		failed("ID token: " + err.Error())
+		return
+	}
 	tenant, person, known := s.Policies.Current().PersonBySubject(idt.Issuer, idt.Subject)
 	token, hash := newSessionToken()
 	err = store.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -265,7 +294,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := q.InsertSession(ctx, db.InsertSessionParams{
 			TokenHash: hash, Issuer: &idt.Issuer, Subject: &idt.Subject,
-			CreatedAt: now, ExpiresAt: now.Add(s.Sessions.AbsoluteTimeout),
+			CreatedAt: now, ExpiresAt: now.Add(s.Sessions.AbsoluteTimeout), AuthTime: authTime,
 		}); err != nil {
 			return err
 		}
@@ -286,6 +315,33 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setCookie(w, token)
 	http.Redirect(w, r, ls.Next, http.StatusSeeOther)
+}
+
+func (s *server) signInUnavailable(w http.ResponseWriter, err error) {
+	s.Log.Warn("sign-in unavailable", "error", err.Error())
+	s.problem(w, http.StatusServiceUnavailable, "sign-in-unavailable", "Sign-in is unavailable", "The identity provider could not be reached. Try again shortly.")
+}
+
+// authTimeOf is when the ID token says the Person authenticated at the
+// issuer, or nil if it doesn't say. Issuing a token proves no recent
+// sign-in, as the issuer may have reused an old session, so a token without
+// auth_time leaves it unknown.
+func authTimeOf(idt *oidc.IDToken) (*time.Time, error) {
+	var claims struct {
+		AuthTime *json.Number `json:"auth_time"`
+	}
+	if err := idt.Claims(&claims); err != nil {
+		return nil, err
+	}
+	if claims.AuthTime == nil {
+		return nil, nil
+	}
+	secs, err := claims.AuthTime.Int64()
+	if err != nil {
+		return nil, fmt.Errorf("auth_time: %w", err)
+	}
+	t := time.Unix(secs, 0).UTC()
+	return &t, nil
 }
 
 // logout ends the session here, then at the issuer when it advertises an
@@ -359,7 +415,7 @@ func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
 	if err := db.New(s.Pool).TouchSession(ctx, db.TouchSessionParams{TokenHash: sess.TokenHash, Now: s.Clock.Now()}); err != nil {
 		s.Log.Warn("session touch failed", "error", err.Error())
 	}
-	return &viewer{tenant: tenant, person: person, tokenHash: sess.TokenHash}, true
+	return &viewer{tenant: tenant, person: person, tokenHash: sess.TokenHash, authTime: sess.AuthTime}, true
 }
 
 // signedIn wraps a page that needs a signed-in Person, sending anyone else

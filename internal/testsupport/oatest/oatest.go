@@ -23,7 +23,9 @@ import (
 
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/app"
+	"github.com/homelab-0/open-approval/internal/channel"
 	"github.com/homelab-0/open-approval/internal/clock"
+	"github.com/homelab-0/open-approval/internal/testsupport/channeltest"
 	"github.com/homelab-0/open-approval/internal/testsupport/oidctest"
 	"github.com/homelab-0/open-approval/internal/testsupport/pgtest"
 )
@@ -36,9 +38,11 @@ var Epoch = time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
 
 // Instance is a running service.
 type Instance struct {
-	t           testing.TB
-	Clock       *clock.Fake
-	Issuer      *oidctest.Issuer
+	t      testing.TB
+	Clock  *clock.Fake
+	Issuer *oidctest.Issuer
+	// Channel is the fake Channel standing in for Discord, or nil.
+	Channel     *channeltest.Fake
 	APIURL      string
 	InboxURL    string
 	MetricsURL  string
@@ -56,6 +60,7 @@ type settings struct {
 	clock      *clock.Fake
 	issuer     *oidctest.Issuer
 	issuerOpts []oidctest.Option
+	noChannel  bool
 }
 
 // Option adjusts how an Instance starts.
@@ -76,6 +81,16 @@ func WithPolicyFile(name, yaml string) Option {
 func WithDatabase(url string) Option {
 	return func(s *settings) { s.env["OA_DATABASE_URL"] = url }
 }
+
+// WithoutChannel starts the service with no Channel, as a deployment with
+// no Discord keys runs.
+func WithoutChannel() Option {
+	return func(s *settings) { s.noChannel = true }
+}
+
+// DiscordID is the Discord account the fake Channel's sign-in proves unless
+// told otherwise.
+const DiscordID = channeltest.DefaultAccount
 
 // WithIssuerOptions adjusts the test OIDC issuer.
 func WithIssuerOptions(opts ...oidctest.Option) Option {
@@ -143,7 +158,11 @@ func Start(t testing.TB, policyYAML string, opts ...Option) *Instance {
 	t.Helper()
 	fake := clock.NewFake(Epoch)
 	s := prepare(t, policyYAML, append([]Option{func(s *settings) { s.clock = fake }}, opts...)...)
-	return launch(t, s.env, fake, s.issuer)
+	var ch *channeltest.Fake
+	if !s.noChannel {
+		ch = channeltest.Start(t)
+	}
+	return launch(t, s.env, fake, s.issuer, ch)
 }
 
 // Restart stops the instance and starts the service again on the same
@@ -156,18 +175,30 @@ func (i *Instance) Restart(policyYAML string) *Instance {
 	if policyYAML != "" {
 		env["OA_POLICY_DIR"] = writePolicies(i.t, map[string]string{"tenant.yaml": policyYAML})
 	}
-	return launch(i.t, env, i.Clock, i.Issuer)
+	return launch(i.t, env, i.Clock, i.Issuer, i.Channel)
 }
 
-func launch(t testing.TB, env map[string]string, fake *clock.Fake, issuer *oidctest.Issuer) *Instance {
+// RestartWithoutChannel restarts the service like Restart, but with no
+// Channel, as when an operator removes the Discord keys.
+func (i *Instance) RestartWithoutChannel() *Instance {
+	i.t.Helper()
+	i.stop()
+	return launch(i.t, maps.Clone(i.env), i.Clock, i.Issuer, nil)
+}
+
+func launch(t testing.TB, env map[string]string, fake *clock.Fake, issuer *oidctest.Issuer, ch *channeltest.Fake) *Instance {
 	t.Helper()
 	logs, stdout := &SyncBuffer{}, &SyncBuffer{}
-	srv, err := app.Start(context.Background(), app.Options{
+	opts := app.Options{
 		Getenv: func(k string) string { return env[k] },
 		Clock:  fake,
 		Logs:   logs,
 		Stdout: stdout,
-	})
+	}
+	if ch != nil {
+		opts.Channels = []channel.Channel{ch}
+	}
+	srv, err := app.Start(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("oatest: start: %v\nlogs:\n%s", err, logs.String())
 	}
@@ -181,6 +212,7 @@ func launch(t testing.TB, env map[string]string, fake *clock.Fake, issuer *oidct
 		t:           t,
 		Clock:       fake,
 		Issuer:      issuer,
+		Channel:     ch,
 		APIURL:      "http://" + srv.APIAddr(),
 		InboxURL:    "http://" + srv.InboxAddr(),
 		MetricsURL:  "http://" + srv.MetricsAddr(),

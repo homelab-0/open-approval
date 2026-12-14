@@ -361,6 +361,38 @@ func (f *Form) Submit() *Page {
 	return f.page.b.do(http.MethodGet, action.String(), nil, "")
 }
 
+// Action is where the form submits to, resolved against its page.
+func (f *Form) Action() string {
+	f.page.b.t.Helper()
+	action, err := f.page.URL.Parse(attr(f.node, "action"))
+	if err != nil {
+		f.page.b.t.Fatal(err)
+	}
+	return action.String()
+}
+
+// SubmitUntil submits a POST form but stops following redirects when one
+// leads to path, and returns that URL, unvisited. It fails the test if no
+// redirect does.
+func (f *Form) SubmitUntil(path string) string {
+	b := f.page.b
+	b.t.Helper()
+	action := f.Action()
+	stop := *b.client
+	stop.CheckRedirect = func(r *http.Request, _ []*http.Request) error {
+		if r.URL.Path == path {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	page := b.doWith(&stop, http.MethodPost, action, f.values, f.page.Origin())
+	to, err := page.URL.Parse(page.Header.Get("Location"))
+	if err != nil || to.Path != path {
+		b.t.Fatalf("oatest: submitting %s led to %d at %s, not %s", action, page.Status, page.URL, path)
+	}
+	return to.String()
+}
+
 // Text returns the whitespace-normalized text inside n.
 func Text(n *html.Node) string {
 	var sb strings.Builder

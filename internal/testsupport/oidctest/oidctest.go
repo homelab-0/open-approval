@@ -41,10 +41,18 @@ type Issuer struct {
 	endSession  bool
 	held        map[string]chan struct{} // endpoints that stall until released
 	requests    map[string]int           // requests seen, by path
+	authorizes  []url.Values             // the query of each sign-in started
+
+	// firstAuth is when each subject first signed in, for an issuer that
+	// keeps one session and ignores max_age.
+	firstAuth  map[string]time.Time
+	ignoreAge  bool
+	noAuthTime bool
 }
 
 type grant struct {
 	subject, nonce, challenge, redirectURI string
+	authTime                               time.Time
 }
 
 // Option adjusts an Issuer.
@@ -52,6 +60,14 @@ type Option func(*Issuer)
 
 // WithoutEndSession stops the issuer from advertising an end-session endpoint.
 func WithoutEndSession() Option { return func(i *Issuer) { i.endSession = false } }
+
+// IgnoringMaxAge makes the issuer keep one session per subject and ignore a
+// client's max_age: every ID token carries the subject's first sign-in as its
+// auth_time, however long ago that was.
+func IgnoringMaxAge() Option { return func(i *Issuer) { i.ignoreAge = true } }
+
+// WithoutAuthTime makes the issuer leave auth_time out of its ID tokens.
+func WithoutAuthTime() Option { return func(i *Issuer) { i.noAuthTime = true } }
 
 // Start runs an issuer whose tokens are dated by now, and stops it when the
 // test ends.
@@ -65,6 +81,7 @@ func Start(t testing.TB, now func() time.Time, opts ...Option) *Issuer {
 		ClientID: "open-approval", ClientSecret: randomString(),
 		now: now, key: key, codes: map[string]grant{}, endSession: true,
 		held: map[string]chan struct{}{}, requests: map[string]int{},
+		firstAuth: map[string]time.Time{},
 	}
 	for _, o := range opts {
 		o(i)
@@ -141,6 +158,14 @@ func (i *Issuer) arrive(r *http.Request) {
 	}
 }
 
+// Authorizations returns the query of every sign-in started at the
+// authorization endpoint, oldest first.
+func (i *Issuer) Authorizations() []url.Values {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return append([]url.Values(nil), i.authorizes...)
+}
+
 // EndSessions returns the query of every request to the end-session endpoint.
 func (i *Issuer) EndSessions() []url.Values {
 	i.mu.Lock()
@@ -189,6 +214,9 @@ func (i *Issuer) loginForm(w http.ResponseWriter, r *http.Request) {
 	case q.Get("state") == "" || q.Get("nonce") == "":
 		http.Error(w, "state and nonce are required", http.StatusBadRequest)
 	default:
+		i.mu.Lock()
+		i.authorizes = append(i.authorizes, q)
+		i.mu.Unlock()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = loginPage.Execute(w, q)
 	}
@@ -202,7 +230,16 @@ func (i *Issuer) authorize(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
 	code := randomString()
 	i.mu.Lock()
-	i.codes[code] = grant{subject: f.Get("subject"), nonce: f.Get("nonce"), challenge: f.Get("code_challenge"), redirectURI: f.Get("redirect_uri")}
+	authTime := i.now()
+	if first, ok := i.firstAuth[f.Get("subject")]; ok && i.ignoreAge {
+		authTime = first
+	} else if !ok {
+		i.firstAuth[f.Get("subject")] = authTime
+	}
+	i.codes[code] = grant{
+		subject: f.Get("subject"), nonce: f.Get("nonce"), challenge: f.Get("code_challenge"), redirectURI: f.Get("redirect_uri"),
+		authTime: authTime,
+	}
 	i.mu.Unlock()
 	to, err := url.Parse(f.Get("redirect_uri"))
 	if err != nil {
@@ -230,6 +267,7 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	g, found := i.codes[r.PostForm.Get("code")]
 	delete(i.codes, r.PostForm.Get("code")) // codes are single use
 	iss := i.tokenIssuer
+	noAuthTime := i.noAuthTime
 	i.mu.Unlock()
 	sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
 	switch {
@@ -247,10 +285,14 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 		tokenError(w, http.StatusInternalServerError, "server_error")
 		return
 	}
+	extra := map[string]any{"nonce": g.nonce}
+	if !noAuthTime {
+		extra["auth_time"] = g.authTime.Unix()
+	}
 	idToken, err := jwt.Signed(signer).Claims(jwt.Claims{
 		Issuer: iss, Subject: g.subject, Audience: jwt.Audience{i.ClientID},
 		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(time.Hour)),
-	}).Claims(map[string]any{"nonce": g.nonce}).Serialize()
+	}).Claims(extra).Serialize()
 	if err != nil {
 		tokenError(w, http.StatusInternalServerError, "server_error")
 		return

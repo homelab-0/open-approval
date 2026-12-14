@@ -135,6 +135,25 @@ type IntegrationTenant struct {
 	BoundAt     time.Time
 }
 
+type LinkedAccount struct {
+	ID             uuid.UUID
+	Tenant         string
+	Person         string
+	Channel        string
+	PlatformUserID string
+	MfaAtLink      bool
+	LinkedAt       time.Time
+	RevokedAt      *time.Time
+}
+
+type PendingLink struct {
+	State       string
+	SessionHash []byte
+	Channel     string
+	Verifier    string
+	ExpiresAt   time.Time
+}
+
 type PolicyRejection struct {
 	Source     string
 	Hash       string
@@ -158,4 +177,5 @@ type Session struct {
 	CreatedAt  time.Time
 	LastSeenAt time.Time
 	ExpiresAt  time.Time
+	AuthTime   *time.Time
 }

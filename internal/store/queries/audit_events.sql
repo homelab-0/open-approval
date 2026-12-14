@@ -74,7 +74,7 @@ SELECT prune_audit_events(@tenant::text, @through::bigint)::bigint AS deleted;
 -- name: ActivityEvents :many
 -- A Tenant's events, newest first, before a position and narrowed by the
 -- filters given. A Person's events are those naming them as the Represented
--- User, the Reviewer or the actor.
+-- User, the Reviewer, the actor or, as for a Linked Account, its Person.
 SELECT seq, event FROM audit_events
 WHERE tenant = @tenant
   AND (sqlc.narg(before_seq)::bigint IS NULL OR seq < sqlc.narg(before_seq)::bigint)
@@ -85,6 +85,7 @@ WHERE tenant = @tenant
   AND (sqlc.narg(person)::text IS NULL
        OR event->>'represented_user' = sqlc.narg(person)::text
        OR event->>'reviewer' = sqlc.narg(person)::text
+       OR event->'data'->>'person' = sqlc.narg(person)::text
        OR (event->'actor'->>'kind' = 'person' AND event->'actor'->>'id' = sqlc.narg(person)::text))
 ORDER BY seq DESC
 LIMIT @max;
