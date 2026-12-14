@@ -3,7 +3,7 @@ name: Open Connector patch
 # The patch series in integrations/open-connector adds the hook open-approval
 # plugs into. On a change to it, it must apply to the pinned release and pass
 # upstream's own checks. Weekly, it is tried on upstream's latest release, and
-# a conflict opens an issue.
+# a conflict or a failing check opens an issue.
 
 on:
   pull_request:
@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: open-connector-${{ github.ref }}
+  group: open-connector-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -55,6 +55,7 @@ jobs:
           npm run format
           npm run typecheck
           npx vitest run --testTimeout="$TEST_TIMEOUT"
+          npx vitest run --config vitest.probe.config.ts
 
   latest:
     name: Latest release
@@ -84,37 +85,44 @@ jobs:
           integrations/open-connector/apply.sh "$RUNNER_TEMP/open-connector" "$TAG" 2> "$RUNNER_TEMP/apply.log"
           status=$?
           cat "$RUNNER_TEMP/apply.log" >&2
+          # 2 is a conflict, reported below; anything else is only this job's failure.
           echo "status=$status" >> "$GITHUB_OUTPUT"
-          # 2 is a conflict, reported below; anything else is this job's failure.
-          [ "$status" -eq 0 ] || [ "$status" -eq 2 ]
-      - name: Open an issue for the conflict
-        if: steps.apply.outputs.status == '2'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.release.outputs.tag }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          title="Open Connector patch doesn't apply to $TAG"
-          if gh issue list --state open --limit 100 --json title --jq '.[].title' | grep -Fxq "$title"; then
-            echo "An issue is already open: $title"
-          else
-            gh issue create --title "$title" --label needs-triage --body-file - <<BODY
-          The weekly check couldn't apply the Open Connector patch series to upstream's latest release, $TAG:
-
-          \`\`\`
-          $(cat "$RUNNER_TEMP/apply.log")
-          \`\`\`
-
-          The series still applies to the pinned release in \`integrations/open-connector/UPSTREAM\`. To move to $TAG, rebase the patches onto it, as \`integrations/open-connector/README.md\` describes, and update \`UPSTREAM\`.
-
-          Run: $RUN_URL
-          BODY
-          fi
-          exit 1
+          exit "$status"
       - name: Upstream's checks and tests
-        if: steps.apply.outputs.status == '0'
+        id: checks
         working-directory: ${{ runner.temp }}/open-connector
         run: |
           npm ci
           npm run typecheck
           npx vitest run --testTimeout="$TEST_TIMEOUT"
+          npx vitest run --config vitest.probe.config.ts
+      - name: Open an issue
+        if: failure() && (steps.apply.outputs.status == '2' || steps.checks.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          CONFLICT: ${{ steps.apply.outputs.status == '2' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$CONFLICT" = true ]; then
+            title="Open Connector patch doesn't apply to $TAG"
+            finding="couldn't apply the Open Connector patch series to upstream's latest release, $TAG:
+
+          \`\`\`
+          $(cat "$RUNNER_TEMP/apply.log")
+          \`\`\`"
+          else
+            title="Open Connector patch fails upstream's checks on $TAG"
+            finding="applied the Open Connector patch series to upstream's latest release, $TAG, but upstream's typecheck or tests then failed. The run's log has the failures."
+          fi
+          if gh issue list --state open --limit 100 --json title --jq '.[].title' | grep -Fxq "$title"; then
+            echo "An issue is already open: $title"
+            exit 0
+          fi
+          gh issue create --title "$title" --label needs-triage --body-file - <<BODY
+          The weekly check $finding
+
+          The series still applies to the pinned release in \`integrations/open-connector/UPSTREAM\`. To move to $TAG, rebase the patches onto it, as \`integrations/open-connector/README.md\` describes, and update \`UPSTREAM\`.
+
+          Run: $RUN_URL
+          BODY

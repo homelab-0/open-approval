@@ -19,7 +19,7 @@ no-auth connections report false.
  4 files changed, 43 insertions(+), 2 deletions(-)
 
 diff --git a/src/server/actions/action-authorization.ts b/src/server/actions/action-authorization.ts
-index 39ed5e8..2988998 100644
+index d3ab870..53881ee 100644
 --- a/src/server/actions/action-authorization.ts
 +++ b/src/server/actions/action-authorization.ts
 @@ -36,6 +36,11 @@ export interface ActionAuthorizationAction {
@@ -35,10 +35,10 @@ index 39ed5e8..2988998 100644
  
  /** An `authorizeAction` hook's answer. A declined run fails with the given code and is not dispatched. */
 diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
-index 93512c2..e91f3af 100644
+index 2138ec2..ad62da1 100644
 --- a/src/server/actions/action-runner.test.ts
 +++ b/src/server/actions/action-runner.test.ts
-@@ -592,6 +592,28 @@ describe("ActionRunner authorizeAction", () => {
+@@ -593,6 +593,28 @@ describe("ActionRunner authorizeAction", () => {
      expect(run?.result).toEqual({ ok: true, output: { received: { message: "hello" } } });
    });
  
@@ -68,7 +68,7 @@ index 93512c2..e91f3af 100644
      const execute = vi.fn(async () => ({ ok: true, output: {} }));
      const runs = new MemoryRunLogStore();
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index ed0d60a..7daf493 100644
+index c5f1560..89665c1 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -173,7 +173,10 @@ export class ActionRunner {
@@ -82,8 +82,8 @@ index ed0d60a..7daf493 100644
 +                },
                  signal: input.signal,
                };
-               const decision: ActionAuthorizationDecision = this.options.authorizeAction
-@@ -382,6 +385,17 @@ export class ActionRunner {
+               // Until the hook allows the run, nothing is authorized: a run cancelled while it decides is retryable.
+@@ -385,6 +388,17 @@ export class ActionRunner {
    }
  }
  

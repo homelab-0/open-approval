@@ -6,25 +6,26 @@ Subject: [PATCH 2/5] feat(runtime): add an onResult callback for runs cleared
 
 Embedders can pass `onResult` to `createConnectorRuntime`. ActionRunner calls
 it for every action run cleared to dispatch, whether `authorizeAction` allowed
-it or there is no hook, with the context the run was authorized under, the
-result, the failure kind, and whether the provider call was started. A run
-cancelled or failing between authorization and dispatch reports
+it or there is no hook, once the run log is written. It is given the run's
+context, the result, the failure kind, and whether the executor was started.
+A run cancelled or failing between authorization and dispatch reports
 `dispatched: false`, so a host can tell a call that never went out from one
 whose effect is unknown.
 
-The callback can't change or delay the result: it isn't awaited, and what it
-throws or rejects with is logged and dropped.
+The hook and the callback each get their own copy of the input. The callback
+can't change or delay the result: it isn't awaited, and what it throws or
+rejects with is logged and dropped.
 ---
- src/server/actions/action-authorization.ts |  18 +++-
- src/server/actions/action-runner.test.ts   | 107 ++++++++++++++++++++-
- src/server/actions/action-runner.ts        |  34 ++++++-
+ src/server/actions/action-authorization.ts |  22 +++-
+ src/server/actions/action-runner.test.ts   | 130 ++++++++++++++++++++-
+ src/server/actions/action-runner.ts        |  36 +++++-
  src/server/connect-app.ts                  |   4 +-
- src/server/connector-runtime.test.ts       |  38 +++++++-
+ src/server/connector-runtime.test.ts       |  38 +++++-
  src/server/connector-runtime.ts            |   5 +-
- 6 files changed, 197 insertions(+), 9 deletions(-)
+ 6 files changed, 226 insertions(+), 9 deletions(-)
 
 diff --git a/src/server/actions/action-authorization.ts b/src/server/actions/action-authorization.ts
-index ff1eb78..82fe1dc 100644
+index ff1eb78..670719b 100644
 --- a/src/server/actions/action-authorization.ts
 +++ b/src/server/actions/action-authorization.ts
 @@ -1,6 +1,6 @@
@@ -35,18 +36,22 @@ index ff1eb78..82fe1dc 100644
  import type { RunLogCaller } from "../storage/runtime-store.ts";
  
  /**
-@@ -43,3 +43,19 @@ export type ActionAuthorizationDecision =
+@@ -43,3 +43,23 @@ export type ActionAuthorizationDecision =
   * `{ allowed: true }`; a rejection fails the run closed.
   */
  export type AuthorizeActionHook = (context: ActionAuthorizationContext) => Promise<ActionAuthorizationDecision>;
 +
 +/** How a run that was cleared to dispatch ended. */
 +export interface ActionRunCompletion {
-+  /** The context the run was authorized under. */
++  /** The run's context, as `authorizeAction` was given it; its input is a copy of its own. */
 +  context: ActionAuthorizationContext;
++  /** When the provider answered with an HTTP error, its status is in `result.error.details.status`. */
 +  result: ExecutionResult;
 +  failureKind?: ExecutionFailureKind;
-+  /** Whether the provider call was started. A run cancelled or failing before it was not dispatched. */
++  /**
++   * Whether the executor was started. A run cancelled or failing before it was not dispatched, so it had no effect;
++   * one that was may have reached the provider even if it failed.
++   */
 +  dispatched: boolean;
 +}
 +
@@ -56,7 +61,7 @@ index ff1eb78..82fe1dc 100644
 + */
 +export type ActionResultCallback = (completion: ActionRunCompletion) => void | Promise<void>;
 diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
-index 0140aa4..93512c2 100644
+index 0140aa4..ff04965 100644
 --- a/src/server/actions/action-runner.test.ts
 +++ b/src/server/actions/action-runner.test.ts
 @@ -4,7 +4,12 @@ import type { ActionDefinition, ActionExecutor, ProviderDefinition, ResolvedCred
@@ -73,7 +78,7 @@ index 0140aa4..93512c2 100644
  
  import { afterEach, describe, expect, it, vi } from "vitest";
  import { createCatalogStore } from "../../catalog-store.ts";
-@@ -660,9 +665,108 @@ describe("ActionRunner authorizeAction", () => {
+@@ -660,9 +665,131 @@ describe("ActionRunner authorizeAction", () => {
    });
  });
  
@@ -99,6 +104,29 @@ index 0140aa4..93512c2 100644
 +      { context: contexts[0], dispatched: true, result: { ok: true, output: { message: "ok" } } },
 +    ]);
 +    expect(completions[0]?.context.executionId).toBe(run?.executionId);
++  });
++
++  it("is called once the run is recorded, and isn't shown what the hook did to its copy of the input", async () => {
++    const runs = new MemoryRunLogStore();
++    const recorded: number[] = [];
++    const inputs: unknown[] = [];
++    const runner = createRunner({
++      runs,
++      logger: createTestLogger().logger,
++      authorizeAction: async (context) => {
++        (context.input as { message: string }).message = "changed by the hook";
++        return { allowed: true };
++      },
++      onResult: (completion) => {
++        recorded.push(runs.items.length);
++        inputs.push(completion.context.input);
++      },
++    });
++
++    await runner.run({ actionId: echoAction.id, input: { message: "hello" }, caller: "http", policy: openPolicy });
++
++    expect(recorded).toEqual([1]);
++    expect(inputs).toEqual([{ message: "hello" }]);
 +  });
 +
 +  it("says a failed provider call was dispatched, and a run cancelled after authorization was not", async () => {
@@ -182,7 +210,7 @@ index 0140aa4..93512c2 100644
    runs: IRunLogStore;
    logger: Logger;
    providerLoader?: IProviderLoader;
-@@ -685,6 +789,7 @@ function createRunner(options: {
+@@ -685,6 +812,7 @@ function createRunner(options: {
      runs: options.runs,
      logger: options.logger,
      authorizeAction: options.authorizeAction,
@@ -191,7 +219,7 @@ index 0140aa4..93512c2 100644
  }
  
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index f0960d6..101641c 100644
+index f0960d6..2a4a7ad 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -12,6 +12,8 @@ import type { IRunLogStore, RunLog, RunLogCaller, RunLogListInput, RunLogPage }
@@ -240,7 +268,7 @@ index f0960d6..101641c 100644
 -              input.signal?.throwIfAborted();
 +              };
 +              const decision: ActionAuthorizationDecision = this.options.authorizeAction
-+                ? await this.authorize(context)
++                ? await this.authorize({ ...context, input: structuredClone(context.input) })
 +                : { allowed: true };
                if (!decision.allowed)
                  throw new ExecutionError(decision.code, decision.message, decision.kind ?? "forbidden");
@@ -251,20 +279,22 @@ index f0960d6..101641c 100644
              return measureExecutionPhase("providerMs", () =>
                withProviderHttpDispatchResult(
                  {
-@@ -235,6 +246,7 @@ export class ActionRunner {
-         }
-       }
+@@ -269,6 +280,9 @@ export class ActionRunner {
+       this.options.logger?.warn({ ...logContext, auditPersisted }, "run audit persistence failed");
      }
-+    if (cleared) this.complete({ context: cleared, result, failureKind, dispatched });
-     const completedAtMs = Date.now();
-     const durationMs = completedAtMs - startedAtMs;
-     const auditError = safeRunLogError(result.error);
-@@ -317,6 +329,20 @@ export class ActionRunner {
+ 
++    // After the run log, so a host can look the run up by its execution id.
++    if (cleared) this.reportResult({ context: cleared, result, failureKind, dispatched });
++
+     const completedLogContext = {
+       ...logContext,
+       remoteExecutionId,
+@@ -317,6 +331,20 @@ export class ActionRunner {
      }
    }
  
 +  /** Tells onResult how a run ended, without letting it change or delay the result. */
-+  private complete(completion: ActionRunCompletion): void {
++  private reportResult(completion: ActionRunCompletion): void {
 +    const dropped = (): void =>
 +      this.options.logger?.warn(
 +        { actionId: completion.context.action.id, executionId: completion.context.executionId },

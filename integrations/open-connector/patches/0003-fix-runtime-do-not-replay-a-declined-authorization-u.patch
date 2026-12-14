@@ -4,32 +4,85 @@ Date: Mon, 14 Dec 2026 13:18:23 -0500
 Subject: [PATCH 3/5] fix(runtime): do not replay a declined authorization
  under its Idempotency-Key
 
-A run that `authorizeAction` declined, or that failed closed because the hook
-threw, was stored like any other response and replayed for 24 hours to every
-retry with the same Idempotency-Key, so an approval granted after the first
-attempt could never be used by the retry it was granted for.
+A run that `authorizeAction` declined, that failed closed because the hook
+threw, or that was cancelled while the hook was deciding, was stored like any
+other response and replayed for 24 hours to every retry with the same
+Idempotency-Key. An approval granted after the first attempt could then never
+be used by the retry it was granted for.
 
-ActionRunner now marks such runs, and the /v1/actions route completes their
-idempotency claim with an expiry of now. Every store already deletes expired
-claims before claiming a key, so the next request with the key is authorized
-afresh, with no change to the stores. Successful and other failed responses
-are replayed as before.
+ActionRunner now marks a run nothing authorized, and the /v1/actions route
+completes its idempotency claim with an expiry of now. Every store already
+deletes expired claims before claiming a key, so the next request with the
+key is authorized afresh, with no change to the stores; a PostgreSQL probe
+pins that down. Successful and other failed responses are replayed as before.
+
+The route's action helper now takes one request object instead of seven
+positional arguments.
 ---
- src/server/actions/action-runner.ts        |  8 +-
- src/server/api/runtime-execution-routes.ts | 97 +++++++++++++---------
- src/server/connector-runtime.test.ts       | 44 +++++++++-
- 3 files changed, 108 insertions(+), 41 deletions(-)
+ src/server/actions/action-runner.test.ts      |  29 ++++
+ src/server/actions/action-runner.ts           |   7 +
+ src/server/api/runtime-execution-routes.ts    | 127 +++++++++---------
+ src/server/connector-runtime.test.ts          |  44 +++++-
+ .../storage/postgres/runtime-store.probe.ts   |  21 +++
+ 5 files changed, 166 insertions(+), 62 deletions(-)
 
+diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
+index ff04965..2138ec2 100644
+--- a/src/server/actions/action-runner.test.ts
++++ b/src/server/actions/action-runner.test.ts
+@@ -6,6 +6,7 @@ import type { Logger } from "../logger.ts";
+ import type { IRunLogStore, RunLog, RunLogListInput, RunLogPage } from "../storage/runtime-store.ts";
+ import type {
+   ActionAuthorizationContext,
++  ActionAuthorizationDecision,
+   ActionResultCallback,
+   ActionRunCompletion,
+   AuthorizeActionHook,
+@@ -633,6 +634,34 @@ describe("ActionRunner authorizeAction", () => {
+     expect(JSON.stringify(run)).not.toContain("ECONNREFUSED");
+   });
+ 
++  it("leaves a run cancelled or declined before it is authorized retryable, and an allowed one not", async () => {
++    const controller = new AbortController();
++    // The second waits for an answer, as a hook waiting on a person does, until the caller goes away.
++    const answers: ((signal?: AbortSignal) => Promise<ActionAuthorizationDecision>)[] = [
++      async () => ({ allowed: false, code: "approval_pending", message: "Waiting for approval." }),
++      (signal) =>
++        new Promise((_, reject) => {
++          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
++          controller.abort();
++        }),
++      async () => ({ allowed: true }),
++    ];
++    const runner = createRunner({
++      runs: new MemoryRunLogStore(),
++      logger: createTestLogger().logger,
++      authorizeAction: (context) => answers.shift()!(context.signal),
++    });
++    const run = (signal?: AbortSignal) =>
++      runner.run({ actionId: echoAction.id, input: {}, caller: "http", policy: openPolicy, signal });
++
++    const declined = await run();
++    const cancelled = await run(controller.signal);
++    const allowed = await run();
++
++    expect(cancelled?.result).toMatchObject({ ok: false, error: { code: "execution_cancelled" } });
++    expect([declined, cancelled, allowed].map((r) => r?.authorizationDeclined)).toEqual([true, true, false]);
++  });
++
+   it("is not asked about a run that action policy or input validation rejects", async () => {
+     const authorizeAction = vi.fn(async () => ({ allowed: true as const }));
+     const catalog = createCatalogStore(
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index 101641c..e5faa24 100644
+index 2a4a7ad..ae22079 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -68,6 +68,8 @@ export interface ActionRunResult {
    retryAfter?: string;
    result: ExecutionResult;
    connection?: ConnectionSummary;
-+  /** True when `authorizeAction` declined the run or failed: a retry may be authorized afresh. */
-+  authorizationDeclined?: boolean;
++  /** True when `authorizeAction` declined the run, failed, or was cancelled before it answered: a retry may be authorized afresh. */
++  authorizationDeclined: boolean;
  }
  
  /**
@@ -41,19 +94,22 @@ index 101641c..e5faa24 100644
      if (!policy.allowed) {
        result = { ok: false, error: { code: policy.code, message: policy.message } };
      } else if (input.signal?.aborted) {
-@@ -173,8 +176,10 @@ export class ActionRunner {
+@@ -170,11 +173,14 @@ export class ActionRunner {
+                 connection: { summary: target.summary },
+                 signal: input.signal,
+               };
++              // Until the hook allows the run, nothing is authorized: a run cancelled while it decides is retryable.
++              authorizationDeclined = this.options.authorizeAction !== undefined;
                const decision: ActionAuthorizationDecision = this.options.authorizeAction
-                 ? await this.authorize(context)
+                 ? await this.authorize({ ...context, input: structuredClone(context.input) })
                  : { allowed: true };
--              if (!decision.allowed)
-+              if (!decision.allowed) {
-+                authorizationDeclined = true;
+               if (!decision.allowed)
                  throw new ExecutionError(decision.code, decision.message, decision.kind ?? "forbidden");
-+              }
++              authorizationDeclined = false;
                cleared = context;
                input.signal?.throwIfAborted();
              }
-@@ -307,6 +312,7 @@ export class ActionRunner {
+@@ -309,6 +315,7 @@ export class ActionRunner {
        auditPersisted,
        result,
        connection: connection?.summary,
@@ -62,13 +118,24 @@ index 101641c..e5faa24 100644
    }
  
 diff --git a/src/server/api/runtime-execution-routes.ts b/src/server/api/runtime-execution-routes.ts
-index f22882b..08c7b7f 100644
+index f22882b..597d140 100644
 --- a/src/server/api/runtime-execution-routes.ts
 +++ b/src/server/api/runtime-execution-routes.ts
-@@ -31,6 +31,13 @@ import {
+@@ -31,6 +31,24 @@ import {
    writeRuntimeSuccess,
  } from "./runtime-api.ts";
  
++/** One /v1/actions request, as the route runs it. */
++interface RuntimeActionRequest {
++  actionId: string;
++  input: unknown;
++  connectionName?: string;
++  connectionId?: string;
++  policy: ActionPolicySnapshot;
++  runtimeGrant?: RuntimeGrant;
++  signal?: AbortSignal;
++}
++
 +/** An action's HTTP response, and whether it may be replayed under its Idempotency-Key. */
 +interface RuntimeActionResponse {
 +  response: RuntimeActionHttpResult;
@@ -79,16 +146,32 @@ index f22882b..08c7b7f 100644
  export interface RuntimeExecutionRoutesOptions {
    catalog: CatalogStore;
    actions: ActionRunner;
-@@ -57,7 +64,7 @@ export function createRuntimeExecutionRoutes({
-     runtimeGrant: RuntimeGrant | undefined,
-     signal: AbortSignal | undefined,
-     connectionId?: string,
+@@ -49,15 +67,15 @@ export function createRuntimeExecutionRoutes({
+ }: RuntimeExecutionRoutesOptions): Hono {
+   const app = new Hono();
+ 
+-  const executeRuntimeAction = async (
+-    actionId: string,
+-    input: unknown,
+-    connectionName: string | undefined,
+-    policy: ActionPolicySnapshot,
+-    runtimeGrant: RuntimeGrant | undefined,
+-    signal: AbortSignal | undefined,
+-    connectionId?: string,
 -  ): Promise<RuntimeActionHttpResult> => {
-+  ): Promise<RuntimeActionResponse> => {
++  const executeRuntimeAction = async ({
++    actionId,
++    input,
++    connectionName,
++    connectionId,
++    policy,
++    runtimeGrant,
++    signal,
++  }: RuntimeActionRequest): Promise<RuntimeActionResponse> => {
      try {
        const run = await actions.run({
          actionId,
-@@ -71,26 +78,32 @@ export function createRuntimeExecutionRoutes({
+@@ -71,26 +89,32 @@ export function createRuntimeExecutionRoutes({
          signal,
        });
        if (!run) {
@@ -115,7 +198,7 @@ index f22882b..08c7b7f 100644
 +          auditPersisted: run.auditPersisted,
 +          result: run.result,
 +        }),
-+        replayable: run.authorizationDeclined !== true,
++        replayable: !run.authorizationDeclined,
 +      };
      } catch (error) {
        if (error instanceof ConnectionError) {
@@ -137,10 +220,22 @@ index f22882b..08c7b7f 100644
        }
  
        throw error;
-@@ -123,15 +136,17 @@ export function createRuntimeExecutionRoutes({
+@@ -120,19 +144,17 @@ export function createRuntimeExecutionRoutes({
+         meta: { actionId },
+       });
+     }
++    const request: RuntimeActionRequest = {
++      actionId,
++      input,
++      connectionName,
++      connectionId,
++      policy,
++      runtimeGrant,
++      signal: context.req.raw.signal,
++    };
      if (!policy.evaluate(action).allowed) {
-       return writeRuntimeActionHttpResult(
-         context,
+-      return writeRuntimeActionHttpResult(
+-        context,
 -        await executeRuntimeAction(
 -          actionId,
 -          input,
@@ -150,24 +245,17 @@ index f22882b..08c7b7f 100644
 -          context.req.raw.signal,
 -          connectionId,
 -        ),
-+        (
-+          await executeRuntimeAction(
-+            actionId,
-+            input,
-+            connectionName,
-+            policy,
-+            runtimeGrant,
-+            context.req.raw.signal,
-+            connectionId,
-+          )
-+        ).response,
-       );
+-      );
++      return writeRuntimeActionHttpResult(context, (await executeRuntimeAction(request)).response);
      }
      const idempotencyKey = readIdempotencyKey(context.req.header("idempotency-key"));
-@@ -147,15 +162,17 @@ export function createRuntimeExecutionRoutes({
+     if (!idempotencyKey.ok) {
+@@ -145,18 +167,7 @@ export function createRuntimeExecutionRoutes({
+     }
+ 
      if (!idempotencyKey.key) {
-       return writeRuntimeActionHttpResult(
-         context,
+-      return writeRuntimeActionHttpResult(
+-        context,
 -        await executeRuntimeAction(
 -          actionId,
 -          input,
@@ -177,33 +265,25 @@ index f22882b..08c7b7f 100644
 -          context.req.raw.signal,
 -          connectionId,
 -        ),
-+        (
-+          await executeRuntimeAction(
-+            actionId,
-+            input,
-+            connectionName,
-+            policy,
-+            runtimeGrant,
-+            context.req.raw.signal,
-+            connectionId,
-+          )
-+        ).response,
-       );
+-      );
++      return writeRuntimeActionHttpResult(context, (await executeRuntimeAction(request)).response);
      }
  
-@@ -210,7 +227,7 @@ export function createRuntimeExecutionRoutes({
+     const now = new Date();
+@@ -210,27 +221,21 @@ export function createRuntimeExecutionRoutes({
        return writeRuntimeActionHttpResult(context, claim.response);
      }
  
 -    const result = await executeRuntimeAction(
-+    const { response, replayable } = await executeRuntimeAction(
-       actionId,
-       input,
-       connectionName,
-@@ -219,18 +236,20 @@ export function createRuntimeExecutionRoutes({
-       context.req.raw.signal,
-       connectionId,
-     );
+-      actionId,
+-      input,
+-      connectionName,
+-      policy,
+-      runtimeGrant,
+-      context.req.raw.signal,
+-      connectionId,
+-    );
++    const { response, replayable } = await executeRuntimeAction(request);
 +    const completedAt = new Date();
      const completed = await idempotency.complete({
        keyHash,
@@ -284,3 +364,35 @@ index b1a8e64..c312adc 100644
    it("serves the existing connection and action contracts under a host mount without a dashboard", async () => {
      const options = await fixture();
      vi.stubGlobal(
+diff --git a/src/server/storage/postgres/runtime-store.probe.ts b/src/server/storage/postgres/runtime-store.probe.ts
+index 5bc23e6..6036866 100644
+--- a/src/server/storage/postgres/runtime-store.probe.ts
++++ b/src/server/storage/postgres/runtime-store.probe.ts
+@@ -597,6 +597,27 @@ describe("PostgresRuntimeDatabase with PGlite", () => {
+     ).resolves.toEqual({ kind: "completed", response });
+   });
+ 
++  it("takes an idempotency key afresh once its response was completed to expire at once", async () => {
++    const claim = {
++      keyHash: "declined-key-hash",
++      requestHash: "request-hash",
++      claimId: "claim-1",
++      now: "2026-06-30T00:00:00.000Z",
++      expiresAt: "2026-06-30T01:00:00.000Z",
++    };
++    const completedAt = "2026-06-30T00:00:01.000Z";
++    await database.idempotencyStore.claim(claim);
++    await database.idempotencyStore.complete({
++      ...claim,
++      response: successResponse({ declined: true }),
++      expiresAt: completedAt,
++    });
++
++    await expect(database.idempotencyStore.claim({ ...claim, claimId: "retry", now: completedAt })).resolves.toEqual({
++      kind: "acquired",
++    });
++  });
++
+   it("stores tokens and policy and filters paginated run logs", async () => {
+     const tokens = new RuntimeTokenService(database.runtimeTokenStore);
+     await expect(database.runtimeTokenStore.hasAny()).resolves.toBe(false);

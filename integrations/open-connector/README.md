@@ -1,6 +1,6 @@
 # Open Connector patch
 
-open-approval plugs into [Open Connector](https://github.com/oomol-lab/open-connector) through a small, generic hook that runs immediately before an action is dispatched. Until upstream merges it, the hook is carried here as a patch series on a pinned upstream release, [`UPSTREAM`](UPSTREAM). The patches contain no open-approval code: the adapter that implements the hook lives elsewhere.
+[Open Connector](https://github.com/oomol-lab/open-connector) is a Tool Gateway. open-approval plugs into it through a small, generic hook that runs immediately before an action is dispatched. Until upstream merges it, the hook is carried here as a patch series on a pinned upstream release, [`UPSTREAM`](UPSTREAM). The patches contain no open-approval code: the Open Connector adapter, which implements the hook with open-approval's Integration API, is separate.
 
 Each patch is one change, meant to go upstream as its own pull request, in order:
 
@@ -8,7 +8,7 @@ Each patch is one change, meant to go upstream as its own pull request, in order
 |---|---|
 | 0001 | An opt-in `authorizeAction` hook, which `ActionRunner` asks after action policy, input validation and connection resolution, immediately before dispatch. A run it declines fails with its code and isn't dispatched. A hook that throws fails the run closed. |
 | 0002 | An `onResult` callback for every run cleared to dispatch, with the result and whether the provider call was started. |
-| 0003 | A declined authorization isn't replayed under the HTTP `Idempotency-Key`, so a retry is authorized afresh. |
+| 0003 | A run the hook declined, or that was cancelled before the hook answered, isn't replayed under the HTTP `Idempotency-Key`, so a retry is authorized afresh. |
 | 0004 | The hook is given the hash of the request's `Idempotency-Key`. |
 | 0005 | The hook's connection context says whether the provider verified the account (`providerAccountVerified`). |
 
@@ -21,9 +21,9 @@ integrations/open-connector/apply.sh /tmp/open-connector          # the pinned r
 integrations/open-connector/apply.sh /tmp/open-connector v1.12.0  # another release
 ```
 
-The script exits 2 when a patch doesn't apply, and names the patch.
+The script exits 2 when a patch doesn't apply. It names the patch and prints the conflicting hunks.
 
-CI applies the series to the pinned release whenever it changes, and runs upstream's lint, format check, typecheck and tests. Every Monday it tries upstream's latest release instead, and opens an issue if the series no longer applies.
+CI applies the series to the pinned release whenever it changes, and runs upstream's lint, format check, typecheck, tests and storage probes. Every Monday it tries upstream's latest release instead, and opens an issue if the series no longer applies, or applies but upstream's typecheck, tests or probes then fail.
 
 ## Changing it, or moving to a new release
 
@@ -33,7 +33,7 @@ CI applies the series to the pinned release whenever it changes, and runs upstre
    git -C /tmp/open-connector fetch --depth 1 origin tag v1.12.0
    git -C /tmp/open-connector rebase --onto v1.12.0 <pinned> open-approval
    ```
-2. Make changes as commits in the checkout: one commit per patch, amending the patch it belongs to. Run upstream's checks: `npm ci && npm run lint && npm run format && npm run typecheck && npx vitest run`.
+2. Make changes as commits in the checkout: one commit per patch, amending the patch it belongs to. Run upstream's checks: `npm ci && npm run lint && npm run format && npm run typecheck && npx vitest run && npx vitest run --config vitest.probe.config.ts`.
 3. Export the series over the old one, and record the release:
 
    ```sh
