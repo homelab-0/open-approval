@@ -108,4 +108,18 @@ _Avoid_: Notifier, integration (for this meaning), webhook
 A **Channel** identity bound to exactly one **Person**, so a **Decision** made in that **Channel** is attributed to that **Person**.
 _Avoid_: Discord user, chat handle
 
+### The record
+
+**Audit Trail**:
+A **Tenant**'s append-only, hash-chained record of every change, written in the same transaction as the change; log lines and the stdout copy are copies of it, never it.
+_Avoid_: Audit log, history table, event log
+
+**Anchor**:
+A **Tenant**'s chain head written to the service log every hour, so `audit verify --anchors` can tell when the event it names, or any before it, was deleted or changed.
+_Avoid_: Snapshot, chain checkpoint
+
+**Checkpoint**:
+The `retention.pruned` event a retention prune appends, naming the last event it deletes, so the **Audit Trail** verifies from its new start.
+_Avoid_: Tombstone, marker
+
 "Approval" is the informal umbrella word for this whole flow and never names a stored thing.

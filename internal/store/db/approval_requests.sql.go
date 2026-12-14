@@ -429,6 +429,36 @@ func (q *Queries) InsertApprovalRequest(ctx context.Context, arg InsertApprovalR
 	return i, err
 }
 
+const keptRequests = `-- name: KeptRequests :many
+SELECT id FROM approval_requests WHERE tenant = $1 AND id = ANY($2::uuid[])
+`
+
+type KeptRequestsParams struct {
+	Tenant string
+	Ids    []uuid.UUID
+}
+
+// Which of the requests are still stored, not yet pruned.
+func (q *Queries) KeptRequests(ctx context.Context, arg KeptRequestsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, keptRequests, arg.Tenant, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTenantPending = `-- name: ListTenantPending :many
 SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason FROM approval_requests
 WHERE tenant = $1 AND state = 'pending' AND expires_at > $2

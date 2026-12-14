@@ -15,9 +15,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -205,6 +208,8 @@ func chainHash(prev, event []byte) ([]byte, error) {
 type Report struct {
 	Tenants int
 	Events  int64
+	// Anchors counts the anchors the chains were checked against.
+	Anchors int
 }
 
 // BrokenLinkError is the first place a Tenant's chain fails to verify.
@@ -220,55 +225,129 @@ func (e *BrokenLinkError) Error() string {
 
 const verifyBatch = 1000
 
-// Verify walks every Tenant's chain from its start, recomputing each hash. It
-// returns a *BrokenLinkError for the first link that does not verify.
+// Verify walks every Tenant's chain from its start, recomputing each hash,
+// and checks it against the anchors. A chain retention pruned starts later:
+// a retention.pruned checkpoint in it must name the event just before its
+// start, and anchors from before then are skipped. It returns a *BrokenLinkError for the
+// first link that does not verify.
 //
 // The chain alone cannot show that its newest events, or a whole Tenant's,
 // were deleted: what remains is still a valid chain. Comparing against chain
-// heads anchored outside the table (ADR-0004's hourly anchor) closes that gap.
-func Verify(ctx context.Context, q *db.Queries) (Report, error) {
+// heads anchored outside the table (ADR-0004's hourly anchor) closes that
+// gap: each anchor's event must still be there, with the anchored hash.
+func Verify(ctx context.Context, q *db.Queries, anchors []Anchor) (Report, error) {
 	tenants, err := q.AuditTenants(ctx)
 	if err != nil {
 		return Report{}, err
 	}
+	anchored := map[string]map[int64][]byte{}
+	for _, a := range anchors {
+		if anchored[a.Tenant] == nil {
+			anchored[a.Tenant] = map[int64][]byte{}
+		}
+		// Replicas each log the same head; two different hashes for one
+		// position mean the chain was rewritten between them.
+		if prior, ok := anchored[a.Tenant][a.Seq]; ok && !bytes.Equal(prior, a.Hash) {
+			return Report{}, &BrokenLinkError{Tenant: a.Tenant, Seq: a.Seq, Reason: "two anchors for the event disagree on its hash"}
+		}
+		anchored[a.Tenant][a.Seq] = a.Hash
+	}
 	var rep Report
 	for _, tenant := range tenants {
-		rep.Tenants++
-		prev, want := genesis, int64(1)
-		for {
-			rows, err := q.AuditEventsAfter(ctx, db.AuditEventsAfterParams{Tenant: tenant, After: want - 1, Max: verifyBatch})
-			if err != nil {
-				return rep, err
-			}
-			for _, row := range rows {
-				broken := func(reason string) error {
-					return &BrokenLinkError{Tenant: tenant, Seq: want, Reason: reason}
-				}
-				if row.Seq != want {
-					return rep, broken(fmt.Sprintf("event missing (next stored event is seq %d)", row.Seq))
-				}
-				if !bytes.Equal(row.PrevHash, prev) {
-					return rep, broken("prev_hash does not match the previous event's hash")
-				}
-				if !matchesColumns(row) {
-					return rep, broken("the event does not match its stored columns")
-				}
-				hash, err := chainHash(prev, row.Event)
-				if err != nil {
-					return rep, broken(err.Error())
-				}
-				if !bytes.Equal(hash, row.Hash) {
-					return rep, broken("the event's content does not match its hash")
-				}
-				prev, want = row.Hash, want+1
-				rep.Events++
-			}
-			if len(rows) < verifyBatch {
-				break
-			}
+		if err := verifyChain(ctx, q, tenant, anchored[tenant], &rep); err != nil {
+			return rep, err
 		}
+		delete(anchored, tenant)
+	}
+	for _, tenant := range slices.Sorted(maps.Keys(anchored)) {
+		seq := slices.Min(slices.Collect(maps.Keys(anchored[tenant])))
+		return rep, &BrokenLinkError{Tenant: tenant, Seq: seq, Reason: "anchored, but the Tenant's chain is gone"}
 	}
 	return rep, nil
+}
+
+// verifyChain verifies one Tenant's chain and checks it against the
+// Tenant's anchors.
+func verifyChain(ctx context.Context, q *db.Queries, tenant string, anchors map[int64][]byte, rep *Report) error {
+	rep.Tenants++
+	prev, want := genesis, int64(1)
+	// A pruned chain starts later, where its checkpoint says it does.
+	var start *chainStart
+	for {
+		rows, err := q.AuditEventsAfter(ctx, db.AuditEventsAfterParams{Tenant: tenant, After: want - 1, Max: verifyBatch})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if want == 1 && row.Seq > 1 {
+				start = &chainStart{seq: row.Seq, prevHash: row.PrevHash}
+				prev, want = row.PrevHash, row.Seq
+				// Anchors from before the prune name events no longer kept.
+				maps.DeleteFunc(anchors, func(seq int64, _ []byte) bool { return seq < row.Seq })
+			}
+			broken := func(reason string) error {
+				return &BrokenLinkError{Tenant: tenant, Seq: want, Reason: reason}
+			}
+			switch {
+			case row.Seq != want:
+				return broken(fmt.Sprintf("event missing (next stored event is seq %d)", row.Seq))
+			case !bytes.Equal(row.PrevHash, prev):
+				return broken("prev_hash does not match the previous event's hash")
+			case !matchesColumns(row):
+				return broken("the event does not match its stored columns")
+			}
+			hash, err := chainHash(prev, row.Event)
+			if err != nil {
+				return broken(err.Error())
+			}
+			if !bytes.Equal(hash, row.Hash) {
+				return broken("the event's content does not match its hash")
+			}
+			if anchor, ok := anchors[row.Seq]; ok {
+				if !bytes.Equal(anchor, row.Hash) {
+					return broken("the event's hash does not match its anchor")
+				}
+				delete(anchors, row.Seq)
+				rep.Anchors++
+			}
+			if start != nil && !start.accounted {
+				start.accounted = start.checkedBy(row.Event)
+			}
+			prev, want = row.Hash, want+1
+			rep.Events++
+		}
+		if len(rows) < verifyBatch {
+			break
+		}
+	}
+	if start != nil && !start.accounted {
+		return &BrokenLinkError{Tenant: tenant, Seq: start.seq, Reason: fmt.Sprintf(
+			"the chain starts at seq %d, but no %s checkpoint accounts for the events before it", start.seq, RetentionPruned)}
+	}
+	// What is left was anchored after the newest stored event.
+	if len(anchors) > 0 {
+		seq := slices.Min(slices.Collect(maps.Keys(anchors)))
+		return &BrokenLinkError{Tenant: tenant, Seq: seq, Reason: fmt.Sprintf("anchored, but the chain ends at seq %d: events were deleted", want-1)}
+	}
+	return nil
+}
+
+// chainStart is where a pruned chain now starts.
+type chainStart struct {
+	seq       int64
+	prevHash  []byte
+	accounted bool
+}
+
+// checkedBy reports whether event is the checkpoint of the prune that left
+// the chain starting here: one naming, by its hash, the event the start
+// links to.
+func (s *chainStart) checkedBy(event []byte) bool {
+	var ev Event
+	if json.Unmarshal(event, &ev) != nil || ev.Type != RetentionPruned {
+		return false
+	}
+	return ev.Data[checkpointThroughHash] == hex.EncodeToString(s.prevHash)
 }
 
 // matchesColumns reports whether the columns stored beside an event, which

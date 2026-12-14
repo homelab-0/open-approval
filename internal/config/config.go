@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -37,6 +38,19 @@ type Config struct {
 	LogLevel      slog.Level
 	OIDC          OIDC
 	Sessions      Sessions
+	Audit         Audit
+}
+
+// Audit configures the Audit Trail's copies, Anchors and retention.
+type Audit struct {
+	// Stdout copies each event to stdout as a JSON line tagged "audit": true.
+	Stdout bool
+	// AnchorInterval is how often each Tenant's chain head is logged.
+	AnchorInterval time.Duration
+	// Retention is how long events are kept; never under MinRetention.
+	Retention time.Duration
+	// RetentionInterval is how often old events and rows are pruned.
+	RetentionInterval time.Duration
 }
 
 // OIDC is the deployment's one OpenID Connect issuer and its client.
@@ -66,7 +80,14 @@ const (
 	DefaultSweepInterval        = 30 * time.Second
 	DefaultSessionIdle          = 8 * time.Hour
 	DefaultSessionAbsolute      = 24 * time.Hour
+	DefaultAnchorInterval       = time.Hour
+	DefaultRetention            = 400 * Day
+	MinRetention                = 30 * Day
+	DefaultRetentionInterval    = 24 * time.Hour
 )
+
+// Day is 24 hours, the unit OA_AUDIT_RETENTION is usually given in.
+const Day = 24 * time.Hour
 
 // Load reads the configuration through getenv. Every problem is reported at
 // once.
@@ -93,6 +114,12 @@ func Load(getenv func(string) string) (Config, error) {
 		Sessions: Sessions{
 			IdleTimeout:     r.duration("OA_SESSION_IDLE_TIMEOUT", DefaultSessionIdle),
 			AbsoluteTimeout: r.duration("OA_SESSION_ABSOLUTE_TIMEOUT", DefaultSessionAbsolute),
+		},
+		Audit: Audit{
+			Stdout:            r.boolean("OA_AUDIT_STDOUT", false),
+			AnchorInterval:    r.duration("OA_AUDIT_ANCHOR_INTERVAL", DefaultAnchorInterval),
+			Retention:         r.retention("OA_AUDIT_RETENTION"),
+			RetentionInterval: r.duration("OA_RETENTION_INTERVAL", DefaultRetentionInterval),
 		},
 	}
 	if c.OIDC.Issuer == "" {
@@ -216,6 +243,33 @@ func (r *reader) duration(key string, def time.Duration) time.Duration {
 	if err != nil || d <= 0 {
 		r.fail("%s must be a positive duration such as 8h, got %q", key, v)
 		return def
+	}
+	return d
+}
+
+// retention reads how long audit events are kept: whole days such as 400d,
+// or a duration such as 9600h. It is never under MinRetention.
+func (r *reader) retention(key string) time.Duration {
+	v := strings.TrimSpace(r.getenv(key))
+	if v == "" {
+		return DefaultRetention
+	}
+	var d time.Duration
+	if days, ok := strings.CutSuffix(v, "d"); ok {
+		// Days past what a time.Duration holds would wrap round.
+		n, err := strconv.ParseInt(days, 10, 64)
+		if err != nil || n < 0 || n > int64(math.MaxInt64/Day) {
+			n = -1
+		}
+		d = time.Duration(n) * Day
+	} else if parsed, err := time.ParseDuration(v); err == nil {
+		d = parsed
+	} else {
+		d = -1
+	}
+	if d < MinRetention {
+		r.fail("%s must be at least 30d (days, or a duration such as 720h), got %q", key, v)
+		return DefaultRetention
 	}
 	return d
 }

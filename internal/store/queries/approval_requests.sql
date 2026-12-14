@@ -83,3 +83,7 @@ UPDATE approval_requests
 SET state = 'expired'
 WHERE id = @id AND state = 'pending' AND expires_at <= @now
 RETURNING *;
+
+-- name: KeptRequests :many
+-- Which of the requests are still stored, not yet pruned.
+SELECT id FROM approval_requests WHERE tenant = @tenant AND id = ANY(@ids::uuid[]);

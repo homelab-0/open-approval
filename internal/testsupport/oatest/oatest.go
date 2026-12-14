@@ -45,6 +45,7 @@ type Instance struct {
 	DatabaseURL string
 	PolicyDir   string
 	logs        *SyncBuffer
+	stdout      *SyncBuffer
 	env         map[string]string
 	stop        func()
 }
@@ -160,11 +161,12 @@ func (i *Instance) Restart(policyYAML string) *Instance {
 
 func launch(t testing.TB, env map[string]string, fake *clock.Fake, issuer *oidctest.Issuer) *Instance {
 	t.Helper()
-	logs := &SyncBuffer{}
+	logs, stdout := &SyncBuffer{}, &SyncBuffer{}
 	srv, err := app.Start(context.Background(), app.Options{
 		Getenv: func(k string) string { return env[k] },
 		Clock:  fake,
 		Logs:   logs,
+		Stdout: stdout,
 	})
 	if err != nil {
 		t.Fatalf("oatest: start: %v\nlogs:\n%s", err, logs.String())
@@ -185,6 +187,7 @@ func launch(t testing.TB, env map[string]string, fake *clock.Fake, issuer *oidct
 		DatabaseURL: env["OA_DATABASE_URL"],
 		PolicyDir:   env["OA_POLICY_DIR"],
 		logs:        logs,
+		stdout:      stdout,
 		env:         env,
 		stop:        stop,
 	}
@@ -192,6 +195,9 @@ func launch(t testing.TB, env map[string]string, fake *clock.Fake, issuer *oidct
 
 // Logs returns everything the service has logged so far.
 func (i *Instance) Logs() string { return i.logs.String() }
+
+// Stdout returns everything the service has written to stdout so far.
+func (i *Instance) Stdout() string { return i.stdout.String() }
 
 // Hash returns the SHA-256 hex hash of an Integration token, as Policy stores it.
 func Hash(token string) string {

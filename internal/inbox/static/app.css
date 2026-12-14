@@ -230,3 +230,9 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 
 /* Policy page */
 .document { margin: 0; padding: 16px 18px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; white-space: pre; }
+
+/* Activity filters */
+.filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 12px 16px; margin-bottom: 16px; }
+.filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+.filters input, .filters select { box-sizing: border-box; height: 30px; font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
+.pager { padding: 12px 16px; border-top: 1px solid var(--border); }

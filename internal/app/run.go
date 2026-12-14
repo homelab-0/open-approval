@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,23 +25,33 @@ Commands:
   serve            Run the service (inbox, Integration API and metrics listeners).
   migrate          Apply pending database migrations, then exit.
   token generate   Print a new Integration token and the SHA-256 hash to put in Policy.
-  audit verify     Check every Tenant's audit hash chain; exit 1 at the first broken link.
+  audit verify [--anchors FILE]
+                   Check every Tenant's audit hash chain; exit 1 at the first broken link.
+                   With --anchors, also check it against the chain heads anchored in the
+                   service log FILE ("-" for stdin), which shows deleted newest events.
 
 Configuration is read from OA_* environment variables.
 `
 
 // Run runs one command and returns the process exit code. serve runs until
 // ctx is cancelled.
-func Run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+func Run(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch {
 	case len(args) == 1 && args[0] == "serve":
-		return serve(ctx, getenv, stderr)
+		return serve(ctx, getenv, stdout, stderr)
 	case len(args) == 1 && args[0] == "migrate":
 		return migrate(ctx, getenv, stderr)
 	case len(args) == 2 && args[0] == "token" && args[1] == "generate":
 		return generateToken(stdout, stderr)
 	case len(args) == 2 && args[0] == "audit" && args[1] == "verify":
-		return verifyAudit(ctx, getenv, stdout, stderr)
+		return verifyAudit(ctx, getenv, nil, stdout, stderr)
+	case len(args) == 4 && args[0] == "audit" && args[1] == "verify" && args[2] == "--anchors":
+		anchors, err := readAnchors(args[3], stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "open-approval: audit verify: %v\n", err)
+			return 1
+		}
+		return verifyAudit(ctx, getenv, anchors, stdout, stderr)
 	case len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help"):
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -50,8 +61,8 @@ func Run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 }
 
-func serve(ctx context.Context, getenv func(string) string, stderr io.Writer) int {
-	srv, err := Start(ctx, Options{Getenv: getenv, Logs: stderr})
+func serve(ctx context.Context, getenv func(string) string, stdout, stderr io.Writer) int {
+	srv, err := Start(ctx, Options{Getenv: getenv, Logs: stderr, Stdout: stdout})
 	if err != nil {
 		fmt.Fprintf(stderr, "open-approval: %v\n", err)
 		return 1
@@ -78,9 +89,30 @@ func migrate(ctx context.Context, getenv func(string) string, stderr io.Writer) 
 	return 0
 }
 
+// readAnchors reads the anchors from a service log file, or stdin for "-".
+// readAnchors reads the anchors from the service log at path, or stdin for
+// "-". A log with none is refused: asking to check against anchors and
+// checking against none would pass what the anchors exist to catch.
+func readAnchors(path string, stdin io.Reader) ([]audit.Anchor, error) {
+	r := stdin
+	if path != "-" {
+		f, err := os.Open(path) //nolint:gosec // the operator names the log to read
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close() //nolint:errcheck // read only
+		r = f
+	}
+	anchors, err := audit.ReadAnchors(r)
+	if err == nil && len(anchors) == 0 {
+		err = fmt.Errorf("no audit anchor lines in %s", path)
+	}
+	return anchors, err
+}
+
 // verifyAudit checks the audit trail in one read-only snapshot, so appends
 // made while it runs neither break nor extend what it checks.
-func verifyAudit(ctx context.Context, getenv func(string) string, stdout, stderr io.Writer) int {
+func verifyAudit(ctx context.Context, getenv func(string) string, anchors []audit.Anchor, stdout, stderr io.Writer) int {
 	d, err := config.LoadDatabase(getenv)
 	if err != nil {
 		fmt.Fprintf(stderr, "open-approval: %v\n", err)
@@ -94,12 +126,16 @@ func verifyAudit(ctx context.Context, getenv func(string) string, stdout, stderr
 	defer conn.Close(context.Background())
 	var rep audit.Report
 	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		rep, err = audit.Verify(ctx, db.New(tx))
+		rep, err = audit.Verify(ctx, db.New(tx), anchors)
 		return err
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "open-approval: audit verify: %v\n", err)
 		return 1
+	}
+	if anchors != nil {
+		fmt.Fprintf(stdout, "ok: %d events in %d tenants, %d anchors\n", rep.Events, rep.Tenants, rep.Anchors)
+		return 0
 	}
 	fmt.Fprintf(stdout, "ok: %d events in %d tenants\n", rep.Events, rep.Tenants)
 	return 0
