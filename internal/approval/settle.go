@@ -60,7 +60,13 @@ type OutcomePage struct {
 // was unknown. One they may not settle, or that was never unknown, is
 // ErrNotFound.
 func (s *Service) Outcome(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID) (OutcomePage, error) {
-	row, err := db.New(s.pool).GetTenantClaim(ctx, db.GetTenantClaimParams{ID: id, Tenant: tenant.Slug})
+	return s.OutcomeIn(ctx, db.New(s.pool), tenant, handle, id)
+}
+
+// OutcomeIn is Outcome read through q, so that a caller in a transaction
+// needs no second connection.
+func (s *Service) OutcomeIn(ctx context.Context, q *db.Queries, tenant *policy.Tenant, handle string, id uuid.UUID) (OutcomePage, error) {
+	row, err := q.GetTenantClaim(ctx, db.GetTenantClaimParams{ID: id, Tenant: tenant.Slug})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutcomePage{}, ErrNotFound
 	}

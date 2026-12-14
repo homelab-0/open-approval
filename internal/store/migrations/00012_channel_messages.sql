@@ -29,6 +29,9 @@ CREATE TABLE channel_messages (
     version             integer     NOT NULL DEFAULT 1,
     sent_version        integer     NOT NULL DEFAULT 0,
     attempts            integer     NOT NULL DEFAULT 0,
+    -- Keys the handles of the message's buttons, so that rendering a
+    -- version again, as a retry does, gives the same buttons.
+    button_key          bytea       NOT NULL,
     next_attempt_at     timestamptz NOT NULL,
     created_at          timestamptz NOT NULL,
     UNIQUE (approval_request_id, linked_account_id),

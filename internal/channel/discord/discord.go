@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/oauth2"
 
@@ -139,6 +140,7 @@ func (c *Channel) DirectMessage(ctx context.Context, platformUserID string, m ch
 // UpdateMessage implements channel.Channel: it replaces the message's text
 // and buttons.
 func (c *Channel) UpdateMessage(ctx context.Context, ref channel.MessageRef, m channel.Message) error {
+	m.Nonce = "" // names a new message only
 	return c.call(ctx, http.MethodPatch, "/channels/"+ref.ConversationID+"/messages/"+ref.MessageID, c.bot(), render(m), nil)
 }
 
@@ -166,6 +168,10 @@ func (c *Channel) bot() string { return "Bot " + c.botToken }
 type message struct {
 	Content    string      `json:"content"`
 	Components []component `json:"components"`
+	// Nonce with EnforceNonce makes Discord return the message it already
+	// created with that nonce, within minutes, instead of a second one.
+	Nonce        string `json:"nonce,omitempty"`
+	EnforceNonce bool   `json:"enforce_nonce,omitempty"`
 	// AllowedMentions stops the text from pinging anyone.
 	AllowedMentions struct {
 		Parse []string `json:"parse"`
@@ -190,10 +196,13 @@ const (
 	styleLink    = 5
 )
 
-// render is a Message as Discord shows it: the text, and its buttons in one
-// row.
+// maxContent is the most characters Discord takes in a message's content.
+const maxContent = 2000
+
+// render is a Message as Discord shows it: the text, cut to what Discord
+// takes, and its buttons in one row.
 func render(m channel.Message) message {
-	out := message{Content: m.Text, Components: []component{}}
+	out := message{Content: fit(m.Text), Components: []component{}, Nonce: m.Nonce, EnforceNonce: m.Nonce != ""}
 	out.AllowedMentions.Parse = []string{}
 	if len(m.Buttons) == 0 {
 		return out
@@ -210,6 +219,15 @@ func render(m channel.Message) message {
 	}
 	out.Components = []component{row}
 	return out
+}
+
+// fit cuts text longer than Discord takes, marking the cut with an
+// ellipsis.
+func fit(text string) string {
+	if utf8.RuneCountInString(text) <= maxContent {
+		return text
+	}
+	return string([]rune(text)[:maxContent-1]) + "…"
 }
 
 // apiError is an error body from Discord's API.

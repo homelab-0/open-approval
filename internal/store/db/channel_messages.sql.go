@@ -85,7 +85,7 @@ func (q *Queries) AdvanceChannelCursor(ctx context.Context, arg AdvanceChannelCu
 }
 
 const claimDueMessage = `-- name: ClaimDueMessage :one
-SELECT m.id, m.seq, m.tenant, m.kind, m.approval_request_id, m.authorization_id, m.linked_account_id, m.conversation_id, m.message_id, m.version, m.sent_version, m.attempts, m.next_attempt_at, m.created_at, la.id, la.tenant, la.person, la.channel, la.platform_user_id, la.mfa_at_link, la.linked_at, la.revoked_at, la.undeliverable_since
+SELECT m.id, m.seq, m.tenant, m.kind, m.approval_request_id, m.authorization_id, m.linked_account_id, m.conversation_id, m.message_id, m.version, m.sent_version, m.attempts, m.button_key, m.next_attempt_at, m.created_at, la.id, la.tenant, la.person, la.channel, la.platform_user_id, la.mfa_at_link, la.linked_at, la.revoked_at, la.undeliverable_since
 FROM channel_messages m JOIN linked_accounts la ON la.id = m.linked_account_id
 WHERE m.sent_version < m.version AND m.next_attempt_at <= $1 AND la.channel = ANY($2::text[])
 ORDER BY m.next_attempt_at, m.seq
@@ -121,6 +121,7 @@ func (q *Queries) ClaimDueMessage(ctx context.Context, arg ClaimDueMessageParams
 		&i.ChannelMessage.Version,
 		&i.ChannelMessage.SentVersion,
 		&i.ChannelMessage.Attempts,
+		&i.ChannelMessage.ButtonKey,
 		&i.ChannelMessage.NextAttemptAt,
 		&i.ChannelMessage.CreatedAt,
 		&i.LinkedAccount.ID,
@@ -233,7 +234,7 @@ func (q *Queries) LockChannelCursor(ctx context.Context, tenant string) (LockCha
 }
 
 const markAccountReachable = `-- name: MarkAccountReachable :exec
-UPDATE linked_accounts SET undeliverable_since = NULL WHERE id = $1
+UPDATE linked_accounts SET undeliverable_since = NULL WHERE id = $1 AND undeliverable_since IS NOT NULL
 `
 
 func (q *Queries) MarkAccountReachable(ctx context.Context, id uuid.UUID) error {
@@ -279,34 +280,38 @@ func (q *Queries) MarkMessageSent(ctx context.Context, arg MarkMessageSentParams
 }
 
 const queueOutcomeMessage = `-- name: QueueOutcomeMessage :exec
-INSERT INTO channel_messages (id, tenant, kind, authorization_id, linked_account_id, next_attempt_at, created_at)
-VALUES ($1, $2, 'outcome_unknown', $3, $4, $5, $5)
+INSERT INTO channel_messages (id, tenant, kind, authorization_id, linked_account_id, button_key, next_attempt_at, created_at)
+SELECT $1, $2, 'outcome_unknown', a.id, $3, $4, $5, $5
+FROM authorizations a WHERE a.id = $6
 ON CONFLICT (authorization_id, linked_account_id) DO NOTHING
 `
 
 type QueueOutcomeMessageParams struct {
 	ID              uuid.UUID
 	Tenant          string
-	AuthorizationID *uuid.UUID
 	LinkedAccountID uuid.UUID
+	ButtonKey       []byte
 	Now             time.Time
+	AuthorizationID uuid.UUID
 }
 
-// Queues the message about a claim's unknown Outcome to an account, once.
+// Queues the message about a claim's unknown Outcome to an account, once,
+// unless retention has deleted the claim since.
 func (q *Queries) QueueOutcomeMessage(ctx context.Context, arg QueueOutcomeMessageParams) error {
 	_, err := q.db.Exec(ctx, queueOutcomeMessage,
 		arg.ID,
 		arg.Tenant,
-		arg.AuthorizationID,
 		arg.LinkedAccountID,
+		arg.ButtonKey,
 		arg.Now,
+		arg.AuthorizationID,
 	)
 	return err
 }
 
 const queueRequestMessage = `-- name: QueueRequestMessage :exec
-INSERT INTO channel_messages (id, tenant, kind, approval_request_id, linked_account_id, next_attempt_at, created_at)
-VALUES ($1, $2, 'request', $3, $4, $5, $5)
+INSERT INTO channel_messages (id, tenant, kind, approval_request_id, linked_account_id, button_key, next_attempt_at, created_at)
+VALUES ($1, $2, 'request', $3, $4, $5, $6, $6)
 ON CONFLICT (approval_request_id, linked_account_id) DO UPDATE
 SET version = channel_messages.version + 1
 `
@@ -316,6 +321,7 @@ type QueueRequestMessageParams struct {
 	Tenant            string
 	ApprovalRequestID *uuid.UUID
 	LinkedAccountID   uuid.UUID
+	ButtonKey         []byte
 	Now               time.Time
 }
 
@@ -327,6 +333,7 @@ func (q *Queries) QueueRequestMessage(ctx context.Context, arg QueueRequestMessa
 		arg.Tenant,
 		arg.ApprovalRequestID,
 		arg.LinkedAccountID,
+		arg.ButtonKey,
 		arg.Now,
 	)
 	return err

@@ -35,6 +35,7 @@ type Fake struct {
 	broken        map[string]bool
 	sent          int
 	attempts      map[string]int
+	nonces        map[string]channel.MessageRef
 	hold          chan struct{} // closed to release held messages
 	held          int           // messages waiting on hold
 }
@@ -62,7 +63,7 @@ func Start(t testing.TB) *Fake {
 	t.Helper()
 	f := &Fake{
 		next:  channel.Account{PlatformUserID: DefaultAccount, MFA: true},
-		codes: map[string]consent{}, dms: map[string][]sent{}, undeliverable: map[string]bool{}, broken: map[string]bool{}, attempts: map[string]int{},
+		codes: map[string]consent{}, dms: map[string][]sent{}, undeliverable: map[string]bool{}, broken: map[string]bool{}, attempts: map[string]int{}, nonces: map[string]channel.MessageRef{},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(f.authorize))
 	t.Cleanup(srv.Close)
@@ -202,7 +203,8 @@ func (f *Fake) Held() int {
 	return f.held
 }
 
-// DirectMessage implements channel.Channel.
+// DirectMessage implements channel.Channel. A message with a Nonce already
+// sent returns the message sent, as Discord's enforced nonces do.
 func (f *Fake) DirectMessage(ctx context.Context, platformUserID string, m channel.Message) (channel.MessageRef, error) {
 	if err := f.lockWhenReleased(ctx); err != nil {
 		return channel.MessageRef{}, err
@@ -215,9 +217,15 @@ func (f *Fake) DirectMessage(ctx context.Context, platformUserID string, m chann
 	if f.broken[platformUserID] {
 		return channel.MessageRef{}, errUnreachable
 	}
+	if ref, ok := f.nonces[m.Nonce]; ok && m.Nonce != "" {
+		return ref, nil // as Discord does, the message already sent
+	}
 	f.sent++
 	ref := channel.MessageRef{ConversationID: conversationPrefix + platformUserID, MessageID: strconv.Itoa(f.sent)}
 	f.dms[platformUserID] = append(f.dms[platformUserID], sent{ref: ref, msg: m})
+	if m.Nonce != "" {
+		f.nonces[m.Nonce] = ref
+	}
 	return ref, nil
 }
 

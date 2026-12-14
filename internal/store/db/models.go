@@ -108,6 +108,7 @@ type ChannelMessage struct {
 	Version           int32
 	SentVersion       int32
 	Attempts          int32
+	ButtonKey         []byte
 	NextAttemptAt     time.Time
 	CreatedAt         time.Time
 }

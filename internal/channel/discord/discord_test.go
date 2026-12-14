@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/homelab-0/open-approval/internal/channel"
 	"github.com/homelab-0/open-approval/internal/channel/discord"
@@ -222,6 +224,39 @@ func TestDiscord_AnEditReplacesTheMessagesTextAndButtons(t *testing.T) {
 	_ = json.Unmarshal([]byte(`{"content": "**Update a contact**\nDenied.", "allowed_mentions": {"parse": []}, "components": []}`), &want)
 	if g, w := mustJSON(got), mustJSON(want); g != w {
 		t.Errorf("edit body = %s\nwant %s", g, w)
+	}
+}
+
+func TestDiscord_AFirstSendCarriesANonceSoARetryReturnsTheSameMessage(t *testing.T) {
+	d := startDiscord(t)
+	d.answer(http.MethodPost, "/api/v10/users/@me/channels", http.StatusOK, "dm_channel.json")
+	d.answer(http.MethodPost, "/api/v10/channels/319674150115610528/messages", http.StatusOK, "message.json")
+	if _, err := d.channel().DirectMessage(context.Background(), "80351110224678912", channel.Message{Text: "hi", Nonce: "AbCdEfGhIjKlMnOpQrStUv"}); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Nonce        string `json:"nonce"`
+		EnforceNonce bool   `json:"enforce_nonce"`
+	}
+	_ = json.Unmarshal(d.sent(http.MethodPost, "/api/v10/channels/319674150115610528/messages")[0].body, &got)
+	if got.Nonce != "AbCdEfGhIjKlMnOpQrStUv" || !got.EnforceNonce {
+		t.Errorf("nonce = %+v", got)
+	}
+}
+
+func TestDiscord_TextIsCutToWhatDiscordTakes(t *testing.T) {
+	d := startDiscord(t)
+	d.answer(http.MethodPost, "/api/v10/users/@me/channels", http.StatusOK, "dm_channel.json")
+	d.answer(http.MethodPost, "/api/v10/channels/319674150115610528/messages", http.StatusOK, "message.json")
+	if _, err := d.channel().DirectMessage(context.Background(), "80351110224678912", channel.Message{Text: strings.Repeat("é", 2500)}); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Content string `json:"content"`
+	}
+	_ = json.Unmarshal(d.sent(http.MethodPost, "/api/v10/channels/319674150115610528/messages")[0].body, &got)
+	if n := utf8.RuneCountInString(got.Content); n != 2000 || !strings.HasSuffix(got.Content, "…") {
+		t.Errorf("content is %d characters, ending %q", n, got.Content[len(got.Content)-6:])
 	}
 }
 

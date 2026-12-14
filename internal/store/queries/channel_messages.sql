@@ -17,8 +17,8 @@ LIMIT @max;
 -- name: QueueRequestMessage :exec
 -- Queues a request's message to an account, or, if it has one, asks for it
 -- to be rendered again. A message waiting out a failure keeps waiting.
-INSERT INTO channel_messages (id, tenant, kind, approval_request_id, linked_account_id, next_attempt_at, created_at)
-VALUES (@id, @tenant, 'request', @approval_request_id, @linked_account_id, @now, @now)
+INSERT INTO channel_messages (id, tenant, kind, approval_request_id, linked_account_id, button_key, next_attempt_at, created_at)
+VALUES (@id, @tenant, 'request', @approval_request_id, @linked_account_id, @button_key, @now, @now)
 ON CONFLICT (approval_request_id, linked_account_id) DO UPDATE
 SET version = channel_messages.version + 1;
 
@@ -55,7 +55,7 @@ UPDATE channel_messages SET sent_version = @version, attempts = 0 WHERE id = @id
 UPDATE linked_accounts SET undeliverable_since = COALESCE(undeliverable_since, @now::timestamptz) WHERE id = @id;
 
 -- name: MarkAccountReachable :exec
-UPDATE linked_accounts SET undeliverable_since = NULL WHERE id = @id;
+UPDATE linked_accounts SET undeliverable_since = NULL WHERE id = @id AND undeliverable_since IS NOT NULL;
 
 -- name: ActiveLinkedAccountsOf :many
 SELECT * FROM linked_accounts
@@ -70,9 +70,11 @@ INSERT INTO channel_handles (handle, tenant, approval_request_id, linked_account
 VALUES (@handle, @tenant, @approval_request_id, @linked_account_id, @verdict, @digest_version, @digest, @policy_version, @created_at);
 
 -- name: QueueOutcomeMessage :exec
--- Queues the message about a claim's unknown Outcome to an account, once.
-INSERT INTO channel_messages (id, tenant, kind, authorization_id, linked_account_id, next_attempt_at, created_at)
-VALUES (@id, @tenant, 'outcome_unknown', @authorization_id, @linked_account_id, @now, @now)
+-- Queues the message about a claim's unknown Outcome to an account, once,
+-- unless retention has deleted the claim since.
+INSERT INTO channel_messages (id, tenant, kind, authorization_id, linked_account_id, button_key, next_attempt_at, created_at)
+SELECT @id, @tenant, 'outcome_unknown', a.id, @linked_account_id, @button_key, @now, @now
+FROM authorizations a WHERE a.id = @authorization_id
 ON CONFLICT (authorization_id, linked_account_id) DO NOTHING;
 
 -- name: RefreshOutcomeMessages :exec

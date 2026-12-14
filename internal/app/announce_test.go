@@ -386,6 +386,7 @@ func TestAcceptance_APersonDiscordCantReachIsToldInTheInbox(t *testing.T) {
 	accept := oa.Channel.RefuseMessagesTo(oatest.DiscordID)
 	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
 	attemptsReach(t, oa, oatest.DiscordID, sent+1)
+	waitFor(t, func() bool { return inboxPage(t, oa, "alice-subject").Has("channel-unreachable-discord") })
 	for path, page := range map[string]*oatest.Page{"/": inboxPage(t, oa, "alice-subject"), "/linked-accounts": linkedAccountsPage(t, oa, "alice-subject")} {
 		if got := page.Text("channel-unreachable-discord"); !strings.Contains(got, "Discord can't reach you") || !strings.Contains(got, "direct messages") {
 			t.Errorf("%s: the notice says %q", path, got)
@@ -496,12 +497,13 @@ func TestAcceptance_DMsFollowLinkingUnlinkingAndThePolicy(t *testing.T) {
 }
 
 func TestAcceptance_AnOutcomeSettledWhileDiscordIsDownIsNeverAnnounced(t *testing.T) {
-	oa := oatest.Start(t, household)
+	// bob reviews alice's requests, so alice hears only of the Outcome.
+	oa := oatest.Start(t, replaceRules("  - match: {action: \"fakecrm.*\"}\n    requirements:\n      - [bob]\n"))
 	linkAs(t, oa, "alice-subject", oatest.DiscordID)
 	gw := oa.Integration(gatewayToken)
-	ref := reusableRequest(t, oa, gw)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "ask", "ask"))
+	decideAs(t, oa, "bob-subject", ref, "approve", map[string]string{"shape": "named-reusable"})
 	claim := allowed(t, authorize(gw, "alice-assistant", "doubtful", "k1"))
-	quietFor(t, oa, oatest.DiscordID, 1) // the link's confirmation; the request was settled before it was announced
 	sent := oa.Channel.Attempts(oatest.DiscordID)
 
 	restore := oa.Channel.FailMessagesTo(oatest.DiscordID)
@@ -514,4 +516,95 @@ func TestAcceptance_AnOutcomeSettledWhileDiscordIsDownIsNeverAnnounced(t *testin
 	if n := len(outcomeDMs(oa, oatest.DiscordID, claim)); n != 0 {
 		t.Errorf("%d DMs about an Outcome settled before Discord came back", n)
 	}
+}
+
+func TestAcceptance_AFirstDMGoesOnlyToSomeoneStillAReviewer(t *testing.T) {
+	oa := oatest.Start(t, aliceAndBob, reloading())
+	linkAs(t, oa, "alice-subject", oatest.DiscordID)
+	linkAs(t, oa, "bob-subject", bobsDiscord)
+	sent := oa.Channel.Attempts(bobsDiscord)
+	restore := oa.Channel.FailMessagesTo(bobsDiscord)
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	attemptsReach(t, oa, bobsDiscord, sent+1)
+
+	// While bob's first DM waits to be retried, the Policy stops making him a
+	// Reviewer.
+	writePolicy(t, oa, "tenant.yaml", withRule("    channel_decisions: true\n"))
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 2 })
+	restore()
+	oa.Clock.Advance(10 * time.Minute)
+	quietFor(t, oa, bobsDiscord, sent+1)
+	if n := len(dmsAbout(oa, bobsDiscord, ref)); n != 0 {
+		t.Errorf("bob, no longer a Reviewer, got %d DMs about the request", n)
+	}
+}
+
+// failingToRecordSends makes every record of a sent message fail, as a
+// dropped database connection would after the Channel took the message,
+// until the returned func is called.
+func failingToRecordSends(t *testing.T, oa *oatest.Instance) (recover func()) {
+	t.Helper()
+	if err := oa.AsDatabaseAdmin(`
+CREATE FUNCTION test_fail_record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$;
+CREATE TRIGGER test_fail_record BEFORE UPDATE OF sent_version ON channel_messages FOR EACH ROW EXECUTE FUNCTION test_fail_record();`); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := oa.AsDatabaseAdmin(`DROP TRIGGER test_fail_record ON channel_messages; DROP FUNCTION test_fail_record();`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAcceptance_ARetryAfterTheChannelTookTheDMSendsNoSecond(t *testing.T) {
+	oa := oatest.Start(t, withRule("    channel_decisions: true\n"))
+	linkAs(t, oa, "alice-subject", oatest.DiscordID)
+	sent := oa.Channel.Attempts(oatest.DiscordID)
+	recover := failingToRecordSends(t, oa)
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	waitFor(t, func() bool { return oa.Channel.Attempts(oatest.DiscordID) >= sent+2 }) // taken, not recorded, tried again
+	recover()
+
+	// The next try is recorded, and finds the message Discord already took.
+	tried := oa.Channel.Attempts(oatest.DiscordID)
+	waitFor(t, func() bool { return oa.Channel.Attempts(oatest.DiscordID) > tried })
+	announcement(t, oa, oatest.DiscordID, ref)
+	decide(t, oa, "alice-subject", ref, "deny")
+	editedTo(t, oa, oatest.DiscordID, ref, "Denied.")
+}
+
+func TestAcceptance_AnnouncingSkipsWhatRetentionHasDeleted(t *testing.T) {
+	oa := oatest.Start(t, household, sweeping(), retaining())
+	linkAs(t, oa, "alice-subject", oatest.DiscordID)
+
+	// The deployment runs without Discord for a while, so nothing reads its
+	// trail, and retention deletes a settled Outcome's claim.
+	off := oa.RestartWithoutChannel()
+	gw := off.Integration(gatewayToken)
+	ref := reusableRequest(t, off, gw)
+	claim := allowed(t, authorize(gw, "alice-assistant", "doubtful", "k1"))
+	reportOutcome(gw, claim, "unknown", "o1")
+	settleFrom(t, off, "alice-subject", ref, claim, "executed")
+	off.Clock.Advance(100 * 24 * time.Hour)
+	waitFor(t, func() bool { return gw.Get("/v1/approval-requests/"+ref.Id.String()).Status == http.StatusNotFound })
+
+	// With Discord back, reading those events doesn't stop what follows.
+	on := oa.Restart("")
+	fresh := pendingRef(t, authorize(on.Integration(gatewayToken), "alice-assistant", "fresh", "k2"))
+	announcement(t, on, oatest.DiscordID, fresh)
+	if n := len(outcomeDMs(on, oatest.DiscordID, claim)); n != 0 {
+		t.Errorf("%d DMs about a deleted Outcome", n)
+	}
+}
+
+func TestAcceptance_AnnouncingWorksWithASingleDatabaseConnection(t *testing.T) {
+	base := oatest.Start(t, household, oatest.WithoutChannel())
+	sep := "?"
+	if strings.Contains(base.DatabaseURL, "?") {
+		sep = "&"
+	}
+	oa := oatest.Start(t, household, oatest.WithDatabase(base.DatabaseURL+sep+"pool_max_conns=1"))
+	linkAs(t, oa, "alice-subject", oatest.DiscordID)
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
+	announcement(t, oa, oatest.DiscordID, ref)
 }
