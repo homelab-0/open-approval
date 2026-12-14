@@ -491,7 +491,7 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	// Read the time only once the lock is held: waiting for it can take a while.
 	a.now = s.clock.Now()
 	// A disabled Runtime still shows which account the connection reaches.
-	if err := s.cancelOnOtherAccount(ctx, q, a); err != nil {
+	if err := s.settleStale(ctx, q, a); err != nil {
 		return nil, err
 	}
 	if !rt.Enabled {
@@ -521,15 +521,6 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 	refuse := func(code Code, detail string) error {
 		a.refusal = &Refusal{Code: code, Detail: detail, Request: a.req}
 		return nil
-	}
-	expired, err := q.ExpireDuePending(ctx, db.ExpireDuePendingParams{Integration: integ.ID, RuntimeID: rt.ID, Now: a.now})
-	if err != nil {
-		return err
-	}
-	for _, row := range expired {
-		if err := audit.Append(ctx, q, requestEvent(row, audit.ApprovalRequestExpired, a.now, audit.Actor{Kind: audit.ActorSystem, ID: "expiry"}, a.integ.Tenant)); err != nil {
-			return err
-		}
 	}
 	existing, err := q.FindPending(ctx, db.FindPendingParams{
 		Integration: integ.ID, RuntimeID: rt.ID,

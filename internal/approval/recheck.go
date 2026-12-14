@@ -17,26 +17,65 @@ import (
 // invalid.
 var rechecker = audit.Actor{Kind: audit.ActorSystem, ID: "recheck"}
 
-// cancelOnOtherAccount cancels the Integration's pending requests on the
-// attempt's connection that were asked for another provider account than
-// the Invocation shows: nothing else tells the service the account changed.
-func (s *Service) cancelOnOtherAccount(ctx context.Context, q *db.Queries, a *attempt) error {
-	rows, err := q.PendingOnConnection(ctx, db.PendingOnConnectionParams{
-		Integration: a.integ.ID, ConnectionID: a.inv.Connection.ID, Now: a.now,
-	})
+// settleStale settles the pending requests an attempt finds stale: those
+// of its Runtime past their expiry, and those on its connection that were
+// asked for another provider account than the Invocation shows, since
+// nothing else tells the service the account changed. Every request it
+// changes is locked before the first audit event, which takes the Tenant's
+// audit lock: a Decision holding one of them waits for that lock too.
+func (s *Service) settleStale(ctx context.Context, q *db.Queries, a *attempt) error {
+	expired, err := q.ExpireDuePending(ctx, db.ExpireDuePendingParams{Integration: a.integ.ID, RuntimeID: a.rt.ID, Now: a.now})
 	if err != nil {
 		return err
 	}
-	for _, row := range rows {
-		if accountOf(row.AccountVerified, row.AccountID, row.ConnectionLabel) == a.inv.Connection.account() {
-			continue
+	moved, err := s.cancelOnOtherAccount(ctx, q, a)
+	if err != nil {
+		return err
+	}
+	for _, row := range expired {
+		if err := audit.Append(ctx, q, requestEvent(row, audit.ApprovalRequestExpired, a.now, audit.Actor{Kind: audit.ActorSystem, ID: "expiry"}, a.integ.Tenant)); err != nil {
+			return err
 		}
-		event := func(typ audit.EventType) audit.Event { return requestEvent(row, typ, a.now, rechecker, a.integ.Tenant) }
-		if err := cancel(ctx, q, row, causeAccount, a.now, event); err != nil {
+	}
+	for _, row := range moved {
+		ev := requestEvent(row, audit.ApprovalRequestCancelled, a.now, rechecker, a.integ.Tenant)
+		ev.Reason = causeAccount
+		if err := audit.Append(ctx, q, ev); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// cancelOnOtherAccount cancels, without recording it, the Integration's
+// pending requests on the attempt's connection that were asked for another
+// provider account than the Invocation shows, and returns them.
+func (s *Service) cancelOnOtherAccount(ctx context.Context, q *db.Queries, a *attempt) ([]db.ApprovalRequest, error) {
+	rows, err := q.PendingOnConnection(ctx, db.PendingOnConnectionParams{
+		Integration: a.integ.ID, ConnectionID: a.inv.Connection.ID, Now: a.now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var other []uuid.UUID
+	for _, row := range rows {
+		if accountOf(row.AccountVerified, row.AccountID, row.ConnectionLabel) != a.inv.Connection.account() {
+			other = append(other, row.ID)
+		}
+	}
+	if len(other) == 0 {
+		return nil, nil
+	}
+	// Only these are locked, so Authorizations on the connection don't queue.
+	if rows, err = q.LockPendingRequests(ctx, other); err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if _, err := q.CancelRequest(ctx, db.CancelRequestParams{ID: row.ID, Reason: causeAccount, DecidedAt: a.now}); err != nil {
+			return nil, err
+		}
+	}
+	return rows, nil
 }
 
 // Why a pending request became invalid. A request is never revived: asking

@@ -94,10 +94,11 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	svc := approval.New(pool, opts.Clock, approval.Options{MaxPendingPerRuntime: cfg.MaxPendingPerRuntime, ClaimWindow: cfg.ClaimWindow})
 	policies, err := policy.NewLive(ctx, initial, policy.LiveOptions{
 		Dir: cfg.PolicyDir, DeploymentIssuer: cfg.OIDC.Issuer, Pool: pool, Clock: opts.Clock, Log: log,
-		Loaded: func(ctx context.Context, t *policy.Tenant) {
+		Loaded: func(ctx context.Context, t *policy.Tenant) error {
 			if err := svc.Recheck(ctx, t); err != nil {
-				log.Error("re-checking pending requests failed", "tenant", t.Slug, "error", err.Error())
+				return fmt.Errorf("re-checking pending requests failed: %w", err)
 			}
+			return nil
 		},
 	})
 	if err != nil {

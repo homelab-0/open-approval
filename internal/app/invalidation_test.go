@@ -1,8 +1,10 @@
 package app_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -415,5 +417,68 @@ func TestAuthorize_KeepsTheCauseWhenTheIdenticalRequestWasDenied(t *testing.T) {
 	refusedWith(t, res, "approval_denied")
 	if detail := res.Problem(t).Detail; detail == nil || !strings.Contains(*detail, "The Grant was consumed.") {
 		t.Errorf("detail = %s, want the cause", res.Body)
+	}
+}
+
+func TestPolicyReload_RetriesAReCheckThatFailed(t *testing.T) {
+	oa := oatest.Start(t, selfAndParent, reloading())
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "ask"))
+	decideAs(t, oa, "alice-subject", ref, "approve", nil)
+
+	// The approval the reload would record can't be written for now.
+	if err := oa.AsDatabaseAdmin(`ALTER TABLE audit_events ADD CONSTRAINT refuse_approved CHECK (type <> 'approval_request.approved')`); err != nil {
+		t.Fatal(err)
+	}
+	writePolicy(t, oa, "tenant.yaml", household)
+	waitFor(t, func() bool { return strings.Contains(oa.Logs(), "re-checking pending requests failed") })
+	if s := status(t, gw, ref); s.State != gen.Pending {
+		t.Fatalf("while the re-check fails: %+v", s)
+	}
+
+	// Once it can be, the next check approves it, though the Policy is unchanged.
+	if err := oa.AsDatabaseAdmin(`ALTER TABLE audit_events DROP CONSTRAINT refuse_approved`); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return status(t, gw, ref).State == gen.Approved })
+}
+
+// Acceptance: an account change cancelling several pending requests while
+// their Reviewer decides them settles each request one way or the other.
+func TestAcceptance_ConcurrentAccountChangeAndDecisionsSettleEachRequest(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	alice := oa.Browser(t)
+	alice.SignIn("alice-subject")
+	for round := range 5 {
+		var refs []*gen.ApprovalRequestRef
+		var forms []*oatest.Form
+		for i := range 4 {
+			seed := fmt.Sprintf("r%d-%d", round, i)
+			ref := pendingRef(t, gw.Post("/v1/authorizations", onAccount(seed, "Household CRM", fmt.Sprint("acct-", round), true), seed))
+			refs = append(refs, ref)
+			forms = append(forms, alice.Get(requestPath(ref)).Form("decision").Set("verdict", "approve"))
+		}
+		var wg sync.WaitGroup
+		var changed *oatest.Response
+		wg.Go(func() {
+			changed = gw.Post("/v1/authorizations", onAccount(fmt.Sprint("change-", round), "Household CRM", fmt.Sprint("acct-", round+1), true), fmt.Sprint("change-", round))
+		})
+		pages := make([]*oatest.Page, len(forms))
+		for i, f := range forms {
+			wg.Go(func() { pages[i] = f.Submit() })
+		}
+		wg.Wait()
+		if changed.Status != http.StatusForbidden {
+			t.Errorf("round %d: the Authorization showing the new account got %d: %s", round, changed.Status, changed.Body)
+		}
+		for i, p := range pages {
+			if p.Status != http.StatusOK && p.Status != http.StatusConflict {
+				t.Errorf("round %d: a Decision got %d", round, p.Status)
+			}
+			if s := status(t, gw, refs[i]); s.State != gen.Approved && s.State != gen.Cancelled {
+				t.Errorf("round %d: request %d is %s", round, i, s.State)
+			}
+		}
 	}
 }

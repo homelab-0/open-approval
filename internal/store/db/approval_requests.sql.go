@@ -413,6 +413,63 @@ func (q *Queries) ListTenantPending(ctx context.Context, arg ListTenantPendingPa
 	return items, nil
 }
 
+const lockPendingRequests = `-- name: LockPendingRequests :many
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason FROM approval_requests
+WHERE id = ANY($1::uuid[]) AND state = 'pending'
+ORDER BY id
+FOR UPDATE
+`
+
+// Locks those of the requests still pending, in one order, so that
+// cancelling several never waits on one while holding the audit lock.
+func (q *Queries) LockPendingRequests(ctx context.Context, ids []uuid.UUID) ([]ApprovalRequest, error) {
+	rows, err := q.db.Query(ctx, lockPendingRequests, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ApprovalRequest
+	for rows.Next() {
+		var i ApprovalRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tenant,
+			&i.Integration,
+			&i.RuntimeID,
+			&i.RepresentedUser,
+			&i.ConnectionID,
+			&i.ConnectionLabel,
+			&i.AccountID,
+			&i.AccountVerified,
+			&i.ActionID,
+			&i.ActionTitle,
+			&i.ActionDescription,
+			&i.DeclaredPermission,
+			&i.DeclaredScopes,
+			&i.EffectivePermission,
+			&i.Resource,
+			&i.DigestVersion,
+			&i.Digest,
+			&i.Preview,
+			&i.RequirementCount,
+			&i.State,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.DecidedAt,
+			&i.PolicyVersion,
+			&i.SuggestedShape,
+			&i.CancelReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockRuntime = `-- name: LockRuntime :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text || E'\x1f' || $2::text, 0))
 `
