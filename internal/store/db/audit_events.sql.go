@@ -23,6 +23,7 @@ WHERE tenant = $1
   AND ($7::text IS NULL
        OR event->>'represented_user' = $7::text
        OR event->>'reviewer' = $7::text
+       OR event->'data'->>'person' = $7::text
        OR (event->'actor'->>'kind' = 'person' AND event->'actor'->>'id' = $7::text))
 ORDER BY seq DESC
 LIMIT $8
@@ -46,7 +47,7 @@ type ActivityEventsRow struct {
 
 // A Tenant's events, newest first, before a position and narrowed by the
 // filters given. A Person's events are those naming them as the Represented
-// User, the Reviewer or the actor.
+// User, the Reviewer, the actor or, as for a Linked Account, its Person.
 func (q *Queries) ActivityEvents(ctx context.Context, arg ActivityEventsParams) ([]ActivityEventsRow, error) {
 	rows, err := q.db.Query(ctx, activityEvents,
 		arg.Tenant,

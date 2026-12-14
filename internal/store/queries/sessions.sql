@@ -1,6 +1,6 @@
 -- name: InsertSession :exec
-INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at)
-VALUES (@token_hash, @issuer, @subject, @login, @created_at, @created_at, @expires_at);
+INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time)
+VALUES (@token_hash, @issuer, @subject, @login, @created_at, @created_at, @expires_at, sqlc.narg(auth_time));
 
 -- name: GetSession :one
 SELECT * FROM sessions WHERE token_hash = @token_hash;

@@ -16,6 +16,7 @@ var EventTypes = []EventType{
 	DecisionRecorded, DecisionRefused, GrantIssued, GrantConsumed, GrantExpired, GrantRevoked,
 	RuntimeKillSwitch, OutcomeReported, OutcomeTimedOut, OutcomeSettled, SessionLogin,
 	SessionLoginRefused, SessionLogout, PolicyLoaded, PolicyRejected, RetentionPruned,
+	LinkedAccountLinked, LinkedAccountUnlinked, LinkedAccountRefused,
 }
 
 // Filter narrows a Tenant's events. A zero field narrows nothing.

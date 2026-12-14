@@ -57,7 +57,7 @@ func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
 }
 
 const getSession = `-- name: GetSession :one
-SELECT token_hash, issuer, subject, login, created_at, last_seen_at, expires_at FROM sessions WHERE token_hash = $1
+SELECT token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time FROM sessions WHERE token_hash = $1
 `
 
 func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (Session, error) {
@@ -71,13 +71,14 @@ func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (Session, er
 		&i.CreatedAt,
 		&i.LastSeenAt,
 		&i.ExpiresAt,
+		&i.AuthTime,
 	)
 	return i, err
 }
 
 const insertSession = `-- name: InsertSession :exec
-INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at)
-VALUES ($1, $2, $3, $4, $5, $5, $6)
+INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time)
+VALUES ($1, $2, $3, $4, $5, $5, $6, $7)
 `
 
 type InsertSessionParams struct {
@@ -87,6 +88,7 @@ type InsertSessionParams struct {
 	Login     []byte
 	CreatedAt time.Time
 	ExpiresAt time.Time
+	AuthTime  *time.Time
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) error {
@@ -97,6 +99,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.Login,
 		arg.CreatedAt,
 		arg.ExpiresAt,
+		arg.AuthTime,
 	)
 	return err
 }

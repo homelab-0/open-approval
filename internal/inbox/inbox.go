@@ -22,9 +22,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/homelab-0/open-approval/internal/approval"
+	"github.com/homelab-0/open-approval/internal/channel"
 	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/config"
 	"github.com/homelab-0/open-approval/internal/httpx"
+	"github.com/homelab-0/open-approval/internal/linking"
 	"github.com/homelab-0/open-approval/internal/policy"
 )
 
@@ -44,6 +46,9 @@ type Deps struct {
 	OIDC      config.OIDC
 	Sessions  config.Sessions
 	Log       *slog.Logger
+	// Channels are the Channels a Person may link an account on.
+	Channels []channel.Channel
+	Linking  *linking.Service
 }
 
 type server struct {
@@ -70,8 +75,17 @@ func NewHandler(d Deps) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("OA_OIDC_ISSUER: %w", err)
 	}
-	s.csp = fmt.Sprintf("default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; "+
-		"form-action 'self' %s://%s; frame-ancestors 'none'; base-uri 'none'", issuer.Scheme, issuer.Host)
+	// Starting a link redirects the form's POST on to the Channel's sign-in.
+	formTargets := []string{"'self'", issuer.Scheme + "://" + issuer.Host}
+	for _, ch := range d.Channels {
+		u, err := url.Parse(ch.LinkURL("", "", ""))
+		if err != nil {
+			return nil, fmt.Errorf("%s link URL: %w", ch.Name(), err)
+		}
+		formTargets = append(formTargets, u.Scheme+"://"+u.Host)
+	}
+	s.csp = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; " +
+		"form-action " + strings.Join(formTargets, " ") + "; frame-ancestors 'none'; base-uri 'none'"
 
 	static, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -104,6 +118,10 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /grants", s.signedIn(s.grantsPage))
 	mux.HandleFunc("POST /grants/{id}/revoke", s.signedIn(s.revoke))
 	mux.HandleFunc("POST /runtimes/{integration}/{runtime}/kill-switch", s.signedIn(s.killSwitch))
+	mux.HandleFunc("GET /linked-accounts", s.signedIn(s.linkedAccountsPage))
+	mux.HandleFunc("POST /linked-accounts/{channel}/link", s.signedIn(s.startLink))
+	mux.HandleFunc("GET /linked-accounts/{channel}/callback", s.signedIn(s.completeLink))
+	mux.HandleFunc("POST /linked-accounts/{id}/unlink", s.signedIn(s.unlink))
 	return s.headers(http.NewCrossOriginProtection().Handler(mux)), nil
 }
 
@@ -445,15 +463,16 @@ func (s *server) render(w http.ResponseWriter, page string, data any) {
 
 // layouts names the layout each page renders in.
 var layouts = map[string]string{
-	"inbox":      "shell",
-	"request":    "shell",
-	"policy":     "shell",
-	"grants":     "shell",
-	"outcome":    "shell",
-	"activity":   "shell",
-	"not-member": "solo",
-	"signed-out": "solo",
-	"problem":    "solo",
+	"inbox":           "shell",
+	"request":         "shell",
+	"policy":          "shell",
+	"grants":          "shell",
+	"outcome":         "shell",
+	"activity":        "shell",
+	"linked-accounts": "shell",
+	"not-member":      "solo",
+	"signed-out":      "solo",
+	"problem":         "solo",
 }
 
 func (s *server) parsePages() error {
@@ -469,6 +488,7 @@ func (s *server) parsePages() error {
 		"shapeLabel":  shapeLabel,
 		"service":     approval.ServiceOf,
 		"add1":        func(i int) int { return i + 1 },
+		"backLabel":   backLabel,
 	}
 	s.pages = map[string]*template.Template{}
 	for page := range layouts {
@@ -479,6 +499,20 @@ func (s *server) parsePages() error {
 		s.pages[page] = t
 	}
 	return nil
+}
+
+// backLabel names the page a refusal links back to.
+func backLabel(back string) string {
+	switch {
+	case strings.HasPrefix(back, "/grants"):
+		return "Back to Grants"
+	case strings.HasPrefix(back, "/linked-accounts"):
+		return "Back to Linked accounts"
+	case strings.HasPrefix(back, "/outcomes/"):
+		return "Back to the Outcome"
+	default:
+		return "Back to the request"
+	}
 }
 
 // until says how long until t, as "in 1 hour".

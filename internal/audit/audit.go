@@ -61,6 +61,9 @@ const (
 	SessionLogout            EventType = "session.logout"
 	PolicyLoaded             EventType = "policy.loaded"
 	PolicyRejected           EventType = "policy.rejected"
+	LinkedAccountLinked      EventType = "linked_account.linked"
+	LinkedAccountUnlinked    EventType = "linked_account.unlinked"
+	LinkedAccountRefused     EventType = "linked_account.link_refused"
 )
 
 // DeploymentChain is the chain for events that belong to no Tenant, such as

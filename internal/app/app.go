@@ -21,10 +21,13 @@ import (
 	"github.com/homelab-0/open-approval/internal/api"
 	"github.com/homelab-0/open-approval/internal/approval"
 	"github.com/homelab-0/open-approval/internal/audit"
+	"github.com/homelab-0/open-approval/internal/channel"
+	"github.com/homelab-0/open-approval/internal/channel/discord"
 	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/config"
 	"github.com/homelab-0/open-approval/internal/httpx"
 	"github.com/homelab-0/open-approval/internal/inbox"
+	"github.com/homelab-0/open-approval/internal/linking"
 	"github.com/homelab-0/open-approval/internal/logging"
 	"github.com/homelab-0/open-approval/internal/policy"
 	"github.com/homelab-0/open-approval/internal/store"
@@ -38,6 +41,9 @@ type Options struct {
 	Logs   io.Writer
 	// Stdout receives the Audit Trail's copy when OA_AUDIT_STDOUT is set.
 	Stdout io.Writer
+	// Channels, when set, are used in place of those configured, as tests
+	// use a fake one.
+	Channels []channel.Channel
 }
 
 // Server is a running open-approval service.
@@ -158,6 +164,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	inboxHandler, err := inbox.NewHandler(inbox.Deps{
 		Policies: policies, Service: svc, Pool: pool, Clock: opts.Clock,
 		PublicURL: cfg.PublicURL, OIDC: cfg.OIDC, Sessions: cfg.Sessions, Log: log,
+		Channels: channels(cfg.Discord, opts.Channels), Linking: linking.New(pool, opts.Clock, cfg.PublicURL, map[string]bool{"discord": cfg.Discord.RequireMFA}),
 	})
 	if err != nil {
 		return nil, err
@@ -257,3 +264,16 @@ func every(ctx context.Context, interval time.Duration, job func()) {
 // auditStdoutPoll is how often the Audit Trail's stdout copy looks for new
 // events.
 const auditStdoutPoll = 250 * time.Millisecond
+
+// channels are the Channels the deployment offers: those given, as in
+// tests, or else those whose keys are configured.
+func channels(d config.Discord, given []channel.Channel) []channel.Channel {
+	if given != nil {
+		return given
+	}
+	var out []channel.Channel
+	if d.Enabled() {
+		out = append(out, discord.New(discord.Config{ClientID: d.ClientID, ClientSecret: d.ClientSecret, BotToken: d.BotToken}))
+	}
+	return out
+}

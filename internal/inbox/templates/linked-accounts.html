@@ -1,0 +1,51 @@
+{{define "content"}}
+<div class="page-h"><div><h1>Linked accounts</h1><p>A linked account is yours on a Channel: what you decide there is recorded as yours.</p></div></div>
+<div class="stack">
+{{if .ReauthIgnored}}<div class="callout" id="reauth-ignored" role="alert">{{icon "shield"}}<div class="body">Your identity provider didn't sign you in again, so linking can't go on. Sign out of it, then link again.</div></div>{{end}}
+{{range .Channels}}
+<section class="card" aria-labelledby="channel-{{.Name}}-h">
+  <div class="card-h"><h2 id="channel-{{.Name}}-h">{{.Title}}</h2></div>
+  <div class="card-b">
+  {{with .Linked}}
+    <dl class="facts">
+      <dt>Account</dt><dd><code id="{{.Channel}}-account">{{.PlatformUserID}}</code></dd>
+      <dt>MFA when linked</dt><dd id="{{.Channel}}-mfa">{{if .MFA}}On{{else}}Off{{end}}</dd>
+      <dt>Linked</dt><dd class="muted">{{ago .LinkedAt}}</dd>
+    </dl>
+    <form id="unlink-{{.Channel}}" method="post" action="/linked-accounts/{{.ID}}/unlink">
+      <button class="btn btn-sm btn-danger" type="submit">Unlink</button>
+    </form>
+  {{else}}
+    <p class="small muted">Not linked. Linking needs a sign-in in the last 15 minutes, and sends a message to the account to confirm it.</p>
+    {{if eq $.Continue .Name}}<p class="small" id="continue-note">You signed in again. Continue to {{.Title}} to finish linking.</p>
+    <form id="continue-{{.Name}}" method="post" action="/linked-accounts/{{.Name}}/link">
+      <button class="btn btn-sm btn-primary" type="submit">{{icon "link"}}Continue linking {{.Title}}</button>
+    </form>{{else}}<form id="link-{{.Name}}" method="post" action="/linked-accounts/{{.Name}}/link">
+      <button class="btn btn-sm" type="submit">{{icon "link"}}Link {{.Title}}</button>
+    </form>{{end}}
+  {{end}}
+  </div>
+</section>
+{{else}}
+<div class="empty" id="no-channels"><div class="title">No Channels</div><div class="small">This deployment offers no Channel to link.</div></div>
+{{end}}
+{{if .Viewer.Admin}}{{if .Channels}}
+<section class="card" aria-labelledby="members-h">
+  <div class="card-h"><h2 id="members-h">Members' linked accounts</h2></div>
+  {{with .Members}}<table class="table" id="members">
+    <thead><tr><th>Person</th><th>Channel</th><th>Account</th><th class="hide-sm">MFA when linked</th><th></th></tr></thead>
+    <tbody>{{range .}}
+    <tr id="member-{{.Person}}-{{.Channel}}">
+      <td>{{template "avatar" .Person}} {{.Person}}</td>
+      <td>{{.ChannelTitle}}</td>
+      <td><code>{{.PlatformUserID}}</code></td>
+      <td class="hide-sm">{{if .MFA}}On{{else}}Off{{end}}</td>
+      <td><form id="unlink-member-{{.Person}}-{{.Channel}}" method="post" action="/linked-accounts/{{.ID}}/unlink">
+        <button class="btn btn-sm btn-danger" type="submit">Unlink</button>
+      </form></td>
+    </tr>{{end}}</tbody>
+  </table>{{else}}<div class="empty small" id="no-members">No other member has linked an account.</div>{{end}}
+</section>
+{{end}}{{end}}
+</div>
+{{end}}
