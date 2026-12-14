@@ -15,7 +15,7 @@
 {{with .Inbox.Unknown}}<div class="callouts" aria-label="Unknown Outcomes">{{range .}}
   <a class="callout" id="unknown-{{.AuthorizationID}}" href="/requests/{{.RequestID}}">{{icon "clock"}}<span class="body">
     <span class="t">No one knows whether this ran</span>
-    <span class="small">{{.RuntimeID}} was allowed <code>{{.ActionID}}</code>{{with .RepresentedUser}} for {{.}}{{end}} {{ago .AuthorizedAt}}. The same call is blocked until someone checks and settles it.</span>
+    <span class="small">{{.RuntimeID}} was allowed <code>{{.ActionID}}</code>{{with .RepresentedUser}} for {{.}}{{end}} {{ago .AuthorizedAt}}. Until someone checks and settles it, the same Invocation from this Runtime is refused.</span>
   </span></a>{{end}}
 </div>{{end}}
 <div class="stack">

@@ -77,7 +77,7 @@ An **Integration**'s check, immediately before dispatch, that a valid **Grant** 
 _Avoid_: Execution check, verify, redeem
 
 **Outcome**:
-What an **Integration** reports happened after an **Authorization** for a write or destructive **Invocation**: executed, not executed, or unknown. With no report within the claim window it is unknown. While an unknown **Outcome** is unsettled, the same **Invocation** from the same **Runtime** is refused; a late definitive report, or the **Represented User**, an eligible **Reviewer** or an admin, settles it.
+What an **Integration** reports happened after an **Authorization** for a write or destructive **Invocation**: executed, not executed, or unknown. With no report in time it is unknown. While an unknown **Outcome** is unsettled, the same **Invocation** from the same **Runtime** is refused; a late definitive report, or the **Represented User**, an eligible **Reviewer** or an admin, settles it.
 _Avoid_: Result, status, disposition
 
 ### Policy

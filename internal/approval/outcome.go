@@ -34,8 +34,10 @@ var claimWindow = audit.Actor{Kind: audit.ActorSystem, ID: "claim-window"}
 
 // ReportOutcome records the Outcome of one of the Integration's claims. A
 // read has no claim, so it is ErrNotFound. A claim whose window ended
-// unreported is unknown; a definitive report then settles it. Reporting
-// never restores the Grant the Invocation used.
+// unreported is unknown; a definitive report then settles it, and another
+// unknown changes nothing. Once an Outcome is definitive, reported or
+// settled, it is ErrOutcomeReported. Reporting never restores the Grant the
+// Invocation used.
 func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, id uuid.UUID, outcome Outcome) error {
 	return s.inTx(ctx, func(q *db.Queries) error {
 		claim, err := q.LockClaim(ctx, db.LockClaimParams{ID: id, Integration: integ.ID})
@@ -50,14 +52,8 @@ func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, 
 			return err
 		}
 		now := s.clock.Now()
-		if claim.Outcome == nil && !now.Before(*claim.OutcomeDueBy) {
-			timedOut, ok, err := timeOut(ctx, q, id, now, integ.Tenant)
-			if err != nil {
-				return err
-			}
-			if ok {
-				claim = timedOut
-			}
+		if claim, err = timeOutIfDue(ctx, q, claim, now, integ.Tenant); err != nil {
+			return err
 		}
 		actor := audit.Actor{Kind: audit.ActorIntegration, ID: integ.ID}
 		switch {
@@ -66,17 +62,33 @@ func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, 
 				return err
 			}
 			return audit.Append(ctx, q, outcomeEvent(claim, g, audit.OutcomeReported, now, actor, integ.Tenant, outcome))
-		case unsettled(claim) && outcome != Unknown:
+		case unsettled(claim) && outcome == Unknown:
+			return nil // still unknown: nothing new
+		case unsettled(claim):
 			return settle(ctx, q, claim, g, now, actor, integ.Tenant, outcome)
 		}
 		return ErrOutcomeReported
 	})
 }
 
-// unsettled reports whether the claim's Outcome is unknown and no one has
-// said what happened.
+// unsettled reports whether the claim's recorded Outcome is unknown and no
+// one has said what happened. A claim past its window but not yet timed out
+// counts only once timeOutIfDue has run.
 func unsettled(claim db.Authorization) bool {
 	return claim.Outcome != nil && Outcome(*claim.Outcome) == Unknown && claim.SettledAt == nil
+}
+
+// timeOutIfDue times out the locked claim if its window has ended
+// unreported, and returns it as it now stands.
+func timeOutIfDue(ctx context.Context, q *db.Queries, claim db.Authorization, now time.Time, tenant *policy.Tenant) (db.Authorization, error) {
+	if claim.Outcome != nil || now.Before(*claim.OutcomeDueBy) {
+		return claim, nil
+	}
+	timedOut, ok, err := timeOut(ctx, q, claim.ID, now, tenant)
+	if !ok {
+		return claim, err
+	}
+	return timedOut, err
 }
 
 // timeOut makes a claim's Outcome unknown once its window has ended

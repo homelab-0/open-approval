@@ -24,8 +24,8 @@ const (
 
 // Inbox is what one Person sees of their Tenant's Approval Requests.
 type Inbox struct {
-	// Unknown are the calls whose Outcome no one knows that the Person may
-	// settle, oldest first.
+	// Unknown are the Invocations whose Outcome no one knows that the Person
+	// may settle, oldest first.
 	Unknown []UnknownOutcome
 	// NeedsYou are pending requests the Person is eligible to review and has
 	// not decided yet.
@@ -191,8 +191,8 @@ type Detail struct {
 	CanDecide bool
 	// CanCancel is whether the viewer, as a Tenant admin, may cancel it.
 	CanCancel bool
-	// Unknown are the calls its Grant authorized whose Outcome no one knows;
-	// whoever sees the request may settle them.
+	// Unknown are the Invocations its Grant authorized whose Outcome no one
+	// knows, that the viewer may settle.
 	Unknown []UnknownOutcome
 	// ReviewRequirements are those of a pending request under the current
 	// Policy, in order.

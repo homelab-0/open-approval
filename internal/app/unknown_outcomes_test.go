@@ -105,7 +105,8 @@ func TestOutcome_AnUnknownReportIsNotASettlement(t *testing.T) {
 	claim := allowed(t, authorize(gw, "alice-assistant", "doubtful", "k1"))
 	reportOutcome(gw, claim, "unknown", "o1")
 
-	if res := reportOutcome(gw, claim, "unknown", "o2"); res.Status != http.StatusConflict || res.Problem(t).Code != "outcome_reported" {
+	// Unknown again is nothing new.
+	if res := reportOutcome(gw, claim, "unknown", "o2"); res.Status != http.StatusOK {
 		t.Errorf("reporting unknown twice: %d %s", res.Status, res.Body)
 	}
 	unsettled(t, authorize(gw, "alice-assistant", "doubtful", "k2"), ref)
@@ -279,6 +280,10 @@ func TestAcceptance_AClaimPastItsWindowIsUnknownBeforeTheSweepRuns(t *testing.T)
 	if !inboxPage(t, oa, "alice-subject").Has("unknown-" + claim.Id.String()) {
 		t.Errorf("no callout")
 	}
+	// The Integration doesn't know either: nothing new, but it is on record.
+	if res := reportOutcome(gw, claim, "unknown", "o1"); res.Status != http.StatusOK {
+		t.Errorf("a late unknown: %d %s", res.Status, res.Body)
+	}
 	if page := settleFrom(t, oa, "alice-subject", ref, claim, "executed"); page.Status != http.StatusOK {
 		t.Fatalf("settling: %d", page.Status)
 	}
@@ -287,4 +292,33 @@ func TestAcceptance_AClaimPastItsWindowIsUnknownBeforeTheSweepRuns(t *testing.T)
 		t.Errorf("events: %d timed out, %d settled", len(eventsOfType(events, "outcome.timed_out")), len(eventsOfType(events, "outcome.settled")))
 	}
 	allowed(t, authorize(gw, "alice-assistant", "silent", "k3"))
+}
+
+func TestSettle_EligibilityIsForTheUnknownInvocationNotTheRequest(t *testing.T) {
+	oa := oatest.Start(t, replaceRules(`  - match: {action: fakecrm.contacts.update}
+    requirements:
+      - [sam]
+  - match: {action: fakecrm.contacts.delete}
+    requirements:
+      - [represented_user]
+`))
+	gw := oa.Integration(gatewayToken)
+	// Sam, who reviews only updates, approves a lease over the whole CRM.
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "ask", "ask"))
+	decideAs(t, oa, "sam-subject", ref, "approve", map[string]string{"shape": "lease", "ceiling": "write"})
+	claim := allowed(t, authorizeAs(gw, "doubtful", "fakecrm.contacts.delete", "write", "k1"))
+	reportOutcome(gw, claim, "unknown", "o1")
+
+	// The unknown Invocation is a delete, which Sam may not review.
+	if inboxPage(t, oa, "sam-subject").Has("unknown-" + claim.Id.String()) {
+		t.Errorf("Sam is shown the unknown delete")
+	}
+	sam := oa.Browser(t)
+	sam.SignIn("sam-subject")
+	if p := sam.PostForm("/outcomes/"+claim.Id.String()+"/settle", url.Values{"outcome": {"executed"}}, oatest.PublicURL); p.Status != http.StatusNotFound {
+		t.Errorf("Sam settling the unknown delete: %d", p.Status)
+	}
+	if page := settleFrom(t, oa, "alice-subject", ref, claim, "executed"); page.Status != http.StatusOK {
+		t.Fatalf("Alice settling: %d", page.Status)
+	}
 }

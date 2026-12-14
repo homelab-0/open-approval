@@ -8,7 +8,7 @@ ALTER TABLE authorizations
     ADD COLUMN settled_by       text,
     ADD CONSTRAINT authorizations_settlement CHECK (
         (settled_at IS NULL AND settled_outcome IS NULL AND settled_by_kind IS NULL AND settled_by IS NULL)
-        OR (outcome = 'unknown' AND settled_at IS NOT NULL AND settled_outcome IS NOT NULL
+        OR (outcome IS NOT NULL AND outcome = 'unknown' AND settled_at IS NOT NULL AND settled_outcome IS NOT NULL
             AND settled_by_kind IS NOT NULL AND settled_by IS NOT NULL)
     );
 
@@ -16,7 +16,12 @@ ALTER TABLE authorizations
 CREATE INDEX authorizations_unsettled ON authorizations (integration, runtime_id, digest)
     WHERE outcome_due_by IS NOT NULL AND settled_at IS NULL AND (outcome IS NULL OR outcome = 'unknown');
 
+-- Claims awaiting a report, for the sweep to time out.
+CREATE INDEX authorizations_awaiting_outcome ON authorizations (outcome_due_by)
+    WHERE outcome IS NULL AND outcome_due_by IS NOT NULL;
+
 -- +goose Down
+DROP INDEX authorizations_awaiting_outcome;
 DROP INDEX authorizations_unsettled;
 ALTER TABLE authorizations
     DROP CONSTRAINT authorizations_settlement,

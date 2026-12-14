@@ -13,8 +13,8 @@ import (
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
-// UnknownOutcome is an authorized write that may or may not have run, until
-// someone settles it.
+// UnknownOutcome is an authorized write Invocation that may or may not have
+// run, until someone settles it.
 type UnknownOutcome struct {
 	AuthorizationID uuid.UUID
 	// RequestID and Title are the request whose Grant authorized it.
@@ -36,7 +36,7 @@ func unknownOutcomes(ctx context.Context, q *db.Queries, tenant *policy.Tenant, 
 	var out []UnknownOutcome
 	for _, row := range rows {
 		a, r := row.Authorization, row.ApprovalRequest
-		if !answersFor(tenant, r, handle) {
+		if !maySettle(tenant, a, row.Grant, handle) {
 			continue
 		}
 		out = append(out, UnknownOutcome{
@@ -48,10 +48,21 @@ func unknownOutcomes(ctx context.Context, q *db.Queries, tenant *policy.Tenant, 
 	return out, nil
 }
 
-// Settle records, for the Person, what happened in a call whose Outcome is
-// unknown: Executed or NotExecuted. It returns the request whose Grant
-// authorized the call, also with ErrOutcomeReported for one not unknown or
-// already settled. A claim the Person doesn't answer for is ErrNotFound.
+// maySettle reports whether the Person may settle the claim's unknown
+// Outcome: as the Represented User, a Reviewer eligible for the Invocation
+// it authorized under the current Policy, or a Tenant admin. That
+// Invocation may not be the one the Grant was approved for.
+func maySettle(tenant *policy.Tenant, claim db.Authorization, g db.Grant, handle string) bool {
+	return tenant.CanSee(policy.Invocation{
+		Integration: claim.Integration, Runtime: claim.RuntimeID, RepresentedUser: deref(g.RepresentedUser),
+		Connection: g.ConnectionID, Action: claim.ActionID, Permission: Permission(claim.Permission),
+	}, handle)
+}
+
+// Settle records, for the Person, what happened in an Invocation whose
+// Outcome is unknown: Executed or NotExecuted. It returns the request whose
+// Grant authorized it, also with ErrOutcomeReported for one not unknown or
+// already settled. A claim the Person may not settle is ErrNotFound.
 // Settling never restores the Grant.
 func (s *Service) Settle(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID, outcome Outcome) (request uuid.UUID, err error) {
 	if outcome != Executed && outcome != NotExecuted {
@@ -65,19 +76,14 @@ func (s *Service) Settle(ctx context.Context, tenant *policy.Tenant, handle stri
 		if err != nil {
 			return err
 		}
-		if !answersFor(tenant, row.ApprovalRequest, handle) {
+		if !maySettle(tenant, row.Authorization, row.Grant, handle) {
 			return ErrNotFound
 		}
 		request = row.ApprovalRequest.ID
-		claim, now := row.Authorization, s.clock.Now()
-		if claim.Outcome == nil && !now.Before(*claim.OutcomeDueBy) {
-			timedOut, ok, err := timeOut(ctx, q, id, now, tenant)
-			if err != nil {
-				return err
-			}
-			if ok {
-				claim = timedOut
-			}
+		now := s.clock.Now()
+		claim, err := timeOutIfDue(ctx, q, row.Authorization, now, tenant)
+		if err != nil {
+			return err
 		}
 		if !unsettled(claim) {
 			return ErrOutcomeReported

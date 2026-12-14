@@ -315,8 +315,8 @@ func (s *server) cancel(w http.ResponseWriter, r *http.Request, v *viewer) {
 	}
 }
 
-// settle records what happened in a call whose Outcome is unknown, from its
-// callout's buttons, and returns to the request page.
+// settle records what happened in an Invocation whose Outcome is unknown,
+// from its callout's buttons, and returns to the request page.
 func (s *server) settle(w http.ResponseWriter, r *http.Request, v *viewer) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
@@ -335,7 +335,7 @@ func (s *server) settle(w http.ResponseWriter, r *http.Request, v *viewer) {
 		http.Redirect(w, r, back, http.StatusSeeOther) //nolint:gosec // a local path built from a UUID
 	case errors.Is(err, approval.ErrOutcomeReported):
 		s.refused(w, http.StatusConflict, "already-settled", "This Outcome is already known",
-			"Someone settled it, or the Integration reported it, first. Nothing changed.", back)
+			"It isn't unknown: someone settled it first, or the Integration reported it. Nothing changed.", back)
 	case errors.Is(err, approval.ErrNotFound):
 		s.noSuchOutcome(w)
 	default:
