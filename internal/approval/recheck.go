@@ -33,7 +33,7 @@ func (s *Service) settleStale(ctx context.Context, q *db.Queries, a *attempt) er
 		return err
 	}
 	for _, row := range expired {
-		a.deferred = append(a.deferred, requestEvent(row, audit.ApprovalRequestExpired, a.now, expiry, a.integ.Tenant))
+		a.deferred = append(a.deferred, requestEvent(row, audit.ApprovalRequestExpired, a.now, expirer, a.integ.Tenant))
 	}
 	for _, row := range moved {
 		ev := requestEvent(row, audit.ApprovalRequestCancelled, a.now, rechecker, a.integ.Tenant)

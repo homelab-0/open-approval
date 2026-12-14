@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,7 +56,7 @@ func TestCancel_ASettledRequestIsNotPending(t *testing.T) {
 
 	for name, id := range map[string]string{"approved": approved.Id.String(), "denied": denied.Id.String(), "expired": expired.Id.String()} {
 		res := cancelAsIntegration(gw, id, "cancel-"+name)
-		if res.Status != http.StatusConflict || res.Problem(t).Code != "not_pending" {
+		if p := res.Problem(t); res.Status != http.StatusConflict || p.Code != "not_pending" || p.Detail == nil || !strings.Contains(*p.Detail, "it is "+name) {
 			t.Errorf("cancelling the %s request: %d %s", name, res.Status, res.Body)
 		}
 	}

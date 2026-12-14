@@ -1,10 +1,12 @@
 package app_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/homelab-0/open-approval/internal/api/gen"
@@ -107,6 +109,30 @@ func TestRevoke_TheRepresentedUserMayRevokeWithoutBeingAReviewer(t *testing.T) {
 	stillPending(t, authorize(gw, "bob-assistant", "after", "k"), "The Grant was revoked.")
 }
 
+func TestRevoke_AnAdminMayRevokeAnyGrantAndCutOffAnyRuntime(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	listRef := pendingRef(t, authorizeAs(gw, "list", "fakecrm.contacts.list", "read", "ask-list"))
+	decideAs(t, oa, "alice-subject", listRef, "approve", map[string]string{"shape": "named-reusable"})
+	alices := grantOf(t, gw, listRef)
+
+	// Alice, an admin, revokes one of Bob's Grants, then cuts off his
+	// Runtime once he has another.
+	first := reusableGrant(t, oa, gw, "bob-assistant", "bob-subject", "b1")
+	if page := grantsPage(t, oa, "alice-subject").Form("revoke-" + first).Submit(); page.Status != http.StatusOK || page.Has("revoke-"+first) {
+		t.Fatalf("after the admin revoked Bob's Grant: %d", page.Status)
+	}
+	second := reusableGrant(t, oa, gw, "bob-assistant", "bob-subject", "b2")
+	page := grantsPage(t, oa, "alice-subject").Form("kill-gateway-bob-assistant").Submit()
+	if page.Status != http.StatusOK || page.Has("revoke-"+second) || page.Has("kill-gateway-bob-assistant") || !page.Has("revoke-"+alices) {
+		t.Fatalf("after the admin cut off Bob's Runtime: %d", page.Status)
+	}
+	stillPending(t, authorize(gw, "bob-assistant", "after", "k"), "The Grant was revoked.")
+	if kill := eventsOfType(oa.AuditEvents(), "runtime.kill_switch"); len(kill) != 1 || kill[0]["data"].(map[string]any)["revoked"] != "1" {
+		t.Errorf("runtime.kill_switch events = %v", kill)
+	}
+}
+
 func TestAcceptance_ARevokedGrantStopsAtTheNextAuthorizationAndItsClaimStillReportsItsOutcome(t *testing.T) {
 	oa := oatest.Start(t, eitherAliceOrSam)
 	gw := oa.Integration(gatewayToken)
@@ -151,6 +177,10 @@ func TestRevoke_OnlyThoseWhoMayRevokeCan(t *testing.T) {
 		}
 		if p := b.PostForm("/runtimes/gateway/alice-assistant/kill-switch", nil, oatest.PublicURL); p.Status != http.StatusForbidden {
 			t.Errorf("%s using Alice's kill switch: %d", subject, p.Status)
+		}
+		// Nor does the answer tell them which Runtimes exist.
+		if p := b.PostForm("/runtimes/gateway/no-such-runtime/kill-switch", nil, oatest.PublicURL); p.Status != http.StatusForbidden {
+			t.Errorf("%s using an unknown Runtime's kill switch: %d", subject, p.Status)
 		}
 	}
 	allowed(t, authorize(gw, "alice-assistant", "still", "k"))
@@ -202,4 +232,39 @@ func TestKillSwitch_ARepresentedUserCanCutOffTheirOwnRuntime(t *testing.T) {
 		t.Fatalf("Bob's kill switch: %d", p.Status)
 	}
 	stillPending(t, authorize(gw, "bob-assistant", "after", "k"), "The Grant was revoked.")
+}
+
+// Acceptance: no Authorization racing a revocation uses the Grant after
+// the revocation is recorded.
+func TestAcceptance_ConcurrentAuthorizationsNeverUseAGrantAfterItsRevocation(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	grant := reusableGrant(t, oa, gw, "alice-assistant", "alice-subject", "a")
+	alice := oa.Browser(t)
+	alice.SignIn("alice-subject")
+
+	var wg sync.WaitGroup
+	for i := range 30 {
+		wg.Go(func() { authorize(gw, "alice-assistant", fmt.Sprintf("race-%d", i), fmt.Sprintf("k-%d", i)) })
+		if i == 10 {
+			wg.Go(func() {
+				if p := alice.PostForm("/grants/"+grant+"/revoke", nil, oatest.PublicURL); p.Status != http.StatusOK {
+					t.Errorf("revoking: %d", p.Status)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	revoked := false
+	for _, ev := range oa.AuditEvents() {
+		switch {
+		case ev["type"] == "grant.revoked":
+			revoked = true
+		case ev["type"] == "authorization.allowed" && revoked:
+			t.Fatalf("an Authorization used the Grant after its revocation: %v", ev)
+		}
+	}
+	if !revoked {
+		t.Fatal("the Grant was not revoked")
+	}
 }

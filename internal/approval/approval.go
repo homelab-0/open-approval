@@ -55,6 +55,10 @@ func (r *Refusal) Error() string { return string(r.Code) + ": " + r.Detail }
 // ErrNotFound means the object does not exist for this Integration.
 var ErrNotFound = errors.New("not found")
 
+// ErrNotPermitted means a Person who may see something may not do what they
+// asked to it, such as cancel a request without being an admin.
+var ErrNotPermitted = errors.New("not permitted")
+
 // State is an Approval Request's state.
 type State string
 
@@ -720,6 +724,26 @@ func requestEvent(row db.ApprovalRequest, typ audit.EventType, now time.Time, ac
 	}
 	if row.Resource != nil {
 		ev.Scope.Resource = *row.Resource
+	}
+	return ev
+}
+
+// grantEvent is the audit event of type typ about a Grant, under the
+// Tenant's Policy in force (nil when no longer loaded). Its scope is what
+// the Grant covers.
+func grantEvent(g db.Grant, typ audit.EventType, now time.Time, actor audit.Actor, tenant *policy.Tenant) audit.Event {
+	ev := audit.Event{
+		Tenant: g.Tenant, Type: typ, OccurredAt: now, Actor: actor,
+		Requester: g.RuntimeID, RepresentedUser: deref(g.RepresentedUser), Integration: g.Integration,
+		ApprovalRequestID: &g.ApprovalRequestID, GrantID: &g.ID,
+		Scope: &audit.Scope{
+			Connection: g.ConnectionID, Account: g.AccountID, Resource: deref(g.Resource),
+			Action: g.ActionPattern, Permission: g.Ceiling,
+		},
+		PolicyVersion: policyVersion(tenant),
+	}
+	if g.Digest != nil {
+		ev.Digest = &audit.Digest{Version: int(*g.DigestVersion), Value: *g.Digest}
 	}
 	return ev
 }

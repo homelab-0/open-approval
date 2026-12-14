@@ -1,5 +1,7 @@
 -- name: LockRuntime :exec
--- Serializes request creation per Runtime, so dedupe and the pending cap agree.
+-- Serializes request creation and Authorization per Runtime, so dedupe and
+-- the pending cap agree, and against revocation, so the next Authorization
+-- sees a Grant revoked.
 SELECT pg_advisory_xact_lock(hashtextextended(@integration::text || E'\x1f' || @runtime_id::text, 0));
 
 -- name: ExpireDuePending :many

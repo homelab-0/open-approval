@@ -14,14 +14,9 @@ import (
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
-// Revocation errors. A Grant the Person may not revoke is ErrNotFound.
-var (
-	// ErrGrantNotActive means the Grant was already consumed, expired or
-	// revoked.
-	ErrGrantNotActive = errors.New("grant no longer active")
-	// ErrNotPermitted means the Person may not use the Runtime's kill switch.
-	ErrNotPermitted = errors.New("not permitted")
-)
+// ErrGrantNotActive means the Grant was already consumed, expired or
+// revoked. A Grant the Person may not revoke is ErrNotFound.
+var ErrGrantNotActive = errors.New("grant no longer active")
 
 // RuntimeGrants are one Runtime's active Grants that a Person may revoke.
 type RuntimeGrants struct {
@@ -31,11 +26,11 @@ type RuntimeGrants struct {
 	RepresentedUser string
 	// CanKill is whether the Person may use the Runtime's kill switch.
 	CanKill bool
-	Grants  []GrantRow
+	Grants  []ActiveGrant
 }
 
-// GrantRow is one active Grant as the Grants page shows it.
-type GrantRow struct {
+// ActiveGrant is one active Grant as the Grants page shows it.
+type ActiveGrant struct {
 	ID            uuid.UUID
 	Card          Card
 	ActionPattern string
@@ -68,7 +63,7 @@ func (s *Service) Grants(ctx context.Context, tenant *policy.Tenant, handle stri
 			out = append(out, rg)
 		}
 		last := &out[len(out)-1]
-		last.Grants = append(last.Grants, GrantRow{
+		last.Grants = append(last.Grants, ActiveGrant{
 			ID: g.ID, Card: cardOf(Shape(g.Shape), !g.OneTime), ActionPattern: g.ActionPattern,
 			Ceiling: Permission(g.Ceiling), ExpiresAt: g.ExpiresAt, RequestID: r.ID, Title: r.ActionTitle,
 		})
@@ -83,7 +78,7 @@ func mayRevoke(tenant *policy.Tenant, g db.Grant, r db.ApprovalRequest, handle s
 		tenant.Eligible(policyInvocation(r), handle) || tenant.IsAdmin(handle)
 }
 
-// mayKill reports whether the Person may use a Runtime's kill switch: their
+// mayKill reports whether the Person may use a Runtime's Kill Switch: their
 // own Runtime, or any as an admin.
 func mayKill(tenant *policy.Tenant, integration, runtime, handle string) bool {
 	if tenant.IsAdmin(handle) {
@@ -99,10 +94,19 @@ func mayKill(tenant *policy.Tenant, integration, runtime, handle string) bool {
 // no longer active is ErrGrantNotActive.
 func (s *Service) Revoke(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID) error {
 	return s.inTx(ctx, func(q *db.Queries) error {
-		row, err := q.LockTenantGrant(ctx, db.LockTenantGrantParams{ID: id, Tenant: tenant.Slug})
+		// The Runtime's lock first, as Authorization takes it: one already
+		// running finishes with the Grant, and the next sees it revoked.
+		rt, err := q.TenantGrantRuntime(ctx, db.TenantGrantRuntimeParams{ID: id, Tenant: tenant.Slug})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
+		if err != nil {
+			return err
+		}
+		if err := q.LockRuntime(ctx, db.LockRuntimeParams(rt)); err != nil {
+			return err
+		}
+		row, err := q.LockTenantGrant(ctx, db.LockTenantGrantParams{ID: id, Tenant: tenant.Slug})
 		if err != nil {
 			return err
 		}
@@ -121,16 +125,18 @@ func (s *Service) Revoke(ctx context.Context, tenant *policy.Tenant, handle stri
 	})
 }
 
-// KillSwitch revokes every active Grant of one of the Tenant's Runtimes for
-// the Person, who must be its Represented User or an admin
-// (ErrNotPermitted). A Runtime the Policy doesn't register is ErrNotFound.
+// KillSwitch uses the Kill Switch of one of the Tenant's Runtimes: it
+// revokes every active Grant of the Runtime for the Person, who must be its
+// Represented User or an admin, else ErrNotPermitted. A Runtime the Policy
+// doesn't register is ErrNotPermitted too, so the answer reveals none, but
+// ErrNotFound for an admin.
 func (s *Service) KillSwitch(ctx context.Context, tenant *policy.Tenant, handle, integration, runtime string) error {
-	rt, ok := tenant.Runtime(integration, runtime)
-	switch {
-	case !ok:
-		return ErrNotFound
-	case !mayKill(tenant, integration, runtime, handle):
+	if !mayKill(tenant, integration, runtime, handle) {
 		return ErrNotPermitted
+	}
+	rt, ok := tenant.Runtime(integration, runtime)
+	if !ok {
+		return ErrNotFound
 	}
 	return s.inTx(ctx, func(q *db.Queries) error {
 		// One Authorization of the Runtime at a time: the next one sees
@@ -162,7 +168,7 @@ func (s *Service) KillSwitch(ctx context.Context, tenant *policy.Tenant, handle,
 }
 
 // revokedEvent is grant.revoked for a Grant the Person revoked, alone or
-// with its Runtime's kill switch.
+// with its Runtime's Kill Switch.
 func revokedEvent(g db.Grant, now time.Time, handle string, tenant *policy.Tenant, killSwitch bool) audit.Event {
 	ev := grantEvent(g, audit.GrantRevoked, now, audit.Actor{Kind: audit.ActorPerson, ID: handle}, tenant)
 	ev.Data = map[string]string{"kill_switch": strconv.FormatBool(killSwitch)}

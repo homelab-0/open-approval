@@ -27,6 +27,7 @@ func TestAcceptance_TheSweepExpiresUnansweredRequestsAndUnusedGrants(t *testing.
 	if n := len(eventsOfType(oa.AuditEvents(), "approval_request.expired")); n != 0 {
 		t.Errorf("%d requests expired before their hour", n)
 	}
+	stillPending(t, authorize(gw, "alice-assistant", "unused", "after-expiry"), "The Grant has expired.")
 
 	oa.Clock.Advance(45 * time.Minute)
 	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "approval_request.expired")) == 1 })

@@ -554,7 +554,9 @@ type LockRuntimeParams struct {
 	RuntimeID   string
 }
 
-// Serializes request creation per Runtime, so dedupe and the pending cap agree.
+// Serializes request creation and Authorization per Runtime, so dedupe and
+// the pending cap agree, and against revocation, so the next Authorization
+// sees a Grant revoked.
 func (q *Queries) LockRuntime(ctx context.Context, arg LockRuntimeParams) error {
 	_, err := q.db.Exec(ctx, lockRuntime, arg.Integration, arg.RuntimeID)
 	return err

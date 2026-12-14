@@ -553,3 +553,26 @@ func (q *Queries) RevokeRuntimeGrants(ctx context.Context, arg RevokeRuntimeGran
 	}
 	return items, nil
 }
+
+const tenantGrantRuntime = `-- name: TenantGrantRuntime :one
+SELECT integration, runtime_id FROM grants
+WHERE id = $1 AND tenant = $2
+`
+
+type TenantGrantRuntimeParams struct {
+	ID     uuid.UUID
+	Tenant string
+}
+
+type TenantGrantRuntimeRow struct {
+	Integration string
+	RuntimeID   string
+}
+
+// The Runtime one of the Tenant's Grants belongs to, which never changes.
+func (q *Queries) TenantGrantRuntime(ctx context.Context, arg TenantGrantRuntimeParams) (TenantGrantRuntimeRow, error) {
+	row := q.db.QueryRow(ctx, tenantGrantRuntime, arg.ID, arg.Tenant)
+	var i TenantGrantRuntimeRow
+	err := row.Scan(&i.Integration, &i.RuntimeID)
+	return i, err
+}

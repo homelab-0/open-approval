@@ -74,8 +74,13 @@ UPDATE grants SET state = 'revoked', revoked_at = @now::timestamptz
 WHERE id = @id AND state = 'active';
 
 -- name: RevokeRuntimeGrants :many
--- Revokes every active Grant of a Runtime: its kill switch.
+-- Revokes every active Grant of a Runtime: its Kill Switch.
 UPDATE grants SET state = 'revoked', revoked_at = @now::timestamptz
 WHERE integration = @integration AND runtime_id = @runtime_id
   AND state = 'active' AND expires_at > @now::timestamptz
 RETURNING *;
+
+-- name: TenantGrantRuntime :one
+-- The Runtime one of the Tenant's Grants belongs to, which never changes.
+SELECT integration, runtime_id FROM grants
+WHERE id = @id AND tenant = @tenant;
