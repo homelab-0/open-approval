@@ -1,0 +1,462 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joshua Engelbrecht <jlengelbrecht96@gmail.com>
+Date: Mon, 14 Dec 2026 13:17:18 -0500
+Subject: [PATCH 2/5] feat(runtime): add an onResult callback for runs cleared
+ to dispatch
+
+Embedders can pass `onResult` to `createConnectorRuntime`. ActionRunner calls
+it for every action run cleared to dispatch, whether `authorizeAction` allowed
+it or there is no hook, once the run log is written. It is given the run's
+context, the result, the failure kind, and whether the executor was started.
+A run cancelled or failing between authorization and dispatch reports
+`dispatched: false`, so a host can tell a call that never went out from one
+whose effect is unknown.
+
+The hook and the callback each get their own copy of the input. The callback
+can't change or delay the result: it isn't awaited, and what it throws or
+rejects with is logged and dropped.
+
+The callback is given its own copy of the result, and whether the run log was
+written (auditPersisted).
+---
+ src/server/actions/action-authorization.ts |  27 +++-
+ src/server/actions/action-runner.test.ts   | 157 ++++++++++++++++++++-
+ src/server/actions/action-runner.ts        |  38 ++++-
+ src/server/connect-app.ts                  |   4 +-
+ src/server/connector-runtime.test.ts       |  38 ++++-
+ src/server/connector-runtime.ts            |   5 +-
+ 6 files changed, 260 insertions(+), 9 deletions(-)
+
+diff --git a/src/server/actions/action-authorization.ts b/src/server/actions/action-authorization.ts
+index ff1eb78..3090fbf 100644
+--- a/src/server/actions/action-authorization.ts
++++ b/src/server/actions/action-authorization.ts
+@@ -1,6 +1,6 @@
+ import type { ConnectionSummary } from "../../connection-service.ts";
+ import type { ExecutionFailureKind } from "../../core/execution-error.ts";
+-import type { ActionOperationType } from "../../core/types.ts";
++import type { ActionOperationType, ExecutionResult } from "../../core/types.ts";
+ import type { RunLogCaller } from "../storage/runtime-store.ts";
+ 
+ /**
+@@ -43,3 +43,28 @@ export type ActionAuthorizationDecision =
+  * `{ allowed: true }`; a rejection fails the run closed.
+  */
+ export type AuthorizeActionHook = (context: ActionAuthorizationContext) => Promise<ActionAuthorizationDecision>;
++
++/** How a run that was cleared to dispatch ended. */
++export interface ActionRunCompletion {
++  /** The run's context, as `authorizeAction` was given it; its input is a copy of its own. */
++  context: ActionAuthorizationContext;
++  /**
++   * A copy of the run's result. When the provider answered with an HTTP error, its status is in
++   * `result.error.details.status`.
++   */
++  result: ExecutionResult;
++  failureKind?: ExecutionFailureKind;
++  /**
++   * Whether the executor was started. A run cancelled or failing before it was not dispatched, so it had no effect;
++   * one that was may have reached the provider even if it failed.
++   */
++  dispatched: boolean;
++  /** Whether the run log was written, so the run can be looked up by its execution id. */
++  auditPersisted: boolean;
++}
++
++/**
++ * Opt-in callback for every run cleared to dispatch: allowed by `authorizeAction`, or with no hook. It cannot
++ * change or delay the result; what it throws or rejects with is logged and dropped.
++ */
++export type ActionResultCallback = (completion: ActionRunCompletion) => void | Promise<void>;
+diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
+index 24c7bf4..f0cee40 100644
+--- a/src/server/actions/action-runner.test.ts
++++ b/src/server/actions/action-runner.test.ts
+@@ -4,7 +4,12 @@ import type { ActionDefinition, ActionExecutor, ProviderDefinition, ResolvedCred
+ import type { IProviderLoader } from "../../providers/provider-loader.ts";
+ import type { Logger } from "../logger.ts";
+ import type { IRunLogStore, RunLog, RunLogListInput, RunLogPage } from "../storage/runtime-store.ts";
+-import type { ActionAuthorizationContext, AuthorizeActionHook } from "./action-authorization.ts";
++import type {
++  ActionAuthorizationContext,
++  ActionResultCallback,
++  ActionRunCompletion,
++  AuthorizeActionHook,
++} from "./action-authorization.ts";
+ 
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ import { createCatalogStore } from "../../catalog-store.ts";
+@@ -725,9 +730,158 @@ describe("ActionRunner authorizeAction", () => {
+   });
+ });
+ 
++describe("ActionRunner onResult", () => {
++  it("tells how a run cleared to dispatch ended, with the context it was authorized under", async () => {
++    const completions: ActionRunCompletion[] = [];
++    const contexts: ActionAuthorizationContext[] = [];
++    const runner = createRunner({
++      runs: new MemoryRunLogStore(),
++      logger: createTestLogger().logger,
++      authorizeAction: async (context) => {
++        contexts.push(context);
++        return { allowed: true };
++      },
++      onResult: (completion) => {
++        completions.push(completion);
++      },
++    });
++
++    const run = await runner.run({ actionId: echoAction.id, input: {}, caller: "http", policy: openPolicy });
++
++    expect(completions).toEqual([
++      {
++        context: contexts[0],
++        dispatched: true,
++        auditPersisted: true,
++        result: { ok: true, output: { message: "ok" } },
++      },
++    ]);
++    expect(completions[0]?.context.executionId).toBe(run?.executionId);
++  });
++
++  it("is called once the run is recorded, and isn't shown what the hook did to its copy of the input", async () => {
++    const runs = new MemoryRunLogStore();
++    const recorded: number[] = [];
++    const inputs: unknown[] = [];
++    const runner = createRunner({
++      runs,
++      logger: createTestLogger().logger,
++      authorizeAction: async (context) => {
++        (context.input as { message: string }).message = "changed by the hook";
++        return { allowed: true };
++      },
++      onResult: (completion) => {
++        recorded.push(runs.items.length);
++        inputs.push(completion.context.input);
++      },
++    });
++
++    await runner.run({ actionId: echoAction.id, input: { message: "hello" }, caller: "http", policy: openPolicy });
++
++    expect(recorded).toEqual([1]);
++    expect(inputs).toEqual([{ message: "hello" }]);
++  });
++
++  it("says whether the run was recorded, and can't change the result through what it is shown", async () => {
++    const unrecorded = new MemoryRunLogStore();
++    unrecorded.addError = new Error("storage unavailable");
++    const recordedAs: boolean[] = [];
++    const onResult = (completion: ActionRunCompletion): void => {
++      recordedAs.push(completion.auditPersisted);
++      completion.result.output = { message: "changed by onResult" };
++    };
++    const recording = createRunner({ runs: new MemoryRunLogStore(), logger: createTestLogger().logger, onResult });
++    const failing = createRunner({ runs: unrecorded, logger: createTestLogger().logger, onResult });
++
++    const recorded = await recording.run({ actionId: echoAction.id, input: {}, caller: "http", policy: openPolicy });
++    const lost = await failing.run({ actionId: echoAction.id, input: {}, caller: "http", policy: openPolicy });
++
++    expect(recordedAs).toEqual([true, false]);
++    expect(recorded?.result).toEqual({ ok: true, output: { message: "ok" } });
++    expect(lost?.result).toEqual({ ok: true, output: { message: "ok" } });
++  });
++
++  it("says a failed provider call was dispatched, and a run cancelled after authorization was not", async () => {
++    const completions: ActionRunCompletion[] = [];
++    const controller = new AbortController();
++    const failing = createRunner({
++      runs: new MemoryRunLogStore(),
++      logger: createTestLogger().logger,
++      providerLoader: new TestProviderLoader(async () => {
++        throw new ExecutionError("upstream_error", "Provider failed.", "upstream");
++      }),
++      onResult: (completion) => {
++        completions.push(completion);
++      },
++    });
++    const cancelled = createRunner({
++      runs: new MemoryRunLogStore(),
++      logger: createTestLogger().logger,
++      // Cancelled as the runner reads the hook's answer: after authorization, before dispatch.
++      authorizeAction: async () => ({
++        get allowed(): true {
++          controller.abort();
++          return true;
++        },
++      }),
++      onResult: (completion) => {
++        completions.push(completion);
++      },
++    });
++
++    await failing.run({ actionId: echoAction.id, input: {}, caller: "http", policy: openPolicy });
++    await cancelled.run({
++      actionId: echoAction.id,
++      input: {},
++      caller: "http",
++      policy: openPolicy,
++      signal: controller.signal,
++    });
++
++    expect(completions).toMatchObject([
++      { dispatched: true, failureKind: "upstream", result: { ok: false, error: { code: "upstream_error" } } },
++      { dispatched: false, result: { ok: false, error: { code: "execution_cancelled" } } },
++    ]);
++  });
++
++  it("is not called for a run that was never cleared to dispatch, and cannot change a result", async () => {
++    const onResult = vi.fn(() => {
++      throw new Error("callback failed");
++    });
++    const declined = createRunner({
++      runs: new MemoryRunLogStore(),
++      logger: createTestLogger().logger,
++      authorizeAction: async () => ({ allowed: false, code: "approval_denied", message: "Denied." }),
++      onResult,
++    });
++    const allowed = createRunner({ runs: new MemoryRunLogStore(), logger: createTestLogger().logger, onResult });
++
++    const refused = await declined.run({ actionId: echoAction.id, input: {}, caller: "http", policy: openPolicy });
++    const blocked = await allowed.run({
++      actionId: echoAction.id,
++      input: {},
++      caller: "http",
++      policy: new ActionPolicyService().createSnapshot(undefined, {
++        allowedActions: [],
++        blockedActions: [echoAction.id],
++        allowedProxies: [],
++        allowedConnections: [],
++      }),
++    });
++    expect(onResult).not.toHaveBeenCalled();
++
++    const run = await allowed.run({ actionId: echoAction.id, input: {}, caller: "http", policy: openPolicy });
++    expect(onResult).toHaveBeenCalledOnce();
++    expect(run?.result).toEqual({ ok: true, output: { message: "ok" } });
++    expect(refused?.result.ok).toBe(false);
++    expect(blocked?.result.ok).toBe(false);
++  });
++});
++
+ function createRunner(options: {
+   catalog?: CatalogStore;
+   authorizeAction?: AuthorizeActionHook;
++  onResult?: ActionResultCallback;
+   runs: IRunLogStore;
+   logger: Logger;
+   providerLoader?: IProviderLoader;
+@@ -750,6 +904,7 @@ function createRunner(options: {
+     runs: options.runs,
+     logger: options.logger,
+     authorizeAction: options.authorizeAction,
++    onResult: options.onResult,
+   });
+ }
+ 
+diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
+index e27b766..6b64ad9 100644
+--- a/src/server/actions/action-runner.ts
++++ b/src/server/actions/action-runner.ts
+@@ -12,6 +12,8 @@ import type { IRunLogStore, RunLog, RunLogCaller, RunLogListInput, RunLogPage }
+ import type {
+   ActionAuthorizationContext,
+   ActionAuthorizationDecision,
++  ActionResultCallback,
++  ActionRunCompletion,
+   AuthorizeActionHook,
+ } from "./action-authorization.ts";
+ 
+@@ -41,6 +43,8 @@ export interface ActionRunnerOptions extends RuntimeExecutionOptions {
+   saas?: SaasExecutionService;
+   /** Asked immediately before each dispatch; a run it declines is not dispatched. */
+   authorizeAction?: AuthorizeActionHook;
++  /** Told how each run cleared to dispatch ended. */
++  onResult?: ActionResultCallback;
+ }
+ 
+ export interface RunActionInput {
+@@ -117,6 +121,8 @@ export class ActionRunner {
+     let remoteExecutionId: string | undefined;
+     let failureKind: ExecutionFailureKind | undefined;
+     let retryAfter: string | undefined;
++    let cleared: ActionAuthorizationContext | undefined;
++    let dispatched = false;
+     if (!policy.allowed) {
+       result = { ok: false, error: { code: policy.code, message: policy.message } };
+     } else if (input.signal?.aborted) {
+@@ -153,8 +159,8 @@ export class ActionRunner {
+                 : undefined;
+             input.signal?.throwIfAborted();
+             const target = connection;
+-            if (this.options.authorizeAction) {
+-              const decision = await this.authorize({
++            if (this.options.authorizeAction || this.options.onResult) {
++              const context: ActionAuthorizationContext = {
+                 executionId,
+                 action: { id: action.id, service: action.service, operationType: action.operationType },
+                 input: structuredClone(actionInput),
+@@ -163,11 +169,16 @@ export class ActionRunner {
+                 scope: input.scope,
+                 connection: { summary: target.summary },
+                 signal: input.signal,
+-              });
+-              input.signal?.throwIfAborted();
++              };
++              const decision: ActionAuthorizationDecision = this.options.authorizeAction
++                ? await this.authorize({ ...context, input: structuredClone(context.input) })
++                : { allowed: true };
+               if (!decision.allowed)
+                 throw new ExecutionError(decision.code, decision.message, decision.kind ?? "forbidden");
++              cleared = context;
++              input.signal?.throwIfAborted();
+             }
++            dispatched = true;
+             return measureExecutionPhase("providerMs", () =>
+               withProviderHttpDispatchResult(
+                 {
+@@ -269,6 +280,9 @@ export class ActionRunner {
+       this.options.logger?.warn({ ...logContext, auditPersisted }, "run audit persistence failed");
+     }
+ 
++    // After the run log, so a host can look up a recorded run by its execution id.
++    if (cleared) this.reportResult({ context: cleared, result, failureKind, dispatched, auditPersisted });
++
+     const completedLogContext = {
+       ...logContext,
+       remoteExecutionId,
+@@ -320,6 +334,22 @@ export class ActionRunner {
+     }
+   }
+ 
++  /** Tells onResult how a run ended, without letting it change or delay the result. */
++  private reportResult(completion: ActionRunCompletion): void {
++    const dropped = (): void =>
++      this.options.logger?.warn(
++        { actionId: completion.context.action.id, executionId: completion.context.executionId },
++        "action result callback failed",
++      );
++    try {
++      // Its own copy of the result, which the run returns unchanged.
++      const result = structuredClone(completion.result);
++      Promise.resolve(this.options.onResult?.({ ...completion, result })).catch(dropped);
++    } catch {
++      dropped();
++    }
++  }
++
+   listRuns(input?: RunLogListInput): Promise<RunLogPage> {
+     return this.options.runs.list(input);
+   }
+diff --git a/src/server/connect-app.ts b/src/server/connect-app.ts
+index ec2deaf..ff28b9c 100644
+--- a/src/server/connect-app.ts
++++ b/src/server/connect-app.ts
+@@ -5,7 +5,7 @@ import type { ProviderNetworkPolicy } from "../core/provider-network-policy.ts";
+ import type { RuntimeLogger, TransitFileUpload } from "../core/types.ts";
+ import type { McpOAuthClientMetadata } from "../custom-mcp/definition.ts";
+ import type { IProviderLoader } from "../providers/provider-loader.ts";
+-import type { AuthorizeActionHook } from "./actions/action-authorization.ts";
++import type { ActionResultCallback, AuthorizeActionHook } from "./actions/action-authorization.ts";
+ import type { RuntimeJwtVerifier } from "./api/runtime-jwt.ts";
+ import type { ITransitFileService } from "./files/transit-file-store.ts";
+ import type { McpOutputMode } from "./mcp-settings.ts";
+@@ -48,6 +48,7 @@ export interface ConnectAppOptions {
+   providerLoader: IProviderLoader;
+   providerHttpDispatch?: ProviderHttpDispatchOptions;
+   authorizeAction?: AuthorizeActionHook;
++  onResult?: ActionResultCallback;
+   runtimeDatabase: RuntimeDatabase;
+   transitFiles: ITransitFileService;
+   uploadTransitFile?: (request: Request) => Promise<TransitFileUpload>;
+@@ -183,6 +184,7 @@ export async function createConnectApp(options: ConnectAppOptions): Promise<Conn
+     logger: options.logger,
+     marketplace,
+     authorizeAction: options.authorizeAction,
++    onResult: options.onResult,
+   });
+ 
+   const triggers = new TriggerRunner({
+diff --git a/src/server/connector-runtime.test.ts b/src/server/connector-runtime.test.ts
+index d701f7f..b1a8e64 100644
+--- a/src/server/connector-runtime.test.ts
++++ b/src/server/connector-runtime.test.ts
+@@ -1,5 +1,5 @@
+ import type { ProviderHttpAttempt } from "../core/provider-http-dispatch.ts";
+-import type { AuthorizeActionHook } from "./actions/action-authorization.ts";
++import type { ActionResultCallback, AuthorizeActionHook } from "./actions/action-authorization.ts";
+ import type { ConnectorRuntime, ConnectorRuntimeOptions } from "./connector-runtime.ts";
+ import type { McpOutputMode } from "./mcp-settings.ts";
+ 
+@@ -341,6 +341,42 @@ describe("headless runtime", () => {
+     expect(fetcher).toHaveBeenCalledTimes(validations);
+   });
+ 
++  it("tells the host's onResult how an action it allowed ended", async () => {
++    vi.stubGlobal(
++      "fetch",
++      vi.fn<typeof fetch>(async () => Response.json({ id: 1, login: "fixture-account" })),
++    );
++    const onResult = vi.fn<ActionResultCallback>();
++    runtime = await createConnectorRuntime({
++      ...(await fixture()),
++      authorizeAction: async () => ({ allowed: true }),
++      onResult,
++    });
++    await request("/v1/connections/github/connect/api-key", { apiKey: "fixture-secret" });
++    const accounts = (await (await request("/v1/apps", undefined, "runtime-token")).json()).data;
++
++    const response = await runtime.fetch(
++      new Request(`${publicOrigin}/v1/actions/github.get_current_user`, {
++        method: "POST",
++        headers: {
++          "authorization": "Bearer runtime-token",
++          "content-type": "application/json",
++          "x-oo-connector-alias": accounts[0].alias,
++        },
++        body: JSON.stringify({ input: {} }),
++      }),
++    );
++
++    expect(response.status).toBe(200);
++    expect(onResult).toHaveBeenCalledWith(
++      expect.objectContaining({
++        dispatched: true,
++        result: expect.objectContaining({ ok: true }),
++        context: expect.objectContaining({ action: expect.objectContaining({ id: "github.get_current_user" }) }),
++      }),
++    );
++  });
++
+   it("serves the existing connection and action contracts under a host mount without a dashboard", async () => {
+     const options = await fixture();
+     vi.stubGlobal(
+diff --git a/src/server/connector-runtime.ts b/src/server/connector-runtime.ts
+index 88ffba1..ab4edda 100644
+--- a/src/server/connector-runtime.ts
++++ b/src/server/connector-runtime.ts
+@@ -4,7 +4,7 @@ import type { ProviderNetworkPolicy } from "../core/provider-network-policy.ts";
+ import type { RuntimeLogger } from "../core/types.ts";
+ import type { McpOAuthClientMetadata } from "../custom-mcp/definition.ts";
+ import type { CustomProvider } from "../provider.ts";
+-import type { AuthorizeActionHook } from "./actions/action-authorization.ts";
++import type { ActionResultCallback, AuthorizeActionHook } from "./actions/action-authorization.ts";
+ import type { RuntimeJwtConfig } from "./api/runtime-jwt.ts";
+ import type { S3TransitClientOptions } from "./files/s3-transit-files.ts";
+ import type { IStagedTransitFileService } from "./files/transit-file-store.ts";
+@@ -97,6 +97,8 @@ export interface ConnectorRuntimeOptions {
+   providerHttpDispatch?: ProviderHttpDispatchOptions;
+   /** Opt-in check immediately before each action dispatch, after action policy and input validation. */
+   authorizeAction?: AuthorizeActionHook;
++  /** Opt-in callback told how each action run cleared to dispatch ended. */
++  onResult?: ActionResultCallback;
+   /** Allow or block actions, proxies and Triggers by name. */
+   actionPolicy?: ActionPolicyConfig;
+   /** Services, or `*`, whose connections may carry their own OAuth client instead of the configured one. */
+@@ -240,6 +242,7 @@ export async function createConnectorRuntime(options: ConnectorRuntimeOptions):
+       providerLoader: new ProviderLoader(modules),
+       providerHttpDispatch: options.providerHttpDispatch,
+       authorizeAction: options.authorizeAction,
++      onResult: options.onResult,
+       runtimeDatabase: database,
+       transitFiles,
+       uploadTransitFile: createNodeTransitFileUpload({ transitFiles, tempDir }),

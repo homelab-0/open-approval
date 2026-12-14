@@ -1,0 +1,502 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joshua Engelbrecht <jlengelbrecht96@gmail.com>
+Date: Mon, 14 Dec 2026 13:15:35 -0500
+Subject: [PATCH 1/5] feat(runtime): add an opt-in authorizeAction hook before
+ action dispatch
+
+Embedders can pass `authorizeAction` to `createConnectorRuntime`. ActionRunner
+asks it once action policy, input validation and connection resolution have
+passed, immediately before dispatch. It is given the execution id, the action
+and its operation type, a copy of the validated input, the caller, runtime
+token id and scope, and the resolved connection.
+
+A run the hook declines fails with the hook's code (forbidden by default) and
+is not dispatched. A hook that throws fails the run closed as
+`authorization_unavailable`, without exposing what it threw.
+
+A cancelled run stops waiting for the hook, even one that doesn't observe the
+signal.
+---
+ src/server/actions/action-authorization.ts |  45 +++++
+ src/server/actions/action-runner.test.ts   | 189 +++++++++++++++++++++
+ src/server/actions/action-runner.ts        |  56 ++++++
+ src/server/connect-app.ts                  |   3 +
+ src/server/connector-runtime.test.ts       |  39 +++++
+ src/server/connector-runtime.ts            |   4 +
+ 6 files changed, 336 insertions(+)
+ create mode 100644 src/server/actions/action-authorization.ts
+
+diff --git a/src/server/actions/action-authorization.ts b/src/server/actions/action-authorization.ts
+new file mode 100644
+index 0000000..ff1eb78
+--- /dev/null
++++ b/src/server/actions/action-authorization.ts
+@@ -0,0 +1,45 @@
++import type { ConnectionSummary } from "../../connection-service.ts";
++import type { ExecutionFailureKind } from "../../core/execution-error.ts";
++import type { ActionOperationType } from "../../core/types.ts";
++import type { RunLogCaller } from "../storage/runtime-store.ts";
++
++/**
++ * What an `authorizeAction` hook is told about a run that has passed action policy, input validation and
++ * connection resolution, and is about to dispatch.
++ */
++export interface ActionAuthorizationContext {
++  /** The run's execution id, as in its run log and result. */
++  executionId: string;
++  action: ActionAuthorizationAction;
++  /** A copy of the validated input. Changing it changes nothing that is dispatched. */
++  input: unknown;
++  caller: RunLogCaller;
++  runtimeTokenId?: string;
++  /** Scope of the calling runtime token. */
++  scope?: string;
++  connection: ActionAuthorizationConnection;
++  /** Aborted when the run is cancelled. */
++  signal?: AbortSignal;
++}
++
++export interface ActionAuthorizationAction {
++  id: string;
++  service: string;
++  operationType: ActionOperationType;
++}
++
++export interface ActionAuthorizationConnection {
++  /** Absent for an action that runs without a stored connection. */
++  summary?: ConnectionSummary;
++}
++
++/** An `authorizeAction` hook's answer. A declined run fails with the given code and is not dispatched. */
++export type ActionAuthorizationDecision =
++  | { allowed: true }
++  | { allowed: false; code: string; message: string; kind?: ExecutionFailureKind };
++
++/**
++ * Opt-in check that runs immediately before an action is dispatched. A run is dispatched only if it resolves to
++ * `{ allowed: true }`; a rejection fails the run closed.
++ */
++export type AuthorizeActionHook = (context: ActionAuthorizationContext) => Promise<ActionAuthorizationDecision>;
+diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
+index 7cdf301..24c7bf4 100644
+--- a/src/server/actions/action-runner.test.ts
++++ b/src/server/actions/action-runner.test.ts
+@@ -4,6 +4,7 @@ import type { ActionDefinition, ActionExecutor, ProviderDefinition, ResolvedCred
+ import type { IProviderLoader } from "../../providers/provider-loader.ts";
+ import type { Logger } from "../logger.ts";
+ import type { IRunLogStore, RunLog, RunLogListInput, RunLogPage } from "../storage/runtime-store.ts";
++import type { ActionAuthorizationContext, AuthorizeActionHook } from "./action-authorization.ts";
+ 
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ import { createCatalogStore } from "../../catalog-store.ts";
+@@ -538,8 +539,195 @@ describe("ActionRunner", () => {
+   });
+ });
+ 
++describe("ActionRunner authorizeAction", () => {
++  it("asks once the input is valid and the connection resolved, just before dispatch", async () => {
++    const calls: string[] = [];
++    const execute = vi.fn(async (input: unknown) => {
++      calls.push("execute");
++      return { ok: true, output: { received: input } };
++    });
++    const authorizeAction = vi.fn(async (context: ActionAuthorizationContext) => {
++      calls.push("authorize");
++      (context.input as { message: string }).message = "changed by the hook";
++      return { allowed: true as const };
++    });
++    const store = new MemoryConnectionStore();
++    const connection = await store.set("example", "work", credential);
++    const runner = createRunner({
++      runs: new MemoryRunLogStore(),
++      logger: createTestLogger().logger,
++      provider: authenticatedProvider,
++      providerLoader: new TestProviderLoader(execute),
++      store,
++      authorizeAction,
++    });
++
++    const run = await runner.run({
++      actionId: echoAction.id,
++      input: { message: "hello" },
++      caller: "http",
++      connectionName: "work",
++      runtimeTokenId: "token-1",
++      scope: "tenant-a",
++      policy: openPolicy,
++    });
++
++    expect(calls).toEqual(["authorize", "execute"]);
++    expect(authorizeAction).toHaveBeenCalledWith(
++      expect.objectContaining({
++        executionId: run?.executionId,
++        action: { id: "example.echo", service: "example", operationType: "read" },
++        caller: "http",
++        runtimeTokenId: "token-1",
++        scope: "tenant-a",
++        connection: expect.objectContaining({ summary: expect.objectContaining({ id: connection.id }) }),
++      }),
++    );
++    // The hook is given a copy: what it does to the input never reaches the provider.
++    expect(run?.result).toEqual({ ok: true, output: { received: { message: "hello" } } });
++  });
++
++  it("does not dispatch a run it declines, which fails with its code", async () => {
++    const execute = vi.fn(async () => ({ ok: true, output: {} }));
++    const runs = new MemoryRunLogStore();
++    const runner = createRunner({
++      runs,
++      logger: createTestLogger().logger,
++      providerLoader: new TestProviderLoader(execute),
++      authorizeAction: async () => ({ allowed: false, code: "approval_pending", message: "Waiting for approval." }),
++    });
++
++    const run = await runner.run({ actionId: echoAction.id, input: {}, caller: "http", policy: openPolicy });
++
++    expect(execute).not.toHaveBeenCalled();
++    expect(run).toMatchObject({
++      failureKind: "forbidden",
++      result: { ok: false, error: { code: "approval_pending", message: "Waiting for approval." } },
++    });
++    expect(runs.items).toMatchObject([{ ok: false, errorCode: "approval_pending" }]);
++  });
++
++  it("fails closed when the hook throws", async () => {
++    const execute = vi.fn(async () => ({ ok: true, output: {} }));
++    const runner = createRunner({
++      runs: new MemoryRunLogStore(),
++      logger: createTestLogger().logger,
++      providerLoader: new TestProviderLoader(execute),
++      authorizeAction: async () => {
++        throw new Error("connect ECONNREFUSED");
++      },
++    });
++
++    const run = await runner.run({ actionId: echoAction.id, input: {}, caller: "http", policy: openPolicy });
++
++    expect(execute).not.toHaveBeenCalled();
++    expect(run).toMatchObject({
++      failureKind: "unavailable",
++      result: { ok: false, error: { code: "authorization_unavailable" } },
++    });
++    expect(JSON.stringify(run)).not.toContain("ECONNREFUSED");
++  });
++
++  it("settles a run cancelled while the hook decides, even if the hook ignores the signal", async () => {
++    const execute = vi.fn(async () => ({ ok: true, output: {} }));
++    const controller = new AbortController();
++    let asked!: () => void;
++    const hookAsked = new Promise<void>((resolve) => {
++      asked = resolve;
++    });
++    const runner = createRunner({
++      runs: new MemoryRunLogStore(),
++      logger: createTestLogger().logger,
++      providerLoader: new TestProviderLoader(execute),
++      authorizeAction: () => {
++        asked();
++        return new Promise(() => {});
++      },
++    });
++
++    const run = runner.run({
++      actionId: echoAction.id,
++      input: {},
++      caller: "http",
++      policy: openPolicy,
++      signal: controller.signal,
++    });
++    await hookAsked;
++    controller.abort();
++
++    expect((await run)?.result).toMatchObject({ ok: false, error: { code: "execution_cancelled" } });
++    expect(execute).not.toHaveBeenCalled();
++  });
++
++  it("handles a hook that rejects as soon as the run is cancelled", async () => {
++    const controller = new AbortController();
++    const unhandled: unknown[] = [];
++    const onUnhandled = (reason: unknown): void => {
++      unhandled.push(reason);
++    };
++    process.on("unhandledRejection", onUnhandled);
++    try {
++      const runner = createRunner({
++        runs: new MemoryRunLogStore(),
++        logger: createTestLogger().logger,
++        authorizeAction: ({ signal }) =>
++          new Promise((_, reject) => {
++            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
++            controller.abort();
++          }),
++      });
++
++      const run = await runner.run({
++        actionId: echoAction.id,
++        input: {},
++        caller: "http",
++        policy: openPolicy,
++        signal: controller.signal,
++      });
++      await new Promise((resolve) => setTimeout(resolve, 10));
++
++      expect(run?.result).toMatchObject({ ok: false, error: { code: "execution_cancelled" } });
++      expect(unhandled).toEqual([]);
++    } finally {
++      process.off("unhandledRejection", onUnhandled);
++    }
++  });
++
++  it("is not asked about a run that action policy or input validation rejects", async () => {
++    const authorizeAction = vi.fn(async () => ({ allowed: true as const }));
++    const catalog = createCatalogStore(
++      [{ ...exampleProvider, actions: [{ ...echoAction, inputSchema: { type: "object", required: ["message"] } }] }],
++      { executableActionIds: [echoAction.id] },
++    );
++    const runner = createRunner({
++      catalog,
++      runs: new MemoryRunLogStore(),
++      logger: createTestLogger().logger,
++      authorizeAction,
++    });
++
++    const invalid = await runner.run({ actionId: echoAction.id, input: {}, caller: "http", policy: openPolicy });
++    const blocked = await runner.run({
++      actionId: echoAction.id,
++      input: { message: "hello" },
++      caller: "http",
++      policy: new ActionPolicyService().createSnapshot(undefined, {
++        allowedActions: [],
++        blockedActions: [echoAction.id],
++        allowedProxies: [],
++        allowedConnections: [],
++      }),
++    });
++
++    expect(invalid?.result).toMatchObject({ ok: false, error: { code: "invalid_input" } });
++    expect(blocked?.result).toMatchObject({ ok: false });
++    expect(authorizeAction).not.toHaveBeenCalled();
++  });
++});
++
+ function createRunner(options: {
+   catalog?: CatalogStore;
++  authorizeAction?: AuthorizeActionHook;
+   runs: IRunLogStore;
+   logger: Logger;
+   providerLoader?: IProviderLoader;
+@@ -561,6 +749,7 @@ function createRunner(options: {
+     }),
+     runs: options.runs,
+     logger: options.logger,
++    authorizeAction: options.authorizeAction,
+   });
+ }
+ 
+diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
+index 10d62c7..e27b766 100644
+--- a/src/server/actions/action-runner.ts
++++ b/src/server/actions/action-runner.ts
+@@ -9,6 +9,11 @@ import type { MarketplaceService } from "../../marketplace/marketplace-service.t
+ import type { IProviderLoader } from "../../providers/provider-loader.ts";
+ import type { SaasExecutionService } from "../../saas/saas-execution-service.ts";
+ import type { IRunLogStore, RunLog, RunLogCaller, RunLogListInput, RunLogPage } from "../storage/runtime-store.ts";
++import type {
++  ActionAuthorizationContext,
++  ActionAuthorizationDecision,
++  AuthorizeActionHook,
++} from "./action-authorization.ts";
+ 
+ import { ConnectionError } from "../../connection-error.ts";
+ import { ExecutionError, ExecutionPolicyError } from "../../core/execution-error.ts";
+@@ -34,6 +39,8 @@ export interface ActionRunnerOptions extends RuntimeExecutionOptions {
+   logger?: RuntimeLogger;
+   marketplace?: MarketplaceService;
+   saas?: SaasExecutionService;
++  /** Asked immediately before each dispatch; a run it declines is not dispatched. */
++  authorizeAction?: AuthorizeActionHook;
+ }
+ 
+ export interface RunActionInput {
+@@ -146,6 +153,21 @@ export class ActionRunner {
+                 : undefined;
+             input.signal?.throwIfAborted();
+             const target = connection;
++            if (this.options.authorizeAction) {
++              const decision = await this.authorize({
++                executionId,
++                action: { id: action.id, service: action.service, operationType: action.operationType },
++                input: structuredClone(actionInput),
++                caller: input.caller,
++                runtimeTokenId: input.runtimeTokenId,
++                scope: input.scope,
++                connection: { summary: target.summary },
++                signal: input.signal,
++              });
++              input.signal?.throwIfAborted();
++              if (!decision.allowed)
++                throw new ExecutionError(decision.code, decision.message, decision.kind ?? "forbidden");
++            }
+             return measureExecutionPhase("providerMs", () =>
+               withProviderHttpDispatchResult(
+                 {
+@@ -276,6 +298,28 @@ export class ActionRunner {
+     };
+   }
+ 
++  /**
++   * Asks the authorizeAction hook, failing closed if it throws; what it threw stays out of the result.
++   * A cancelled run stops waiting, whether or not the hook observes the signal.
++   */
++  private async authorize(context: ActionAuthorizationContext): Promise<ActionAuthorizationDecision> {
++    try {
++      return await untilAborted(this.options.authorizeAction!(context), context.signal);
++    } catch {
++      if (context.signal?.aborted) throw context.signal.reason;
++      this.options.logger?.warn(
++        { actionId: context.action.id, executionId: context.executionId, errorCode: "authorization_unavailable" },
++        "action authorization failed",
++      );
++      return {
++        allowed: false,
++        code: "authorization_unavailable",
++        message: "Action authorization is unavailable.",
++        kind: "unavailable",
++      };
++    }
++  }
++
+   listRuns(input?: RunLogListInput): Promise<RunLogPage> {
+     return this.options.runs.list(input);
+   }
+@@ -306,6 +350,18 @@ export class ActionRunner {
+   }
+ }
+ 
++/** Settles with `promise`, or rejects with the signal's reason once it aborts, whichever is first. */
++function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
++  if (!signal) return promise;
++  return new Promise<T>((resolve, reject) => {
++    const abort = (): void => reject(signal.reason);
++    if (signal.aborted) abort();
++    else signal.addEventListener("abort", abort, { once: true });
++    // Settling twice is a no-op, so the promise's rejection is handled even after an abort.
++    void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
++  });
++}
++
+ function cancelledExecutionResult(): ExecutionResult {
+   return {
+     ok: false,
+diff --git a/src/server/connect-app.ts b/src/server/connect-app.ts
+index e74cbbc..ec2deaf 100644
+--- a/src/server/connect-app.ts
++++ b/src/server/connect-app.ts
+@@ -5,6 +5,7 @@ import type { ProviderNetworkPolicy } from "../core/provider-network-policy.ts";
+ import type { RuntimeLogger, TransitFileUpload } from "../core/types.ts";
+ import type { McpOAuthClientMetadata } from "../custom-mcp/definition.ts";
+ import type { IProviderLoader } from "../providers/provider-loader.ts";
++import type { AuthorizeActionHook } from "./actions/action-authorization.ts";
+ import type { RuntimeJwtVerifier } from "./api/runtime-jwt.ts";
+ import type { ITransitFileService } from "./files/transit-file-store.ts";
+ import type { McpOutputMode } from "./mcp-settings.ts";
+@@ -46,6 +47,7 @@ export interface ConnectAppOptions {
+   customProviderServices?: readonly string[];
+   providerLoader: IProviderLoader;
+   providerHttpDispatch?: ProviderHttpDispatchOptions;
++  authorizeAction?: AuthorizeActionHook;
+   runtimeDatabase: RuntimeDatabase;
+   transitFiles: ITransitFileService;
+   uploadTransitFile?: (request: Request) => Promise<TransitFileUpload>;
+@@ -180,6 +182,7 @@ export async function createConnectApp(options: ConnectAppOptions): Promise<Conn
+     transitFiles: options.transitFiles,
+     logger: options.logger,
+     marketplace,
++    authorizeAction: options.authorizeAction,
+   });
+ 
+   const triggers = new TriggerRunner({
+diff --git a/src/server/connector-runtime.test.ts b/src/server/connector-runtime.test.ts
+index 95a6d71..d701f7f 100644
+--- a/src/server/connector-runtime.test.ts
++++ b/src/server/connector-runtime.test.ts
+@@ -1,4 +1,5 @@
+ import type { ProviderHttpAttempt } from "../core/provider-http-dispatch.ts";
++import type { AuthorizeActionHook } from "./actions/action-authorization.ts";
+ import type { ConnectorRuntime, ConnectorRuntimeOptions } from "./connector-runtime.ts";
+ import type { McpOutputMode } from "./mcp-settings.ts";
+ 
+@@ -302,6 +303,44 @@ describe("headless runtime", () => {
+     expect(fetcher).toHaveBeenCalledOnce();
+     expect(JSON.stringify(attempts)).not.toMatch(/fixture-secret|another-secret|untrusted/);
+   });
++  it("asks the host's authorizeAction hook before dispatching an action, and dispatches nothing it declines", async () => {
++    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ id: 1, login: "fixture-account" }));
++    vi.stubGlobal("fetch", fetcher);
++    const authorizeAction = vi.fn<AuthorizeActionHook>(async () => ({
++      allowed: false,
++      code: "approval_pending",
++      message: "Waiting for approval.",
++    }));
++    runtime = await createConnectorRuntime({ ...(await fixture()), authorizeAction });
++    const saved = await request("/v1/connections/github/connect/api-key", { apiKey: "fixture-secret" });
++    expect(saved.status).toBe(200);
++    const connection = (await saved.json()).data;
++    const accounts = (await (await request("/v1/apps", undefined, "runtime-token")).json()).data;
++    const validations = fetcher.mock.calls.length;
++
++    const response = await runtime.fetch(
++      new Request(`${publicOrigin}/v1/actions/github.get_current_user`, {
++        method: "POST",
++        headers: {
++          "authorization": "Bearer runtime-token",
++          "content-type": "application/json",
++          "x-oo-connector-alias": accounts[0].alias,
++        },
++        body: JSON.stringify({ input: {} }),
++      }),
++    );
++
++    expect(response.status).toBe(403);
++    expect(await response.json()).toMatchObject({ errorCode: "approval_pending" });
++    expect(authorizeAction).toHaveBeenCalledWith(
++      expect.objectContaining({
++        action: expect.objectContaining({ id: "github.get_current_user", service: "github" }),
++        connection: expect.objectContaining({ summary: expect.objectContaining({ id: connection.id }) }),
++      }),
++    );
++    expect(fetcher).toHaveBeenCalledTimes(validations);
++  });
++
+   it("serves the existing connection and action contracts under a host mount without a dashboard", async () => {
+     const options = await fixture();
+     vi.stubGlobal(
+diff --git a/src/server/connector-runtime.ts b/src/server/connector-runtime.ts
+index 7c6a220..88ffba1 100644
+--- a/src/server/connector-runtime.ts
++++ b/src/server/connector-runtime.ts
+@@ -4,6 +4,7 @@ import type { ProviderNetworkPolicy } from "../core/provider-network-policy.ts";
+ import type { RuntimeLogger } from "../core/types.ts";
+ import type { McpOAuthClientMetadata } from "../custom-mcp/definition.ts";
+ import type { CustomProvider } from "../provider.ts";
++import type { AuthorizeActionHook } from "./actions/action-authorization.ts";
+ import type { RuntimeJwtConfig } from "./api/runtime-jwt.ts";
+ import type { S3TransitClientOptions } from "./files/s3-transit-files.ts";
+ import type { IStagedTransitFileService } from "./files/transit-file-store.ts";
+@@ -94,6 +95,8 @@ export interface ConnectorRuntimeOptions {
+   network?: ProviderNetworkPolicy;
+   /** Opt-in admission and result feedback for every provider HTTP transport attempt. */
+   providerHttpDispatch?: ProviderHttpDispatchOptions;
++  /** Opt-in check immediately before each action dispatch, after action policy and input validation. */
++  authorizeAction?: AuthorizeActionHook;
+   /** Allow or block actions, proxies and Triggers by name. */
+   actionPolicy?: ActionPolicyConfig;
+   /** Services, or `*`, whose connections may carry their own OAuth client instead of the configured one. */
+@@ -236,6 +239,7 @@ export async function createConnectorRuntime(options: ConnectorRuntimeOptions):
+       network: options.network,
+       providerLoader: new ProviderLoader(modules),
+       providerHttpDispatch: options.providerHttpDispatch,
++      authorizeAction: options.authorizeAction,
+       runtimeDatabase: database,
+       transitFiles,
+       uploadTransitFile: createNodeTransitFileUpload({ transitFiles, tempDir }),
