@@ -72,7 +72,7 @@
     <div class="card-b" id="decision-state">
       {{if .Grant}}<p>Approved for <b id="grant-shape">{{shapeLabel .Grant.Shape}}</b>.</p><p class="small muted" id="grant">Grant {{.Grant.State}}{{if eq .Grant.State "active"}}, expires {{until .Grant.ExpiresAt}}{{end}}.{{with .Grant.PolicyVersion}} Issued under Policy version <span id="grant-policy-version">{{.}}</span>.{{end}}</p>
       {{else if eq .State "pending"}}<p class="muted">{{if .Decisions}}Waiting on the other Reviewers.{{else}}Waiting on a Reviewer. You can't decide this one.{{end}}</p>
-      {{else}}<p><span class="badge b-{{.State}}">{{stateLabel .State}}</span></p>{{end}}
+      {{else}}<p><span class="badge b-{{.State}}">{{stateLabel .State}}</span></p>{{with .Reason}}<p class="small muted" id="cancel-reason">{{.}}</p>{{end}}{{end}}
     </div>
   {{end}}
   </section>

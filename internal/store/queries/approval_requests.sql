@@ -53,3 +53,18 @@ WHERE integration = @integration AND runtime_id = @runtime_id
   AND state = 'denied' AND expires_at > @now
 ORDER BY expires_at DESC
 LIMIT 1;
+
+-- name: PendingOnConnection :many
+-- The Integration's pending requests on a connection, to cancel those asked
+-- for another provider account than the one it reaches now.
+SELECT * FROM approval_requests
+WHERE integration = @integration AND connection_id = @connection_id
+  AND state = 'pending' AND expires_at > @now;
+
+-- name: LockPendingRequests :many
+-- Locks those of the requests still pending, in one order, so that
+-- cancelling several never waits on one while holding the audit lock.
+SELECT * FROM approval_requests
+WHERE id = ANY(@ids::uuid[]) AND state = 'pending'
+ORDER BY id
+FOR UPDATE;

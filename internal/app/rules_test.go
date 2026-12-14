@@ -429,20 +429,7 @@ func TestRules_ARepeatedDecisionByAReviewerWhoLeftIsRefused(t *testing.T) {
 	}
 }
 
-func TestRules_ARequestThePolicyNoLongerAllowsCountsNoApprovals(t *testing.T) {
-	oa := oatest.Start(t, selfAndParent, reloading())
-	gw := oa.Integration(gatewayToken)
-	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "k1"))
-	decideAs(t, oa, "alice-subject", ref, "approve", nil)
-
-	writePolicy(t, oa, "tenant.yaml", strings.Replace(selfAndParent, `"fakecrm.*"`, `"calendar.*"`, 1))
-	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 2 })
-	if got := requestPage(t, oa, "alice-subject", ref).Text("approvals"); got != "0 of 2 approved" {
-		t.Errorf("approvals = %q", got)
-	}
-}
-
-func TestRules_ARepresentedUserRemovedFromThePolicyNoLongerMeetsARequirement(t *testing.T) {
+func TestRules_ARepresentedUserRemovedFromThePolicyCancelsTheirRequests(t *testing.T) {
 	policy := replaceRules(`  - match: {action: "fakecrm.*"}
     requirements:
       - [represented_user, sam]
@@ -458,11 +445,8 @@ func TestRules_ARepresentedUserRemovedFromThePolicyNoLongerMeetsARequirement(t *
 	gone = strings.Replace(gone, "admins: [alice]", "admins: [bob]", 1)
 	gone = strings.Replace(gone, "    alice-assistant:\n      person: alice\n", "    alice-assistant: {}\n", 1)
 	writePolicy(t, oa, "tenant.yaml", gone)
-	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "policy.loaded")) == 2 })
-	decideAs(t, oa, "bob-subject", ref, "approve", nil)
-	if n := unmet(t, gw, ref); n != 1 {
-		t.Errorf("unmet = %d, want sam still needed", n)
-	}
+	waitFor(t, func() bool { return status(t, gw, ref).State == gen.Cancelled })
+	cancelled(t, gw, ref, "The Runtime's Represented User changed.")
 }
 
 func TestRules_AskingAgainReportsTheRequirementsStillUnmet(t *testing.T) {

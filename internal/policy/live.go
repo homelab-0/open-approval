@@ -44,6 +44,10 @@ type Live struct {
 	// logged is the invalid document last logged per source, so each is
 	// logged once. Only reload uses it.
 	logged map[string]string
+	// unsettled are the slugs of the Tenants whose Loaded failed, to call
+	// again with their Policy in force at each reload until it succeeds.
+	// Only NewLive and Run use it.
+	unsettled map[string]bool
 }
 
 // LiveOptions are what Live needs to reload the Policy directory.
@@ -53,6 +57,11 @@ type LiveOptions struct {
 	Pool             *pgxpool.Pool
 	Clock            clock.Clock
 	Log              *slog.Logger
+	// Loaded, if set, is called with each Tenant once its Policy is put in
+	// force: at start and after each reload that changes it. If it fails, it
+	// is called again with the Tenant's Policy in force at each reload until
+	// it succeeds.
+	Loaded func(context.Context, *Tenant) error
 }
 
 // keepingInForce ends a log message about a reload that changed nothing.
@@ -61,14 +70,47 @@ const keepingInForce = "; keeping the Policy in force"
 // NewLive stores each Tenant's document as a version, unless that document
 // is already stored, and puts set, as Load read it from opts.Dir, in force.
 func NewLive(ctx context.Context, set *Set, opts LiveOptions) (*Live, error) {
-	l := &Live{opts: opts, logged: map[string]string{}}
+	l := &Live{opts: opts, logged: map[string]string{}, unsettled: map[string]bool{}}
+	var tenants []*Tenant
 	for _, slug := range sortedKeys(set.tenants) {
 		if err := l.record(ctx, set.tenants[slug]); err != nil {
 			return nil, err
 		}
+		tenants = append(tenants, set.tenants[slug])
 	}
 	l.cur.Store(set)
+	l.loaded(ctx, tenants)
 	return l, nil
+}
+
+// loaded tells opts.Loaded of each Tenant just put in force, noting those
+// it fails for.
+func (l *Live) loaded(ctx context.Context, tenants []*Tenant) {
+	if l.opts.Loaded == nil {
+		return
+	}
+	for _, t := range tenants {
+		if err := l.opts.Loaded(ctx, t); err != nil {
+			l.opts.Log.Error("acting on a loaded policy failed; retrying at the next reload", "tenant", t.Slug, "error", err.Error())
+			l.unsettled[t.Slug] = true
+		} else {
+			delete(l.unsettled, t.Slug)
+		}
+	}
+}
+
+// retryLoaded tells opts.Loaded again of each Tenant it last failed for,
+// with the Tenant's Policy in force now.
+func (l *Live) retryLoaded(ctx context.Context) {
+	var tenants []*Tenant
+	for _, slug := range sortedKeys(l.unsettled) {
+		if t, ok := l.Current().tenants[slug]; ok {
+			tenants = append(tenants, t)
+		} else {
+			delete(l.unsettled, slug)
+		}
+	}
+	l.loaded(ctx, tenants)
 }
 
 // Current is the Set in force.
@@ -84,6 +126,7 @@ func (l *Live) Run(ctx context.Context, interval time.Duration) {
 			return
 		case <-tick.C:
 			l.reload(ctx)
+			l.retryLoaded(ctx)
 		}
 	}
 }
@@ -185,6 +228,7 @@ func (l *Live) reload(ctx context.Context) {
 			l.opts.Log.Info("policy loaded", "tenant", t.Slug, "version", t.version.Number, "source", t.version.Source)
 		}
 		l.cur.Store(set)
+		l.loaded(ctx, loaded)
 		return
 	}
 }

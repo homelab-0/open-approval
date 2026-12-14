@@ -133,6 +133,8 @@ type Request struct {
 	ExpiresAt         time.Time
 	// Grant is the Grant its approval issued, once approved.
 	Grant *Grant
+	// Reason says why it was cancelled, once cancelled.
+	Reason string
 }
 
 // Options tune the Service.
@@ -190,6 +192,10 @@ func (s *Service) Authorize(ctx context.Context, integ *policy.Integration, inv 
 		if a.refusal == nil {
 			a.refusal = &Refusal{Code: CodeApprovalPending, Detail: "Approval was requested.", Request: a.req}
 		}
+		if a.cause != "" {
+			// Why the Grant that matches no longer applies.
+			a.refusal.Detail = a.cause + " " + a.refusal.Detail
+		}
 		refusal = a.refusal
 		return a.recordRefusal(ctx, q, audit.AuthorizationDenied)
 	})
@@ -216,7 +222,7 @@ func (s *Service) OpenToWait(ctx context.Context, integ *policy.Integration, inv
 		if err != nil || a.refusal != nil {
 			return err
 		}
-		if g, err := s.coveringGrants(ctx, q, a); err != nil || len(g) > 0 {
+		if g, _, err := s.coveringGrants(ctx, q, a); err != nil || len(g) > 0 {
 			return err
 		}
 		if err := s.open(ctx, q, a); err != nil || a.refusal != nil {
@@ -250,29 +256,53 @@ func (s *Service) Await(ctx context.Context, integ *policy.Integration, id uuid.
 	}
 }
 
-// coveringGrants are the active Grants that cover the attempt's Invocation
-// and fit what the Policy allows for it now, soonest to expire first.
-func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt) ([]db.Grant, error) {
-	grants, err := q.ActiveGrants(ctx, db.ActiveGrantsParams{
-		Integration: a.integ.ID, RuntimeID: a.rt.ID, ConnectionID: a.inv.Connection.ID, Now: a.now,
+// recentGrants is how long after a Grant ends Authorization still names it
+// as the reason none applies: a one-time Grant's longest lifetime.
+const recentGrants = 24 * time.Hour
+
+// Why a Grant that matches an Invocation no longer authorizes it. Each is
+// computed at the Authorization, never stored, so undoing the cause restores
+// the Grant.
+const (
+	causeExpired  = "The Grant has expired."
+	causeConsumed = "The Grant was consumed."
+	causeRevoked  = "The Grant was revoked."
+	causeRemapped = "The Runtime's Represented User changed."
+	causeAccount  = "The connection's provider account changed."
+	causeCeiling  = "The action's effective Permission is above the Grant's ceiling."
+	causeShape    = "The current Policy no longer allows the Grant's shape."
+)
+
+// coveringGrants are the Runtime's Grants on the attempt's connection that
+// authorize its Invocation now, soonest to expire first, and why the last
+// to expire of the others that match the Invocation no longer does.
+func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt) (out []db.Grant, cause string, err error) {
+	grants, err := q.RecentGrants(ctx, db.RecentGrantsParams{
+		Integration: a.integ.ID, RuntimeID: a.rt.ID, ConnectionID: a.inv.Connection.ID,
+		Since: a.now.Add(-recentGrants),
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	out := grants[:0]
 	for _, g := range grants {
-		if covers(g, a.inv, a.perm) && fits(g, a.bound) {
+		if !matches(g, a.inv) {
+			continue
+		}
+		if c := a.invalidation(g); c != "" {
+			cause = c
+		} else {
 			out = append(out, g)
 		}
 	}
-	return out, nil
+	return out, cause, nil
 }
 
 // useGrant authorizes the attempt's Invocation under the first active Grant
 // that covers it, consuming the Grant if it is one-time. ok is false when no
 // Grant covers it.
 func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth Authorization, ok bool, err error) {
-	grants, err := s.coveringGrants(ctx, q, a)
+	grants, cause, err := s.coveringGrants(ctx, q, a)
+	a.cause = cause
 	if err != nil {
 		return auth, false, err
 	}
@@ -323,21 +353,54 @@ func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth
 	return auth, false, nil
 }
 
-// covers reports whether a Grant's shape covers the Invocation, whose
-// effective Permission is perm. The Grant's Runtime and connection already
-// match.
-func covers(g db.Grant, inv Invocation, perm Permission) bool {
+// matches reports whether a Grant's patterns match the Invocation: its
+// action, its resource and, for an Exact-Action Grant, its digest. The
+// Grant's Runtime and connection already match.
+func matches(g db.Grant, inv Invocation) bool {
 	switch {
-	case g.AccountID != inv.Connection.Account.ID,
-		!actionMatches(g.ActionPattern, inv.Action.ID),
-		deref(g.Resource) != deref(inv.Resource),
-		perm.Rank() > Permission(g.Ceiling).Rank():
+	case !actionMatches(g.ActionPattern, inv.Action.ID), deref(g.Resource) != deref(inv.Resource):
 		return false
 	case g.Digest != nil:
 		return int(*g.DigestVersion) == inv.Digest.Version && *g.Digest == inv.Digest.Value
 	}
 	return true
 }
+
+// invalidation is why a Grant that matches the attempt's Invocation can't
+// authorize it now, or "" when it can.
+func (a *attempt) invalidation(g db.Grant) string {
+	switch {
+	case g.State == string(GrantConsumed):
+		return causeConsumed
+	case g.State == string(GrantRevoked):
+		return causeRevoked
+	case g.State == string(GrantExpired), !a.now.Before(g.ExpiresAt):
+		return causeExpired
+	case deref(g.RepresentedUser) != a.rt.Person:
+		return causeRemapped
+	case accountOf(g.AccountVerified, g.AccountID, g.ConnectionLabel) != a.inv.Connection.account():
+		return causeAccount
+	case a.perm.Rank() > Permission(g.Ceiling).Rank():
+		return causeCeiling
+	case !fits(g, a.bound):
+		return causeShape
+	}
+	return ""
+}
+
+// accountOf tells a connection's provider account apart: by its account id
+// when the provider verified it, otherwise by the connection's label. A
+// change of either kind, or of whether it is verified, is a change of
+// account.
+func accountOf(verified bool, id, label string) string {
+	if verified {
+		return "verified:" + id
+	}
+	return "label:" + label
+}
+
+// account is the connection's provider account, told apart as accountOf does.
+func (c Connection) account() string { return accountOf(c.Account.Verified, c.Account.ID, c.Label) }
 
 // fits reports whether a Grant is within the bound the current Policy sets
 // for an Invocation: no wider a shape, reusable only where allowed, and a
@@ -397,7 +460,9 @@ type attempt struct {
 	// requirements counts the Review Requirements the Policy sets.
 	requirements int
 	// bound is the widest Grant the Policy allows for the Invocation.
-	bound   policy.Bound
+	bound policy.Bound
+	// cause is why no Grant authorizes the Invocation, when one matches it.
+	cause   string
 	req     *Request
 	created bool
 	refusal *Refusal
@@ -425,8 +490,12 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	}
 	// Read the time only once the lock is held: waiting for it can take a while.
 	a.now = s.clock.Now()
+	// A disabled Runtime still shows which account the connection reaches.
+	if err := s.settleStale(ctx, q, a); err != nil {
+		return nil, err
+	}
 	if !rt.Enabled {
-		return refuse(CodeRuntimeDisabled, "This Runtime is disabled.")
+		return refuse(CodeRuntimeDisabled, reasonDisabled)
 	}
 	ev := tenant.Evaluate(policy.Invocation{
 		Integration: integ.ID, Runtime: rt.ID, RepresentedUser: rt.Person,
@@ -452,15 +521,6 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 	refuse := func(code Code, detail string) error {
 		a.refusal = &Refusal{Code: code, Detail: detail, Request: a.req}
 		return nil
-	}
-	expired, err := q.ExpireDuePending(ctx, db.ExpireDuePendingParams{Integration: integ.ID, RuntimeID: rt.ID, Now: a.now})
-	if err != nil {
-		return err
-	}
-	for _, row := range expired {
-		if err := audit.Append(ctx, q, requestEvent(row, audit.ApprovalRequestExpired, a.now, audit.Actor{Kind: audit.ActorSystem, ID: "expiry"}, a.integ.Tenant)); err != nil {
-			return err
-		}
 	}
 	existing, err := q.FindPending(ctx, db.FindPendingParams{
 		Integration: integ.ID, RuntimeID: rt.ID,
@@ -684,7 +744,7 @@ func toRequest(row db.ApprovalRequest, now time.Time) Request {
 			unmet = int(row.RequirementCount)
 		}
 	}
-	return Request{ID: row.ID, State: state, UnmetRequirements: unmet, ExpiresAt: row.ExpiresAt}
+	return Request{ID: row.ID, State: state, UnmetRequirements: unmet, ExpiresAt: row.ExpiresAt, Reason: deref(row.CancelReason)}
 }
 
 // policyInvocation is what the Policy evaluates a stored request's
