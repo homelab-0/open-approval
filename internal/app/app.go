@@ -107,6 +107,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	jobs, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
 	s.stopJobs = stopJobs
 	s.jobs.Go(func() { policies.Run(jobs, cfg.PolicyReloadInterval) })
+	s.jobs.Go(func() { sweep(jobs, svc, policies, cfg.SweepInterval, log) })
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
@@ -202,4 +203,20 @@ func (s *Server) stopBackground() {
 		s.stopJobs()
 	}
 	s.jobs.Wait()
+}
+
+// sweep expires what has passed its expiry every interval until ctx ends.
+func sweep(ctx context.Context, svc *approval.Service, policies *policy.Live, interval time.Duration, log *slog.Logger) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if err := svc.Sweep(ctx, policies.Current()); err != nil && ctx.Err() == nil {
+				log.Error("expiry sweep failed", "error", err.Error())
+			}
+		}
+	}
 }

@@ -31,9 +31,12 @@ type Config struct {
 	// PolicyReloadInterval is how often the Policy directory is checked for
 	// changes.
 	PolicyReloadInterval time.Duration
-	LogLevel             slog.Level
-	OIDC                 OIDC
-	Sessions             Sessions
+	// SweepInterval is how often pending requests and Grants past their
+	// expiry are marked expired.
+	SweepInterval time.Duration
+	LogLevel      slog.Level
+	OIDC          OIDC
+	Sessions      Sessions
 }
 
 // OIDC is the deployment's one OpenID Connect issuer and its client.
@@ -60,6 +63,7 @@ const (
 	DefaultMaxPendingPerRuntime = 20
 	DefaultClaimWindow          = 5 * time.Minute
 	DefaultPolicyReloadInterval = 10 * time.Second
+	DefaultSweepInterval        = 30 * time.Second
 	DefaultSessionIdle          = 8 * time.Hour
 	DefaultSessionAbsolute      = 24 * time.Hour
 )
@@ -79,6 +83,7 @@ func Load(getenv func(string) string) (Config, error) {
 		MaxPendingPerRuntime: r.positiveInt("OA_MAX_PENDING_PER_RUNTIME", DefaultMaxPendingPerRuntime),
 		ClaimWindow:          r.duration("OA_CLAIM_WINDOW", DefaultClaimWindow),
 		PolicyReloadInterval: r.duration("OA_POLICY_RELOAD_INTERVAL", DefaultPolicyReloadInterval),
+		SweepInterval:        r.duration("OA_SWEEP_INTERVAL", DefaultSweepInterval),
 		LogLevel:             r.level("OA_LOG_LEVEL"),
 		OIDC: OIDC{
 			Issuer:       r.str("OA_OIDC_ISSUER", ""),

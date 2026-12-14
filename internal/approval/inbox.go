@@ -183,6 +183,8 @@ type Detail struct {
 	Grant         *Grant
 	// CanDecide is whether the viewer may decide it now.
 	CanDecide bool
+	// CanCancel is whether the viewer, as a Tenant admin, may cancel it.
+	CanCancel bool
 	// ReviewRequirements are those of a pending request under the current
 	// Policy, in order.
 	ReviewRequirements []ReviewRequirement
@@ -236,6 +238,7 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 		return Detail{}, fmt.Errorf("preview of request %s: %w", id, err)
 	}
 	d.CanDecide = d.State == StatePending && !decidedBy(d.Decisions, handle) && tenant.Eligible(inv, handle)
+	d.CanCancel = d.State == StatePending && tenant.IsAdmin(handle)
 	approved := approvedBy(decisions)
 	if r, ok := review(tenant, row, approved, now); ok {
 		d.ReviewRequirements = reviewRequirements(r, d.RepresentedUser, d.Decisions)

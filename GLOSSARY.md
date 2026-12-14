@@ -64,6 +64,10 @@ _Avoid_: Vote, response, approval
 The permission an approving **Decision** produces; either **one-time** (spent by exactly one **Authorization**) or **reusable** (valid until it expires or is revoked). It stops applying while its **Runtime** is disabled or acts for another **Represented User**, the connection reaches another provider account, the action's effective **Permission** rises above its ceiling, or the **Policy** no longer allows its shape, and applies again once the cause is undone.
 _Avoid_: Lease, receipt, token, approval
 
+**Kill Switch**:
+A **Runtime**'s "Revoke all": it revokes every active **Grant** of that **Runtime** at once. Its **Represented User** can use it on their own **Runtimes**; an admin on any.
+_Avoid_: Panic button, emergency stop
+
 **Exact-Action Grant**:
 A **Grant** additionally bound to the input digest of exactly one **Invocation**.
 _Avoid_: Pinned grant, argument-bound approval

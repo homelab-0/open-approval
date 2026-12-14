@@ -106,6 +106,7 @@ type Grant struct {
 	PolicyVersion     *int64
 	ConnectionLabel   string
 	AccountVerified   bool
+	RevokedAt         *time.Time
 }
 
 type IdempotencyKey struct {

@@ -351,6 +351,16 @@ type GetApprovalRequestParams struct {
 	Wait *Wait `form:"wait,omitempty" json:"wait,omitempty"`
 }
 
+// CancelApprovalRequestParams defines parameters for CancelApprovalRequest.
+type CancelApprovalRequestParams struct {
+	// IdempotencyKey Scoped to the Integration and kept for 24 hours. The same key on the
+	// same endpoint with the same body replays the original response, even
+	// if `wait` differs; a concurrent duplicate waits for the original. The
+	// same key with a different endpoint or body is rejected with 409.
+	// Request bodies are limited to 1 MiB.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // AuthorizeParams defines parameters for Authorize.
 type AuthorizeParams struct {
 	// Wait Seconds to long-poll for a change, from 0 to 50.
@@ -391,6 +401,9 @@ type ServerInterface interface {
 	// GetApprovalRequest Get an Approval Request's status
 	// (GET /v1/approval-requests/{id})
 	GetApprovalRequest(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, params GetApprovalRequestParams)
+	// CancelApprovalRequest Cancel a pending Approval Request
+	// (POST /v1/approval-requests/{id}/cancel)
+	CancelApprovalRequest(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, params CancelApprovalRequestParams)
 	// Authorize Authorize an Invocation immediately before dispatch
 	// (POST /v1/authorizations)
 	Authorize(w http.ResponseWriter, r *http.Request, params AuthorizeParams)
@@ -486,6 +499,60 @@ func (siw *ServerInterfaceWrapper) GetApprovalRequest(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetApprovalRequest(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CancelApprovalRequest operation middleware
+func (siw *ServerInterfaceWrapper) CancelApprovalRequest(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CancelApprovalRequestParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CancelApprovalRequest(w, r, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -731,6 +798,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/authorizations/{id}/outcome", wrapper.ReportOutcome)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/approval-requests", wrapper.CreateApprovalRequest)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/approval-requests/{id}", wrapper.GetApprovalRequest)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/approval-requests/{id}/cancel", wrapper.CancelApprovalRequest)
 
 	return m
 }

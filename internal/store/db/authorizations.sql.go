@@ -32,8 +32,79 @@ func (q *Queries) ConsumeGrant(ctx context.Context, arg ConsumeGrantParams) (uui
 	return id, err
 }
 
+const dueGrants = `-- name: DueGrants :many
+SELECT id FROM grants
+WHERE state = 'active' AND expires_at <= $1
+ORDER BY expires_at
+LIMIT 500
+`
+
+// Active Grants past their expiry, soonest first, for the sweep.
+func (q *Queries) DueGrants(ctx context.Context, now time.Time) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, dueGrants, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const expireGrant = `-- name: ExpireGrant :one
+UPDATE grants
+SET state = 'expired'
+WHERE id = $1 AND state = 'active' AND expires_at <= $2
+RETURNING id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at
+`
+
+type ExpireGrantParams struct {
+	ID  uuid.UUID
+	Now time.Time
+}
+
+func (q *Queries) ExpireGrant(ctx context.Context, arg ExpireGrantParams) (Grant, error) {
+	row := q.db.QueryRow(ctx, expireGrant, arg.ID, arg.Now)
+	var i Grant
+	err := row.Scan(
+		&i.ID,
+		&i.Tenant,
+		&i.Integration,
+		&i.RuntimeID,
+		&i.RepresentedUser,
+		&i.ApprovalRequestID,
+		&i.Shape,
+		&i.ConnectionID,
+		&i.AccountID,
+		&i.ActionPattern,
+		&i.Resource,
+		&i.Ceiling,
+		&i.DigestVersion,
+		&i.Digest,
+		&i.OneTime,
+		&i.State,
+		&i.IssuedAt,
+		&i.ExpiresAt,
+		&i.ConsumedAt,
+		&i.PolicyVersion,
+		&i.ConnectionLabel,
+		&i.AccountVerified,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
 const getGrant = `-- name: GetGrant :one
-SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified FROM grants WHERE id = $1
+SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at FROM grants WHERE id = $1
 `
 
 func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
@@ -62,6 +133,7 @@ func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
 		&i.PolicyVersion,
 		&i.ConnectionLabel,
 		&i.AccountVerified,
+		&i.RevokedAt,
 	)
 	return i, err
 }
@@ -124,6 +196,96 @@ func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizati
 	return i, err
 }
 
+const listTenantActiveGrants = `-- name: ListTenantActiveGrants :many
+SELECT g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason
+FROM grants g JOIN approval_requests r ON r.id = g.approval_request_id
+WHERE g.tenant = $1 AND g.state = 'active' AND g.expires_at > $2
+ORDER BY g.integration, g.runtime_id, g.expires_at, g.id
+`
+
+type ListTenantActiveGrantsParams struct {
+	Tenant string
+	Now    time.Time
+}
+
+type ListTenantActiveGrantsRow struct {
+	Grant           Grant
+	ApprovalRequest ApprovalRequest
+}
+
+// The Tenant's active Grants with the requests that issued them, by
+// Runtime, soonest to expire first.
+func (q *Queries) ListTenantActiveGrants(ctx context.Context, arg ListTenantActiveGrantsParams) ([]ListTenantActiveGrantsRow, error) {
+	rows, err := q.db.Query(ctx, listTenantActiveGrants, arg.Tenant, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTenantActiveGrantsRow
+	for rows.Next() {
+		var i ListTenantActiveGrantsRow
+		if err := rows.Scan(
+			&i.Grant.ID,
+			&i.Grant.Tenant,
+			&i.Grant.Integration,
+			&i.Grant.RuntimeID,
+			&i.Grant.RepresentedUser,
+			&i.Grant.ApprovalRequestID,
+			&i.Grant.Shape,
+			&i.Grant.ConnectionID,
+			&i.Grant.AccountID,
+			&i.Grant.ActionPattern,
+			&i.Grant.Resource,
+			&i.Grant.Ceiling,
+			&i.Grant.DigestVersion,
+			&i.Grant.Digest,
+			&i.Grant.OneTime,
+			&i.Grant.State,
+			&i.Grant.IssuedAt,
+			&i.Grant.ExpiresAt,
+			&i.Grant.ConsumedAt,
+			&i.Grant.PolicyVersion,
+			&i.Grant.ConnectionLabel,
+			&i.Grant.AccountVerified,
+			&i.Grant.RevokedAt,
+			&i.ApprovalRequest.ID,
+			&i.ApprovalRequest.Tenant,
+			&i.ApprovalRequest.Integration,
+			&i.ApprovalRequest.RuntimeID,
+			&i.ApprovalRequest.RepresentedUser,
+			&i.ApprovalRequest.ConnectionID,
+			&i.ApprovalRequest.ConnectionLabel,
+			&i.ApprovalRequest.AccountID,
+			&i.ApprovalRequest.AccountVerified,
+			&i.ApprovalRequest.ActionID,
+			&i.ApprovalRequest.ActionTitle,
+			&i.ApprovalRequest.ActionDescription,
+			&i.ApprovalRequest.DeclaredPermission,
+			&i.ApprovalRequest.DeclaredScopes,
+			&i.ApprovalRequest.EffectivePermission,
+			&i.ApprovalRequest.Resource,
+			&i.ApprovalRequest.DigestVersion,
+			&i.ApprovalRequest.Digest,
+			&i.ApprovalRequest.Preview,
+			&i.ApprovalRequest.RequirementCount,
+			&i.ApprovalRequest.State,
+			&i.ApprovalRequest.CreatedAt,
+			&i.ApprovalRequest.ExpiresAt,
+			&i.ApprovalRequest.DecidedAt,
+			&i.ApprovalRequest.PolicyVersion,
+			&i.ApprovalRequest.SuggestedShape,
+			&i.ApprovalRequest.CancelReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockClaim = `-- name: LockClaim :one
 SELECT id, tenant, integration, runtime_id, grant_id, action_id, permission, digest_version, digest, authorized_at, outcome_due_by, outcome, outcome_at FROM authorizations
 WHERE id = $1 AND integration = $2 AND outcome_due_by IS NOT NULL
@@ -158,8 +320,85 @@ func (q *Queries) LockClaim(ctx context.Context, arg LockClaimParams) (Authoriza
 	return i, err
 }
 
+const lockTenantGrant = `-- name: LockTenantGrant :one
+SELECT g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason
+FROM grants g JOIN approval_requests r ON r.id = g.approval_request_id
+WHERE g.id = $1 AND g.tenant = $2
+FOR UPDATE OF g
+`
+
+type LockTenantGrantParams struct {
+	ID     uuid.UUID
+	Tenant string
+}
+
+type LockTenantGrantRow struct {
+	Grant           Grant
+	ApprovalRequest ApprovalRequest
+}
+
+// Locks one of the Tenant's Grants, with the request that issued it, to
+// revoke it.
+func (q *Queries) LockTenantGrant(ctx context.Context, arg LockTenantGrantParams) (LockTenantGrantRow, error) {
+	row := q.db.QueryRow(ctx, lockTenantGrant, arg.ID, arg.Tenant)
+	var i LockTenantGrantRow
+	err := row.Scan(
+		&i.Grant.ID,
+		&i.Grant.Tenant,
+		&i.Grant.Integration,
+		&i.Grant.RuntimeID,
+		&i.Grant.RepresentedUser,
+		&i.Grant.ApprovalRequestID,
+		&i.Grant.Shape,
+		&i.Grant.ConnectionID,
+		&i.Grant.AccountID,
+		&i.Grant.ActionPattern,
+		&i.Grant.Resource,
+		&i.Grant.Ceiling,
+		&i.Grant.DigestVersion,
+		&i.Grant.Digest,
+		&i.Grant.OneTime,
+		&i.Grant.State,
+		&i.Grant.IssuedAt,
+		&i.Grant.ExpiresAt,
+		&i.Grant.ConsumedAt,
+		&i.Grant.PolicyVersion,
+		&i.Grant.ConnectionLabel,
+		&i.Grant.AccountVerified,
+		&i.Grant.RevokedAt,
+		&i.ApprovalRequest.ID,
+		&i.ApprovalRequest.Tenant,
+		&i.ApprovalRequest.Integration,
+		&i.ApprovalRequest.RuntimeID,
+		&i.ApprovalRequest.RepresentedUser,
+		&i.ApprovalRequest.ConnectionID,
+		&i.ApprovalRequest.ConnectionLabel,
+		&i.ApprovalRequest.AccountID,
+		&i.ApprovalRequest.AccountVerified,
+		&i.ApprovalRequest.ActionID,
+		&i.ApprovalRequest.ActionTitle,
+		&i.ApprovalRequest.ActionDescription,
+		&i.ApprovalRequest.DeclaredPermission,
+		&i.ApprovalRequest.DeclaredScopes,
+		&i.ApprovalRequest.EffectivePermission,
+		&i.ApprovalRequest.Resource,
+		&i.ApprovalRequest.DigestVersion,
+		&i.ApprovalRequest.Digest,
+		&i.ApprovalRequest.Preview,
+		&i.ApprovalRequest.RequirementCount,
+		&i.ApprovalRequest.State,
+		&i.ApprovalRequest.CreatedAt,
+		&i.ApprovalRequest.ExpiresAt,
+		&i.ApprovalRequest.DecidedAt,
+		&i.ApprovalRequest.PolicyVersion,
+		&i.ApprovalRequest.SuggestedShape,
+		&i.ApprovalRequest.CancelReason,
+	)
+	return i, err
+}
+
 const recentGrants = `-- name: RecentGrants :many
-SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified FROM grants
+SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at FROM grants
 WHERE integration = $1 AND runtime_id = $2
   AND connection_id = $3
   AND expires_at > $4
@@ -213,6 +452,7 @@ func (q *Queries) RecentGrants(ctx context.Context, arg RecentGrantsParams) ([]G
 			&i.PolicyVersion,
 			&i.ConnectionLabel,
 			&i.AccountVerified,
+			&i.RevokedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -239,4 +479,77 @@ type RecordOutcomeParams struct {
 func (q *Queries) RecordOutcome(ctx context.Context, arg RecordOutcomeParams) error {
 	_, err := q.db.Exec(ctx, recordOutcome, arg.Outcome, arg.Now, arg.ID)
 	return err
+}
+
+const revokeGrant = `-- name: RevokeGrant :exec
+UPDATE grants SET state = 'revoked', revoked_at = $1::timestamptz
+WHERE id = $2 AND state = 'active'
+`
+
+type RevokeGrantParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+func (q *Queries) RevokeGrant(ctx context.Context, arg RevokeGrantParams) error {
+	_, err := q.db.Exec(ctx, revokeGrant, arg.Now, arg.ID)
+	return err
+}
+
+const revokeRuntimeGrants = `-- name: RevokeRuntimeGrants :many
+UPDATE grants SET state = 'revoked', revoked_at = $1::timestamptz
+WHERE integration = $2 AND runtime_id = $3
+  AND state = 'active' AND expires_at > $1::timestamptz
+RETURNING id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at
+`
+
+type RevokeRuntimeGrantsParams struct {
+	Now         time.Time
+	Integration string
+	RuntimeID   string
+}
+
+// Revokes every active Grant of a Runtime: its kill switch.
+func (q *Queries) RevokeRuntimeGrants(ctx context.Context, arg RevokeRuntimeGrantsParams) ([]Grant, error) {
+	rows, err := q.db.Query(ctx, revokeRuntimeGrants, arg.Now, arg.Integration, arg.RuntimeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Grant
+	for rows.Next() {
+		var i Grant
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tenant,
+			&i.Integration,
+			&i.RuntimeID,
+			&i.RepresentedUser,
+			&i.ApprovalRequestID,
+			&i.Shape,
+			&i.ConnectionID,
+			&i.AccountID,
+			&i.ActionPattern,
+			&i.Resource,
+			&i.Ceiling,
+			&i.DigestVersion,
+			&i.Digest,
+			&i.OneTime,
+			&i.State,
+			&i.IssuedAt,
+			&i.ExpiresAt,
+			&i.ConsumedAt,
+			&i.PolicyVersion,
+			&i.ConnectionLabel,
+			&i.AccountVerified,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

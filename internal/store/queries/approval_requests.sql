@@ -68,3 +68,16 @@ SELECT * FROM approval_requests
 WHERE id = ANY(@ids::uuid[]) AND state = 'pending'
 ORDER BY id
 FOR UPDATE;
+
+-- name: DueRequests :many
+-- Pending requests past their expiry, soonest first, for the sweep.
+SELECT id FROM approval_requests
+WHERE state = 'pending' AND expires_at <= @now
+ORDER BY expires_at
+LIMIT 500;
+
+-- name: ExpireRequest :one
+UPDATE approval_requests
+SET state = 'expired'
+WHERE id = @id AND state = 'pending' AND expires_at <= @now
+RETURNING *;

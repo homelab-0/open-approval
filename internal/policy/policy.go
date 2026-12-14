@@ -1019,3 +1019,9 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // Len is the number of Tenants.
 func (s *Set) Len() int { return len(s.tenants) }
+
+// Tenant returns the Tenant with the slug.
+func (s *Set) Tenant(slug string) (*Tenant, bool) {
+	t, ok := s.tenants[slug]
+	return t, ok
+}

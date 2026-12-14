@@ -1,0 +1,30 @@
+{{define "content"}}
+<div class="page-h"><div><h1>Grants</h1><p>Active Grants you may revoke. A revoked Grant stops at its next Authorization.</p></div></div>
+<div class="stack">
+{{range .Runtimes}}
+<section class="card" aria-labelledby="runtime-{{.Integration}}-{{.RuntimeID}}-h">
+  <div class="card-h">
+    <h2 id="runtime-{{.Integration}}-{{.RuntimeID}}-h">{{.RuntimeID}}{{with .RepresentedUser}} <span class="faint">for</span> {{.}}{{end}}</h2>
+    {{if .CanKill}}<form id="kill-{{.Integration}}-{{.RuntimeID}}" method="post" action="/runtimes/{{.Integration}}/{{.RuntimeID}}/kill-switch">
+      <button class="btn btn-sm btn-danger" type="submit">{{icon "x"}}Revoke all</button>
+    </form>{{end}}
+  </div>
+  <table class="table">
+    <thead><tr><th>Action</th><th>Grant</th><th>Permission</th><th class="hide-sm">Expires</th><th></th></tr></thead>
+    <tbody>{{range .Grants}}
+    <tr id="grant-{{.ID}}">
+      <td><code>{{.ActionPattern}}</code><div class="small"><a href="/requests/{{.RequestID}}">{{.Title}}</a></div></td>
+      <td>{{cardTitle .Card}}</td>
+      <td>{{template "permission" .Ceiling}}</td>
+      <td class="hide-sm small muted">{{until .ExpiresAt}}</td>
+      <td><form id="revoke-{{.ID}}" method="post" action="/grants/{{.ID}}/revoke">
+        <button class="btn btn-sm btn-danger" type="submit">Revoke</button>
+      </form></td>
+    </tr>{{end}}</tbody>
+  </table>
+</section>
+{{else}}
+<div class="empty" id="no-grants"><div class="ring">{{icon "check"}}</div><div class="title">Nothing to revoke</div><div class="small">No active Grant is yours to revoke.</div></div>
+{{end}}
+</div>
+{{end}}

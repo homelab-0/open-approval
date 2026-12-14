@@ -95,7 +95,11 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /{$}", s.signedIn(s.inboxPage))
 	mux.HandleFunc("GET /requests/{id}", s.signedIn(s.requestPage))
 	mux.HandleFunc("POST /requests/{id}/decision", s.signedIn(s.decide))
+	mux.HandleFunc("POST /requests/{id}/cancel", s.signedIn(s.cancel))
 	mux.HandleFunc("GET /policy", s.signedIn(s.policyPage))
+	mux.HandleFunc("GET /grants", s.signedIn(s.grantsPage))
+	mux.HandleFunc("POST /grants/{id}/revoke", s.signedIn(s.revoke))
+	mux.HandleFunc("POST /runtimes/{integration}/{runtime}/kill-switch", s.signedIn(s.killSwitch))
 	return s.headers(http.NewCrossOriginProtection().Handler(mux)), nil
 }
 
@@ -190,6 +194,65 @@ type policyPage struct {
 	Policy policy.Version
 }
 
+// grantsPage lists the active Grants the viewer may revoke, by Runtime.
+func (s *server) grantsPage(w http.ResponseWriter, r *http.Request, v *viewer) {
+	runtimes, err := s.Service.Grants(r.Context(), v.tenant, v.person.Handle)
+	if err != nil {
+		s.unavailable(w, err)
+		return
+	}
+	s.render(w, "grants", grantsPage{
+		shellPage: shellPage{Title: "Grants", Nav: "grants", Viewer: v.view(), NeedsCount: s.needsCount(r, v)},
+		Runtimes:  runtimes,
+	})
+}
+
+// grantsPage is the Grants page.
+type grantsPage struct {
+	shellPage
+	Runtimes []approval.RuntimeGrants
+}
+
+// revoke revokes one Grant from its Revoke button.
+func (s *server) revoke(w http.ResponseWriter, r *http.Request, v *viewer) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		s.noSuchGrant(w)
+		return
+	}
+	switch err := s.Service.Revoke(r.Context(), v.tenant, v.person.Handle, id); {
+	case err == nil:
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+	case errors.Is(err, approval.ErrGrantNotActive):
+		s.refused(w, http.StatusConflict, "not-active", "This Grant is no longer active",
+			"It was already used up, revoked or expired. Nothing changed.", "/grants")
+	case errors.Is(err, approval.ErrNotFound):
+		s.noSuchGrant(w)
+	default:
+		s.unavailable(w, err)
+	}
+}
+
+// killSwitch revokes every active Grant of a Runtime from its Revoke all
+// button.
+func (s *server) killSwitch(w http.ResponseWriter, r *http.Request, v *viewer) {
+	switch err := s.Service.KillSwitch(r.Context(), v.tenant, v.person.Handle, r.PathValue("integration"), r.PathValue("runtime")); {
+	case err == nil:
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+	case errors.Is(err, approval.ErrNotPermitted):
+		s.refused(w, http.StatusForbidden, "not-permitted", "You can't cut off this Runtime",
+			"Only the person it acts for, or an admin, can revoke all of its Grants. Nothing changed.", "/grants")
+	case errors.Is(err, approval.ErrNotFound):
+		s.problem(w, http.StatusNotFound, "not-found", "No such Runtime", "The Policy doesn't register it.")
+	default:
+		s.unavailable(w, err)
+	}
+}
+
+func (s *server) noSuchGrant(w http.ResponseWriter) {
+	s.problem(w, http.StatusNotFound, "not-found", "No such Grant", "It doesn't exist, or it isn't yours to revoke.")
+}
+
 // decide records the viewer's Decision from the decision form. Opening the
 // request page never decides anything: only this POST does.
 func (s *server) decide(w http.ResponseWriter, r *http.Request, v *viewer) {
@@ -221,6 +284,29 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, v *viewer) {
 	case errors.Is(err, approval.ErrNotEligible):
 		s.refused(w, http.StatusForbidden, "not-eligible", "You can't decide this request",
 			"Under the current Policy you aren't one of its Reviewers. Nothing was decided.", back)
+	case errors.Is(err, approval.ErrNotFound):
+		s.notFound(w)
+	default:
+		s.unavailable(w, err)
+	}
+}
+
+// cancel cancels a pending request from an admin's Cancel button.
+func (s *server) cancel(w http.ResponseWriter, r *http.Request, v *viewer) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		s.notFound(w)
+		return
+	}
+	back := "/requests/" + id.String()
+	err = s.Service.CancelAsAdmin(r.Context(), v.tenant, v.person.Handle, id)
+	switch {
+	case err == nil:
+		http.Redirect(w, r, back, http.StatusSeeOther) //nolint:gosec // a local path built from a parsed UUID
+	case errors.Is(err, approval.ErrNotPending):
+		s.refused(w, http.StatusConflict, "not-pending", "This request is no longer pending", "It was settled before you cancelled it. Nothing changed.", back)
+	case errors.Is(err, approval.ErrNotPermitted):
+		s.refused(w, http.StatusForbidden, "not-admin", "Only admins can cancel a request", "Ask one of your Tenant's admins. Nothing changed.", back)
 	case errors.Is(err, approval.ErrNotFound):
 		s.notFound(w)
 	default:
@@ -297,6 +383,7 @@ var layouts = map[string]string{
 	"inbox":      "shell",
 	"request":    "shell",
 	"policy":     "shell",
+	"grants":     "shell",
 	"not-member": "solo",
 	"signed-out": "solo",
 	"problem":    "solo",

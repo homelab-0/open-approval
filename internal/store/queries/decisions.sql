@@ -57,3 +57,9 @@ ORDER BY decided_at, id;
 SELECT * FROM approval_requests
 WHERE tenant = @tenant AND state IN ('approved', 'denied', 'cancelled') AND decided_at > @since::timestamptz
 ORDER BY decided_at DESC, id;
+
+-- name: LockIntegrationRequest :one
+-- Locks one of the Integration's Approval Requests for it to cancel.
+SELECT * FROM approval_requests
+WHERE id = @id AND integration = @integration
+FOR UPDATE;
