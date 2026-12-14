@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/app"
@@ -184,6 +185,9 @@ func (i *Instance) Replica() *Instance {
 	i.t.Helper()
 	return launch(i.t, maps.Clone(i.env), i.Clock, i.Issuer, i.Channel)
 }
+
+// Stop stops the instance, as a replica shut down for an update is.
+func (i *Instance) Stop() { i.stop() }
 
 // RestartWithoutChannel restarts the service like Restart, but with no
 // Channel, as when an operator removes the Discord keys.
@@ -374,6 +378,20 @@ func (i *Instance) AuditEvents() []map[string]any {
 	return events
 }
 
+// ButtonsLive reports whether presses of the buttons carrying these
+// handles reach their request: whether the send that showed them has been
+// recorded, which happens just after the Channel accepts it.
+func (i *Instance) ButtonsLive(handles ...string) bool {
+	i.t.Helper()
+	conn := i.connect(i.DatabaseURL)
+	defer conn.Close(context.Background()) //nolint:errcheck // a test helper's read-only connection
+	var n int
+	if err := conn.QueryRow(context.Background(), "SELECT count(*) FROM channel_handles WHERE handle = ANY($1)", handles).Scan(&n); err != nil {
+		i.t.Fatal(err)
+	}
+	return n == len(handles)
+}
+
 // ChainLink is one stored audit event with its place in the hash chain.
 type ChainLink struct {
 	Tenant   string
@@ -419,9 +437,15 @@ func (i *Instance) AsService(sql string, args ...any) error {
 }
 
 // connect opens a connection; the caller closes it.
+// The URL is parsed as a pool's, so pool settings such as pool_max_conns,
+// which a connection alone rejects, are dropped.
 func (i *Instance) connect(url string) *pgx.Conn {
 	i.t.Helper()
-	conn, err := pgx.Connect(context.Background(), url)
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	conn, err := pgx.ConnectConfig(context.Background(), cfg.ConnConfig)
 	if err != nil {
 		i.t.Fatal(err)
 	}

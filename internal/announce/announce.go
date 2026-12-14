@@ -55,6 +55,7 @@ const (
 const (
 	kindRequest        = "request"
 	kindOutcomeUnknown = "outcome_unknown"
+	kindDecision       = "decision"
 )
 
 // rendered is what a message says now, and whether what it is about is
@@ -195,9 +196,18 @@ func (a *Announcer) handle(ctx context.Context, q *db.Queries, tenant *policy.Te
 	switch ev.Type {
 	case audit.ApprovalRequestCreated, audit.ApprovalRequestApproved, audit.ApprovalRequestDenied,
 		audit.ApprovalRequestExpired, audit.ApprovalRequestCancelled, audit.DecisionRecorded:
-		if ev.ApprovalRequestID != nil {
-			return a.reconcile(ctx, q, tenant, *ev.ApprovalRequestID)
+		if ev.ApprovalRequestID == nil {
+			return nil
 		}
+		if ev.Type == audit.DecisionRecorded && ev.Provenance != nil && ev.Provenance.LinkedAccountID != "" {
+			if err := q.QueueDecisionMessage(ctx, db.QueueDecisionMessageParams{
+				ID: uuid.New(), Tenant: tenant.Slug, ApprovalRequestID: *ev.ApprovalRequestID, Reviewer: ev.Reviewer,
+				ButtonKey: newButtonKey(), Now: a.clock.Now(),
+			}); err != nil {
+				return err
+			}
+		}
+		return a.reconcile(ctx, q, tenant, *ev.ApprovalRequestID)
 	case audit.OutcomeReported, audit.OutcomeTimedOut:
 		if ev.AuthorizationID != nil && (ev.Type == audit.OutcomeTimedOut || ev.Data["outcome"] == string(approval.Unknown)) {
 			return a.queueOutcome(ctx, q, tenant, ev)
@@ -361,6 +371,8 @@ func (a *Announcer) render(ctx context.Context, q *db.Queries, m db.ChannelMessa
 		return a.renderOutcome(ctx, q, tenant, m, la)
 	case m.Kind == kindRequest:
 		return a.renderRequest(ctx, q, tenant, m, la)
+	case m.Kind == kindDecision:
+		return a.renderDecision(ctx, q, tenant, m, la)
 	}
 	return rendered{}, false, fmt.Errorf("channel message %s: unknown kind %q", m.ID, m.Kind)
 }
@@ -378,6 +390,29 @@ func (a *Announcer) renderOutcome(ctx context.Context, q *db.Queries, tenant *po
 		return rendered{}, false, nil
 	}
 	return rendered{msg: outcomeMessage(o, a.publicURL), final: !o.Unsettled}, true, nil
+}
+
+// renderDecision is the confirmation of a Decision recorded from the
+// account, sent once while it is linked.
+func (a *Announcer) renderDecision(ctx context.Context, q *db.Queries, tenant *policy.Tenant, m db.ChannelMessage, la db.LinkedAccount) (rendered, bool, error) {
+	if la.RevokedAt != nil {
+		return rendered{}, false, nil
+	}
+	d, err := q.GetDecision(ctx, db.GetDecisionParams{ID: *m.DecisionID, Tenant: tenant.Slug})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return rendered{}, false, nil
+	}
+	if err != nil {
+		return rendered{}, false, err
+	}
+	ann, err := a.approvals.Announcement(ctx, q, tenant, d.ApprovalRequestID)
+	if errors.Is(err, approval.ErrNotFound) {
+		return rendered{}, false, nil
+	}
+	if err != nil {
+		return rendered{}, false, err
+	}
+	return rendered{msg: decisionMessage(ann, approval.Verdict(d.Verdict), a.publicURL), final: true}, true, nil
 }
 
 // renderRequest is what a message about a request says now.

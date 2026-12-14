@@ -81,3 +81,21 @@ ON CONFLICT (authorization_id, linked_account_id) DO NOTHING;
 -- Asks for every message about a claim's Outcome to be rendered again.
 UPDATE channel_messages SET version = version + 1
 WHERE authorization_id = @authorization_id;
+
+-- name: GetChannelHandle :one
+-- What a pressed button stands for, and the account it was sent to.
+SELECT sqlc.embed(h), sqlc.embed(la)
+FROM channel_handles h JOIN linked_accounts la ON la.id = h.linked_account_id
+WHERE h.handle = @handle;
+
+-- name: QueueDecisionMessage :exec
+-- Queues the confirmation of a Reviewer's Decision on a request to the
+-- Linked Account it came from, if it came from one, once.
+INSERT INTO channel_messages (id, tenant, kind, decision_id, linked_account_id, button_key, next_attempt_at, created_at)
+SELECT @id, @tenant, 'decision', d.id, d.linked_account_id, @button_key, @now, @now
+FROM decisions d
+WHERE d.approval_request_id = @approval_request_id AND d.reviewer = @reviewer AND d.linked_account_id IS NOT NULL
+ON CONFLICT (decision_id, linked_account_id) DO NOTHING;
+
+-- name: GetDecision :one
+SELECT * FROM decisions WHERE id = @id AND tenant = @tenant;

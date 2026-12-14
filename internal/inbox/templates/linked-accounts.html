@@ -12,9 +12,16 @@
       <dt>MFA when linked</dt><dd id="{{.Channel}}-mfa">{{if .MFA}}On{{else}}Off{{end}}</dd>
       <dt>Linked</dt><dd class="muted">{{ago .LinkedAt}}</dd>
     </dl>
+    <div class="row">
     <form id="unlink-{{.Channel}}" method="post" action="/linked-accounts/{{.ID}}/unlink">
       <button class="btn btn-sm btn-danger" type="submit">Unlink</button>
     </form>
+    <form id="unlink-revoke-{{.Channel}}" method="post" action="/linked-accounts/{{.ID}}/unlink">
+      <input type="hidden" name="revoke" value="grants">
+      <button class="btn btn-sm btn-danger" type="submit">Unlink and revoke its Grants</button>
+    </form>
+    </div>
+    <p class="small muted">Revoking ends every active Grant approved from this account, as when it is no longer in your hands.</p>
   {{end}}{{else}}
     <p class="small muted">Not linked. Linking needs a sign-in in the last 15 minutes, and sends a message to the account to confirm it.</p>
     {{if eq $.Continue .Name}}<p class="small" id="continue-note">You signed in again. Continue to {{.Title}} to finish linking.</p>
@@ -40,9 +47,12 @@
       <td>{{.ChannelTitle}}</td>
       <td><code>{{.PlatformUserID}}</code></td>
       <td class="hide-sm">{{if .MFA}}On{{else}}Off{{end}}</td>
-      <td><form id="unlink-person-{{.Person}}-{{.Channel}}" method="post" action="/linked-accounts/{{.ID}}/unlink">
+      <td><div class="row"><form id="unlink-person-{{.Person}}-{{.Channel}}" method="post" action="/linked-accounts/{{.ID}}/unlink">
         <button class="btn btn-sm btn-danger" type="submit">Unlink</button>
-      </form></td>
+      </form><form id="unlink-revoke-person-{{.Person}}-{{.Channel}}" method="post" action="/linked-accounts/{{.ID}}/unlink">
+        <input type="hidden" name="revoke" value="grants">
+        <button class="btn btn-sm btn-danger" type="submit">Unlink and revoke its Grants</button>
+      </form></div></td>
     </tr>{{end}}</tbody>
   </table>{{else}}<div class="empty small" id="no-others">No one else in the Tenant has linked an account.</div>{{end}}
 </section>

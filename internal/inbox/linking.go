@@ -201,7 +201,13 @@ func (s *server) unlink(w http.ResponseWriter, r *http.Request, v *viewer) {
 		s.noSuchAccount(w)
 		return
 	}
-	switch err := s.Linking.Unlink(r.Context(), v.tenant, v.person.Handle, id); {
+	var hook linking.UnlinkHook
+	if r.PostFormValue("revoke") == "grants" {
+		hook = func(ctx context.Context, q *db.Queries, linkedAccountID uuid.UUID) error {
+			return s.Service.RevokeDecidedFrom(ctx, q, v.tenant, v.person.Handle, linkedAccountID)
+		}
+	}
+	switch err := s.Linking.Unlink(r.Context(), v.tenant, v.person.Handle, id, hook); {
 	case err == nil:
 		http.Redirect(w, r, "/linked-accounts", http.StatusSeeOther)
 	case errors.Is(err, linking.ErrNotLinked):

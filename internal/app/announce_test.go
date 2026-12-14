@@ -46,10 +46,21 @@ func dmsAbout(oa *oatest.Instance, platformUserID string, ref *gen.ApprovalReque
 	return out
 }
 
-// announcement waits for the one DM to the account about the request.
+// announcement waits for the one DM to the account about the request, and
+// for its buttons to work, as they do by the time a person could press one.
 func announcement(t *testing.T, oa *oatest.Instance, platformUserID string, ref *gen.ApprovalRequestRef) channel.Message {
 	t.Helper()
-	waitFor(t, func() bool { return len(dmsAbout(oa, platformUserID, ref)) > 0 })
+	waitFor(t, func() bool {
+		dms := dmsAbout(oa, platformUserID, ref)
+		if len(dms) == 0 {
+			return false
+		}
+		var handles []string
+		for _, h := range verdictButtons(dms[len(dms)-1]) {
+			handles = append(handles, h)
+		}
+		return oa.ButtonsLive(handles...)
+	})
 	dms := dmsAbout(oa, platformUserID, ref)
 	if len(dms) != 1 {
 		t.Fatalf("%d DMs about the request: %+v", len(dms), dms)

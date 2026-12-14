@@ -145,3 +145,13 @@ FROM authorizations a
 JOIN grants g ON g.id = a.grant_id
 JOIN approval_requests r ON r.id = g.approval_request_id
 WHERE a.id = @id AND a.tenant = @tenant AND a.outcome_due_by IS NOT NULL;
+
+-- name: ListActiveGrantsDecidedFrom :many
+-- The Tenant's active Grants issued by requests approved from a Linked
+-- Account, by Runtime.
+SELECT g.id, g.integration, g.runtime_id FROM grants g
+WHERE g.tenant = @tenant AND g.state = 'active' AND g.expires_at > @now::timestamptz
+  AND EXISTS (
+      SELECT 1 FROM decisions d
+      WHERE d.approval_request_id = g.approval_request_id AND d.linked_account_id = @linked_account_id AND d.verdict = 'approve')
+ORDER BY g.integration, g.runtime_id, g.id;

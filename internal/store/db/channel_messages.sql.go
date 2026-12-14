@@ -85,7 +85,7 @@ func (q *Queries) AdvanceChannelCursor(ctx context.Context, arg AdvanceChannelCu
 }
 
 const claimDueMessage = `-- name: ClaimDueMessage :one
-SELECT m.id, m.seq, m.tenant, m.kind, m.approval_request_id, m.authorization_id, m.linked_account_id, m.conversation_id, m.message_id, m.version, m.sent_version, m.attempts, m.button_key, m.next_attempt_at, m.created_at, la.id, la.tenant, la.person, la.channel, la.platform_user_id, la.mfa_at_link, la.linked_at, la.revoked_at, la.undeliverable_since
+SELECT m.id, m.seq, m.tenant, m.kind, m.approval_request_id, m.authorization_id, m.linked_account_id, m.conversation_id, m.message_id, m.version, m.sent_version, m.attempts, m.button_key, m.next_attempt_at, m.created_at, m.decision_id, la.id, la.tenant, la.person, la.channel, la.platform_user_id, la.mfa_at_link, la.linked_at, la.revoked_at, la.undeliverable_since
 FROM channel_messages m JOIN linked_accounts la ON la.id = m.linked_account_id
 WHERE m.sent_version < m.version AND m.next_attempt_at <= $1 AND la.channel = ANY($2::text[])
 ORDER BY m.next_attempt_at, m.seq
@@ -124,6 +124,7 @@ func (q *Queries) ClaimDueMessage(ctx context.Context, arg ClaimDueMessageParams
 		&i.ChannelMessage.ButtonKey,
 		&i.ChannelMessage.NextAttemptAt,
 		&i.ChannelMessage.CreatedAt,
+		&i.ChannelMessage.DecisionID,
 		&i.LinkedAccount.ID,
 		&i.LinkedAccount.Tenant,
 		&i.LinkedAccount.Person,
@@ -182,6 +183,74 @@ func (q *Queries) EventsAfter(ctx context.Context, arg EventsAfterParams) ([]Eve
 		return nil, err
 	}
 	return items, nil
+}
+
+const getChannelHandle = `-- name: GetChannelHandle :one
+SELECT h.handle, h.tenant, h.approval_request_id, h.linked_account_id, h.verdict, h.digest_version, h.digest, h.policy_version, h.created_at, la.id, la.tenant, la.person, la.channel, la.platform_user_id, la.mfa_at_link, la.linked_at, la.revoked_at, la.undeliverable_since
+FROM channel_handles h JOIN linked_accounts la ON la.id = h.linked_account_id
+WHERE h.handle = $1
+`
+
+type GetChannelHandleRow struct {
+	ChannelHandle ChannelHandle
+	LinkedAccount LinkedAccount
+}
+
+// What a pressed button stands for, and the account it was sent to.
+func (q *Queries) GetChannelHandle(ctx context.Context, handle string) (GetChannelHandleRow, error) {
+	row := q.db.QueryRow(ctx, getChannelHandle, handle)
+	var i GetChannelHandleRow
+	err := row.Scan(
+		&i.ChannelHandle.Handle,
+		&i.ChannelHandle.Tenant,
+		&i.ChannelHandle.ApprovalRequestID,
+		&i.ChannelHandle.LinkedAccountID,
+		&i.ChannelHandle.Verdict,
+		&i.ChannelHandle.DigestVersion,
+		&i.ChannelHandle.Digest,
+		&i.ChannelHandle.PolicyVersion,
+		&i.ChannelHandle.CreatedAt,
+		&i.LinkedAccount.ID,
+		&i.LinkedAccount.Tenant,
+		&i.LinkedAccount.Person,
+		&i.LinkedAccount.Channel,
+		&i.LinkedAccount.PlatformUserID,
+		&i.LinkedAccount.MfaAtLink,
+		&i.LinkedAccount.LinkedAt,
+		&i.LinkedAccount.RevokedAt,
+		&i.LinkedAccount.UndeliverableSince,
+	)
+	return i, err
+}
+
+const getDecision = `-- name: GetDecision :one
+SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds, linked_account_id FROM decisions WHERE id = $1 AND tenant = $2
+`
+
+type GetDecisionParams struct {
+	ID     uuid.UUID
+	Tenant string
+}
+
+func (q *Queries) GetDecision(ctx context.Context, arg GetDecisionParams) (Decision, error) {
+	row := q.db.QueryRow(ctx, getDecision, arg.ID, arg.Tenant)
+	var i Decision
+	err := row.Scan(
+		&i.ID,
+		&i.ApprovalRequestID,
+		&i.Tenant,
+		&i.Reviewer,
+		&i.Verdict,
+		&i.Shape,
+		&i.Via,
+		&i.DecidedAt,
+		&i.PolicyVersion,
+		&i.OneTime,
+		&i.Ceiling,
+		&i.LifetimeSeconds,
+		&i.LinkedAccountID,
+	)
+	return i, err
 }
 
 const insertChannelHandle = `-- name: InsertChannelHandle :exec
@@ -275,6 +344,37 @@ func (q *Queries) MarkMessageSent(ctx context.Context, arg MarkMessageSentParams
 		arg.ConversationID,
 		arg.MessageID,
 		arg.ID,
+	)
+	return err
+}
+
+const queueDecisionMessage = `-- name: QueueDecisionMessage :exec
+INSERT INTO channel_messages (id, tenant, kind, decision_id, linked_account_id, button_key, next_attempt_at, created_at)
+SELECT $1, $2, 'decision', d.id, d.linked_account_id, $3, $4, $4
+FROM decisions d
+WHERE d.approval_request_id = $5 AND d.reviewer = $6 AND d.linked_account_id IS NOT NULL
+ON CONFLICT (decision_id, linked_account_id) DO NOTHING
+`
+
+type QueueDecisionMessageParams struct {
+	ID                uuid.UUID
+	Tenant            string
+	ButtonKey         []byte
+	Now               time.Time
+	ApprovalRequestID uuid.UUID
+	Reviewer          string
+}
+
+// Queues the confirmation of a Reviewer's Decision on a request to the
+// Linked Account it came from, if it came from one, once.
+func (q *Queries) QueueDecisionMessage(ctx context.Context, arg QueueDecisionMessageParams) error {
+	_, err := q.db.Exec(ctx, queueDecisionMessage,
+		arg.ID,
+		arg.Tenant,
+		arg.ButtonKey,
+		arg.Now,
+		arg.ApprovalRequestID,
+		arg.Reviewer,
 	)
 	return err
 }
