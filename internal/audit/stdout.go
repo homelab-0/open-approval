@@ -89,8 +89,11 @@ func copyNew(ctx context.Context, q *db.Queries, w io.Writer) error {
 	for _, tenant := range tenants {
 		for {
 			rows, err := q.AuditEventsAfter(ctx, db.AuditEventsAfterParams{Tenant: tenant, After: copied[tenant], Max: copyBatch})
-			if err != nil || len(rows) == 0 {
+			if err != nil {
 				return err
+			}
+			if len(rows) == 0 {
+				break
 			}
 			for _, row := range rows {
 				if _, err := fmt.Fprintf(w, "{\"audit\":true,%s\n", row.Event[1:]); err != nil {

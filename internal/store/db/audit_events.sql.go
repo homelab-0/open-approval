@@ -186,14 +186,17 @@ WITH young AS (
 ), old AS (
     SELECT max(o.seq)::bigint AS through, count(*)::bigint AS events FROM audit_events o
     WHERE o.tenant = $1::text AND o.seq < COALESCE((SELECT seq FROM young), 9223372036854775807)
+      AND (NOT $3::boolean
+           OR o.seq <= COALESCE((SELECT c.seq FROM audit_export_cursors c WHERE c.tenant = $1::text), 0))
 )
 SELECT e.seq, e.hash, old.events FROM audit_events e, old
 WHERE e.tenant = $1::text AND e.seq = old.through
 `
 
 type AuditPrunableParams struct {
-	Tenant string
-	Before time.Time
+	Tenant     string
+	Before     time.Time
+	CopiedOnly bool
 }
 
 type AuditPrunableRow struct {
@@ -203,10 +206,11 @@ type AuditPrunableRow struct {
 }
 
 // The start of a Tenant's chain in which every event occurred before the
-// cutoff, whatever the order replicas' clocks stamped them in: its last
-// event, and how many there are.
+// cutoff, whatever the order replicas' clocks stamped them in, and, if
+// copied_only, has been copied to stdout: its last event, and how many
+// there are.
 func (q *Queries) AuditPrunable(ctx context.Context, arg AuditPrunableParams) (AuditPrunableRow, error) {
-	row := q.db.QueryRow(ctx, auditPrunable, arg.Tenant, arg.Before)
+	row := q.db.QueryRow(ctx, auditPrunable, arg.Tenant, arg.Before, arg.CopiedOnly)
 	var i AuditPrunableRow
 	err := row.Scan(&i.Seq, &i.Hash, &i.Events)
 	return i, err

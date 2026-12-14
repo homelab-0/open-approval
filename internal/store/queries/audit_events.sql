@@ -49,8 +49,9 @@ SELECT pg_try_advisory_xact_lock(hashtextextended('audit-retention' || E'\x1f' |
 
 -- name: AuditPrunable :one
 -- The start of a Tenant's chain in which every event occurred before the
--- cutoff, whatever the order replicas' clocks stamped them in: its last
--- event, and how many there are.
+-- cutoff, whatever the order replicas' clocks stamped them in, and, if
+-- copied_only, has been copied to stdout: its last event, and how many
+-- there are.
 WITH young AS (
     SELECT seq FROM audit_events
     WHERE tenant = @tenant::text AND occurred_at >= @before::timestamptz
@@ -58,6 +59,8 @@ WITH young AS (
 ), old AS (
     SELECT max(o.seq)::bigint AS through, count(*)::bigint AS events FROM audit_events o
     WHERE o.tenant = @tenant::text AND o.seq < COALESCE((SELECT seq FROM young), 9223372036854775807)
+      AND (NOT @copied_only::boolean
+           OR o.seq <= COALESCE((SELECT c.seq FROM audit_export_cursors c WHERE c.tenant = @tenant::text), 0))
 )
 SELECT e.seq, e.hash, old.events FROM audit_events e, old
 WHERE e.tenant = @tenant::text AND e.seq = old.through;

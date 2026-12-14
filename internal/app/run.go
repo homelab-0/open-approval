@@ -90,16 +90,24 @@ func migrate(ctx context.Context, getenv func(string) string, stderr io.Writer) 
 }
 
 // readAnchors reads the anchors from a service log file, or stdin for "-".
+// readAnchors reads the anchors from the service log at path, or stdin for
+// "-". A log with none is refused: asking to check against anchors and
+// checking against none would pass what the anchors exist to catch.
 func readAnchors(path string, stdin io.Reader) ([]audit.Anchor, error) {
-	if path == "-" {
-		return audit.ReadAnchors(stdin)
+	r := stdin
+	if path != "-" {
+		f, err := os.Open(path) //nolint:gosec // the operator names the log to read
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close() //nolint:errcheck // read only
+		r = f
 	}
-	f, err := os.Open(path) //nolint:gosec // the operator names the log to read
-	if err != nil {
-		return nil, err
+	anchors, err := audit.ReadAnchors(r)
+	if err == nil && len(anchors) == 0 {
+		err = fmt.Errorf("no audit anchor lines in %s", path)
 	}
-	defer f.Close() //nolint:errcheck // read only
-	return audit.ReadAnchors(f)
+	return anchors, err
 }
 
 // verifyAudit checks the audit trail in one read-only snapshot, so appends

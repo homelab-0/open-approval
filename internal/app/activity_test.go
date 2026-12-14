@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -211,4 +212,65 @@ func TestAcceptance_AnAdminExportsADateRangeAsNDJSON(t *testing.T) {
 	if res := bob.Get("/activity/export?from=" + day + "&to=" + day); res.Status != http.StatusForbidden {
 		t.Errorf("Bob's export: %d", res.Status)
 	}
+}
+
+func TestActivity_ARefusedDecisionShowsNothingOfARequestThePersonMayNotSee(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	alices := pendingRef(t, authorize(gw, "alice-assistant", "private", "k1"))
+
+	b := oa.Browser(t)
+	b.SignIn("bob-subject")
+	b.PostForm(requestPath(alices)+"/decision", url.Values{"verdict": {"approve"}}, oatest.PublicURL)
+	refused := eventsOfType(oa.AuditEvents(), "decision.refused")
+	if len(refused) != 1 {
+		t.Fatalf("decision.refused events = %v", refused)
+	}
+	id := refused[0]["id"].(string)
+
+	page := b.Get("/activity")
+	row := page.Text("ev-" + id)
+	if row == "" {
+		t.Fatal("Bob's refused Decision is not on his Activity")
+	}
+	for _, secret := range []string{"alice", "alice-assistant", "fakecrm"} {
+		if strings.Contains(row, secret) {
+			t.Errorf("Bob's Activity shows %q of a request he may not see: %s", secret, row)
+		}
+	}
+	if page.Has("request-" + id) {
+		t.Error("Bob's Activity links to a request he may not see")
+	}
+	// The trail keeps all of it, for admins.
+	alice := oa.Browser(t)
+	alice.SignIn("alice-subject")
+	if row := alice.Get("/activity").Text("ev-" + id); !strings.Contains(row, "alice-assistant") {
+		t.Errorf("the admin's Activity row = %s", row)
+	}
+}
+
+func TestActivity_KeepsAFilterForSomeoneNoLongerInPolicy(t *testing.T) {
+	oa := oatest.Start(t, household)
+	b := oa.Browser(t)
+	b.SignIn("alice-subject")
+	page := b.Get("/activity?person=departed&runtime=old-assistant")
+	for id, want := range map[string]string{"filter-person": "departed", "filter-runtime": "old-assistant"} {
+		if values, selected, ok := page.Options(id); !ok || selected != want || count(values, want) != 1 {
+			t.Errorf("%s: options %v, selected %q", id, values, selected)
+		}
+	}
+	// A current one is offered once.
+	if values, _, _ := b.Get("/activity?person=bob").Options("filter-person"); count(values, "bob") != 1 {
+		t.Errorf("filter-person options %v", values)
+	}
+}
+
+func count(values []string, v string) int {
+	n := 0
+	for _, x := range values {
+		if x == v {
+			n++
+		}
+	}
+	return n
 }

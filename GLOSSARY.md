@@ -115,7 +115,7 @@ A **Tenant**'s append-only, hash-chained record of every change, written in the 
 _Avoid_: Audit log, history table, event log
 
 **Anchor**:
-A **Tenant**'s chain head written to the service log every hour, so `audit verify` can tell that events after it were deleted.
+A **Tenant**'s chain head written to the service log every hour, so `audit verify --anchors` can tell when the event it names, or any before it, was deleted or changed.
 _Avoid_: Snapshot, chain checkpoint
 
 **Checkpoint**:

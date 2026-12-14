@@ -51,12 +51,16 @@ func (s *server) activityPage(w http.ResponseWriter, r *http.Request, v *viewer)
 		older.Set("before", strconv.FormatInt(entries[len(entries)-1].Seq, 10))
 		page.Older = "/activity?" + older.Encode()
 	}
-	if page.Events, err = s.activityRows(r, v, entries); err != nil {
+	if page.Events, err = s.activityRows(r, v, admin, entries); err != nil {
 		s.unavailable(w, err)
 		return
 	}
 	if admin {
-		page.Types, page.People, page.Runtimes = audit.EventTypes, v.tenant.People(), v.tenant.RuntimeIDs()
+		// A filter for someone Policy no longer names still shows, and
+		// survives the next one.
+		page.Types = audit.EventTypes
+		page.People = withChosen(v.tenant.People(), f.Person)
+		page.Runtimes = withChosen(v.tenant.RuntimeIDs(), f.Runtime)
 		export := url.Values{}
 		export.Set("from", f.From)
 		export.Set("to", f.To)
@@ -99,9 +103,18 @@ type activityRow struct {
 	Request string
 }
 
-func (s *server) activityRows(r *http.Request, v *viewer, entries []audit.Entry) ([]activityRow, error) {
+func (s *server) activityRows(r *http.Request, v *viewer, admin bool, entries []audit.Entry) ([]activityRow, error) {
 	var ids []uuid.UUID
-	for _, e := range entries {
+	for i, e := range entries {
+		// A Person refused a Decision on a request may have been refused
+		// because they may not see it; the event, recorded for the trail,
+		// names what the request was. They see that they were refused,
+		// and nothing of the request.
+		if !admin && e.Type == audit.DecisionRefused && e.RepresentedUser != v.person.Handle {
+			entries[i].Requester, entries[i].RepresentedUser, entries[i].Integration = "", "", ""
+			entries[i].Scope, entries[i].Digest, entries[i].ApprovalRequestID = nil, nil, nil
+			continue
+		}
 		if e.ApprovalRequestID != nil {
 			ids = append(ids, *e.ApprovalRequestID)
 		}
@@ -118,6 +131,14 @@ func (s *server) activityRows(r *http.Request, v *viewer, entries []audit.Entry)
 		}
 	}
 	return rows, nil
+}
+
+// withChosen is the options, with the chosen one added if it isn't there.
+func withChosen(options []string, chosen string) []string {
+	if chosen == "" || slices.Contains(options, chosen) {
+		return options
+	}
+	return append(options, chosen)
 }
 
 // activityFilter is an admin's filter as given, and as understood.

@@ -173,3 +173,42 @@ func TestAuditAnchors_AreLoggedWhateverTheLogLevel(t *testing.T) {
 		t.Error("an info line other than an anchor was logged at level error")
 	}
 }
+
+func TestAuditStdout_ATenantWithNothingNewHoldsUpNoOther(t *testing.T) {
+	oa := oatest.Start(t, household, oatest.WithEnv("OA_AUDIT_STDOUT", "true"))
+	// The _deployment chain sorts first; once it is copied it has nothing new.
+	oa.Browser(t).SignIn("stranger-subject")
+	waitFor(t, func() bool { return len(stdoutEvents(t, oa.Stdout())) == len(oa.AuditEvents()) })
+	authorize(oa.Integration(gatewayToken), "alice-assistant", "later", "k1")
+	waitFor(t, func() bool { return len(stdoutEvents(t, oa.Stdout())) == len(oa.AuditEvents()) })
+}
+
+func TestAuditVerify_RefusesAnchorsItCannotUse(t *testing.T) {
+	oa := oatest.Start(t, household, anchoring())
+	authorize(oa.Integration(gatewayToken), "alice-assistant", "one", "k1")
+	chain := oa.AuditChain()
+	head := chain[len(chain)-1]
+	waitFor(t, func() bool {
+		as := anchorsFor(t, oa.Logs(), "household")
+		return len(as) > 0 && as[len(as)-1]["seq"] == float64(head.Seq)
+	})
+	env := map[string]string{"OA_DATABASE_URL": oa.DatabaseURL}
+	anchor := func(seq any, hash string) string {
+		return fmt.Sprintf(`{"msg":"audit anchor","tenant":"household","seq":%v,"hash":%q}`+"\n", seq, hash)
+	}
+	good := hex.EncodeToString(head.Hash)
+	for name, c := range map[string]struct{ logs, want string }{
+		"no anchors at all":          {"", "no audit anchor"},
+		"an anchor with a bad seq":   {anchor(`"1"`, good), "malformed anchor"},
+		"anchors that disagree":      {anchor(head.Seq, good) + anchor(head.Seq, strings.Repeat("ab", 32)), "disagree"},
+		"only lines of another kind": {`{"msg":"policy loaded"}` + "\n", "no audit anchor"},
+	} {
+		if code, _, stderr := runWithStdin(t, env, c.logs, "audit", "verify", "--anchors", "-"); code != 1 || !strings.Contains(stderr, c.want) {
+			t.Errorf("%s: exit %d\n%s", name, code, stderr)
+		}
+	}
+	// The same anchor logged twice, by two replicas, is one anchor.
+	if code, out, stderr := runWithStdin(t, env, anchor(head.Seq, good)+anchor(head.Seq, good), "audit", "verify", "--anchors", "-"); code != 0 {
+		t.Errorf("a repeated anchor: exit %d\n%s%s", code, out, stderr)
+	}
+}

@@ -245,6 +245,11 @@ func Verify(ctx context.Context, q *db.Queries, anchors []Anchor) (Report, error
 		if anchored[a.Tenant] == nil {
 			anchored[a.Tenant] = map[int64][]byte{}
 		}
+		// Replicas each log the same head; two different hashes for one
+		// position mean the chain was rewritten between them.
+		if prior, ok := anchored[a.Tenant][a.Seq]; ok && !bytes.Equal(prior, a.Hash) {
+			return Report{}, &BrokenLinkError{Tenant: a.Tenant, Seq: a.Seq, Reason: "two anchors for the event disagree on its hash"}
+		}
 		anchored[a.Tenant][a.Seq] = a.Hash
 	}
 	var rep Report

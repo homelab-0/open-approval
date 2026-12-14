@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -255,8 +256,9 @@ func (r *reader) retention(key string) time.Duration {
 	}
 	var d time.Duration
 	if days, ok := strings.CutSuffix(v, "d"); ok {
-		n, err := strconv.Atoi(days)
-		if err != nil {
+		// Days past what a time.Duration holds would wrap round.
+		n, err := strconv.ParseInt(days, 10, 64)
+		if err != nil || n < 0 || n > int64(math.MaxInt64/Day) {
 			n = -1
 		}
 		d = time.Duration(n) * Day

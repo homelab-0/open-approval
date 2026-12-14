@@ -46,17 +46,20 @@ func ReadAnchors(r io.Reader) ([]Anchor, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
+		var msg struct {
+			Msg string `json:"msg"`
+		}
+		if json.Unmarshal(sc.Bytes(), &msg) != nil || msg.Msg != AnchorMessage {
+			continue
+		}
 		var line struct {
-			Msg    string `json:"msg"`
 			Tenant string `json:"tenant"`
 			Seq    int64  `json:"seq"`
 			Hash   string `json:"hash"`
 		}
-		if json.Unmarshal(sc.Bytes(), &line) != nil || line.Msg != AnchorMessage {
-			continue
-		}
-		hash, err := hex.DecodeString(line.Hash)
-		if err != nil || len(hash) != 32 || line.Tenant == "" || line.Seq < 1 {
+		err := json.Unmarshal(sc.Bytes(), &line)
+		hash, hexErr := hex.DecodeString(line.Hash)
+		if err != nil || hexErr != nil || len(hash) != 32 || line.Tenant == "" || line.Seq < 1 {
 			return nil, fmt.Errorf("a malformed anchor: %s", sc.Text())
 		}
 		anchors = append(anchors, Anchor{Tenant: line.Tenant, Seq: line.Seq, Hash: hash})

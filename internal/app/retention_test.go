@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
@@ -82,6 +85,18 @@ func TestRetention_TheServiceCanOnlyPruneOldCheckpointedEvents(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no retention.pruned checkpoint") {
 		t.Errorf("pruning without a checkpoint: %v", err)
 	}
+	// A temporary table of the same name, holding a checkpoint, is not the
+	// table the function prunes.
+	err = oa.AsService(`
+		CREATE TEMP TABLE audit_events (tenant text, seq bigint, type text, occurred_at timestamptz, event jsonb);
+		GRANT ALL ON audit_events TO PUBLIC;
+		INSERT INTO audit_events VALUES
+			('household', 1, 'session.login', now() - interval '90 days', '{}'),
+			('household', 2, 'retention.pruned', now() - interval '90 days', '{"data":{"through_seq":"1"}}');
+		SELECT prune_audit_events('household', 1);`)
+	if err == nil || !strings.Contains(err.Error(), "no retention.pruned checkpoint") {
+		t.Errorf("pruning through a temporary table: %v", err)
+	}
 	// Recent by the database's clock, whatever the service's says.
 	oa.Clock.Advance(time.Since(oatest.Epoch))
 	authorize(gw, "alice-assistant", "recent", "k2")
@@ -97,12 +112,15 @@ func TestRetention_TheServiceCanOnlyPruneOldCheckpointedEvents(t *testing.T) {
 
 func TestServe_RefusesARetentionUnderThirtyDays(t *testing.T) {
 	oa := oatest.Start(t, household)
-	env := map[string]string{
-		"OA_DATABASE_URL": oa.DatabaseURL, "OA_OIDC_ISSUER": oa.Issuer.URL, "OA_OIDC_CLIENT_ID": "c", "OA_OIDC_CLIENT_SECRET": "s",
-		"OA_POLICY_DIR": oa.PolicyDir, "OA_AUDIT_RETENTION": "29d",
-	}
-	if code, _, stderr := run(t, env, "serve"); code != 1 || !strings.Contains(stderr, "OA_AUDIT_RETENTION must be at least 30d") {
-		t.Errorf("exit %d\n%s", code, stderr)
+	// 213534 days wraps a time.Duration round to just over 30 days.
+	for _, retention := range []string{"29d", "719h", "213534d", "-200000d", "forever"} {
+		env := map[string]string{
+			"OA_DATABASE_URL": oa.DatabaseURL, "OA_OIDC_ISSUER": oa.Issuer.URL, "OA_OIDC_CLIENT_ID": "c", "OA_OIDC_CLIENT_SECRET": "s",
+			"OA_POLICY_DIR": oa.PolicyDir, "OA_AUDIT_RETENTION": retention,
+		}
+		if code, _, stderr := run(t, env, "serve"); code != 1 || !strings.Contains(stderr, "OA_AUDIT_RETENTION must be") {
+			t.Errorf("%s: exit %d\n%s", retention, code, stderr)
+		}
 	}
 }
 
@@ -294,5 +312,38 @@ func TestRetention_PrunesOnlyAStartOfTheChainThatIsAllOld(t *testing.T) {
 	}
 	if code, out, stderr := run(t, map[string]string{"OA_DATABASE_URL": oa.DatabaseURL}, "audit", "verify"); code != 0 {
 		t.Errorf("verify: exit %d\n%s%s", code, out, stderr)
+	}
+}
+
+func TestRetention_KeepsEventsNotYetCopiedToStdout(t *testing.T) {
+	oa := oatest.Start(t, household)
+	authorize(oa.Integration(gatewayToken), "alice-assistant", "old", "k1")
+	old := len(oa.AuditEvents())
+
+	// Another session holds the stdout copy, and copies nothing.
+	ctx := context.Background()
+	holder, err := pgx.Connect(ctx, oa.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(ctx) //nolint:errcheck // a test
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended('audit-export', 0))`); err != nil {
+		t.Fatal(err)
+	}
+	replica := oatest.Start(t, household, oatest.WithDatabase(oa.DatabaseURL), retaining(),
+		oatest.WithEnv("OA_AUDIT_STDOUT", "true"), oatest.WithEnv("OA_AUDIT_RETENTION", "30d"))
+	replica.Clock.Advance(31 * 24 * time.Hour)
+	time.Sleep(300 * time.Millisecond)
+	if n := len(eventsOfType(oa.AuditEvents(), "retention.pruned")); n != 0 {
+		t.Fatal("events not yet copied to stdout were pruned")
+	}
+
+	// Once copied, they go.
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_unlock(hashtextextended('audit-export', 0))`); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "retention.pruned")) == 1 })
+	if n := len(stdoutEvents(t, replica.Stdout())); n < old {
+		t.Errorf("%d of %d events copied before they were pruned", n, old)
 	}
 }

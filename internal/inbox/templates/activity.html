@@ -7,21 +7,21 @@
 {{if .Admin}}{{with .Filter}}<form class="card filters" id="filters" method="get" action="/activity">
   <label>From <input type="date" name="from" value="{{.From}}"></label>
   <label>To <input type="date" name="to" value="{{.To}}"></label>
-  <label>Type <select name="type"><option value="">Any</option>{{range $.Types}}<option value="{{.}}"{{if eq . $.Filter.Type}} selected{{end}}>{{.}}</option>{{end}}</select></label>
-  <label>Runtime <select name="runtime"><option value="">Any</option>{{range $.Runtimes}}<option value="{{.}}"{{if eq . $.Filter.Runtime}} selected{{end}}>{{.}}</option>{{end}}</select></label>
-  <label>Person <select name="person"><option value="">Anyone</option>{{range $.People}}<option value="{{.}}"{{if eq . $.Filter.Person}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label>Type <select id="filter-type" name="type"><option value="">Any</option>{{range $.Types}}<option value="{{.}}"{{if eq . $.Filter.Type}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label>Runtime <select id="filter-runtime" name="runtime"><option value="">Any</option>{{range $.Runtimes}}<option value="{{.}}"{{if eq . $.Filter.Runtime}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label>Person <select id="filter-person" name="person"><option value="">Anyone</option>{{range $.People}}<option value="{{.}}"{{if eq . $.Filter.Person}} selected{{end}}>{{.}}</option>{{end}}</select></label>
   <button class="btn btn-sm" type="submit">Filter</button>
 </form>{{end}}{{end}}
 
 <section class="card">
 {{if .Events}}<table class="table" id="events">
-  <thead><tr><th>When</th><th>Event</th><th>By</th><th class="hide-sm">Details</th></tr></thead>
+  <thead><tr><th>When</th><th>Event</th><th>By</th><th>Details</th></tr></thead>
   <tbody>{{range $e := .Events}}
   <tr id="ev-{{.ID}}">
     <td class="small">{{template "when" .OccurredAt}}</td>
     <td><code>{{.Type}}</code>{{with .Request}}<div class="small"><a id="request-{{$e.ID}}" href="/requests/{{.}}">Request</a></div>{{end}}</td>
     <td class="small">{{.Actor.ID}} <span class="faint">{{.Actor.Kind}}</span></td>
-    <td class="hide-sm small">
+    <td class="small">
       {{with .Requester}}<div>Runtime <b>{{.}}</b></div>{{end}}
       {{with .RepresentedUser}}<div>For <b>{{.}}</b></div>{{end}}
       {{with .Reviewer}}<div>Reviewer <b>{{.}}</b></div>{{end}}

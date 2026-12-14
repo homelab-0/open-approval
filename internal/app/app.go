@@ -130,7 +130,8 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	})
 	s.jobs.Go(func() {
 		every(jobs, cfg.Audit.RetentionInterval, func() {
-			if _, err := audit.Prune(jobs, pool, opts.Clock.Now(), cfg.Audit.Retention); err != nil && jobs.Err() == nil {
+			copying := cfg.Audit.Stdout && opts.Stdout != nil
+			if _, err := audit.Prune(jobs, pool, opts.Clock.Now(), cfg.Audit.Retention, copying); err != nil && jobs.Err() == nil {
 				log.Error("audit retention prune failed", "error", err.Error())
 			}
 			if _, err := svc.Prune(jobs); err != nil && jobs.Err() == nil {
