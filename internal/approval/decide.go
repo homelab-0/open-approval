@@ -140,6 +140,10 @@ type ChannelDecision struct {
 // button was shown under still holds (ErrChanged), and that every matching
 // rule still allows channel_decisions (ErrNotAllowed). An approval issues
 // "Just this call" with the Policy's lifetime.
+//
+// Like Decide, it judges the press under tenant, the Policy in force when
+// the press is handled: a Policy that loads while the Decision waits for
+// its locks applies to the presses after it.
 func (s *Service) DecideInChannel(ctx context.Context, tenant *policy.Tenant, d ChannelDecision) error {
 	d.Provenance.LinkedAccountID = d.LinkedAccountID.String()
 	return s.decide(ctx, tenant, d.Reviewer, d.RequestID, d.Verdict, Choice{Card: CardExact}, origin{provenance: d.Provenance, channel: &d})

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -417,7 +418,7 @@ func (c *Channel) Acknowledge(ctx context.Context, p channel.Press) error {
 		return err
 	}
 	ack := map[string]any{"type": deferredReply, "data": map[string]int{"flags": flagEphemeral}}
-	return c.call(ctx, http.MethodPost, "/interactions/"+url.PathEscape(t.ID)+"/"+url.PathEscape(t.Token)+"/callback", "", ack, nil)
+	return t.redact(c.call(ctx, http.MethodPost, "/interactions/"+url.PathEscape(t.ID)+"/"+url.PathEscape(t.Token)+"/callback", "", ack, nil))
 }
 
 // Reply implements channel.Channel: it edits the press's acknowledgement,
@@ -428,5 +429,24 @@ func (c *Channel) Reply(ctx context.Context, p channel.Press, m channel.Message)
 		return err
 	}
 	m.Nonce = ""
-	return c.call(ctx, http.MethodPatch, "/webhooks/"+url.PathEscape(t.App)+"/"+url.PathEscape(t.Token)+"/messages/@original", "", render(m), nil)
+	return t.redact(c.call(ctx, http.MethodPatch, "/webhooks/"+url.PathEscape(t.App)+"/"+url.PathEscape(t.Token)+"/messages/@original", "", render(m), nil))
 }
+
+// redact keeps the press's token, a credential for answering it, out of an
+// error about answering it, which may be logged.
+func (t replyToken) redact(err error) error {
+	if err == nil {
+		return nil
+	}
+	hide := strings.NewReplacer(t.Token, "[token]", url.PathEscape(t.Token), "[token]")
+	return &redactedError{msg: hide.Replace(err.Error()), err: err}
+}
+
+// redactedError is an error with a secret taken out of its message.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }

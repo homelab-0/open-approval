@@ -164,6 +164,9 @@ func (h *Handler) recorded(ctx context.Context, tenant *policy.Tenant, btn db.Ch
 		return "Your approval is recorded: just this call."
 	case ann.State == approval.StateApproved:
 		return "Approved: just this call."
+	case ann.State != approval.StatePending:
+		// Settled another way since, as by another Reviewer's denial.
+		return fmt.Sprintf("Your approval is recorded: just this call. The request has since been %s.", ann.State)
 	}
 	return "Your approval is recorded: just this call. The request still waits on: " + strings.Join(ann.Waiting, "; ") + "."
 }

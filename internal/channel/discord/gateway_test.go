@@ -182,8 +182,8 @@ func identified(t *testing.T, g *fakeGateway, interval string) *gatewayConn {
 
 // Where the recorded press is acknowledged and answered.
 const (
-	ackPath   = "/api/v10/interactions/1346000000000000021/aW50ZXJhY3Rpb246MTM0NjAwMDAwMDAwMDAwMDAyMTp0ZXN0LWludGVyYWN0aW9uLXRva2Vu/callback"
-	replyPath = "/api/v10/webhooks/1345000000000000001/aW50ZXJhY3Rpb246MTM0NjAwMDAwMDAwMDAwMDAyMTp0ZXN0LWludGVyYWN0aW9uLXRva2Vu/messages/@original"
+	ackPath   = "/api/v10/interactions/1346000000000000021/test-interaction-token/callback"
+	replyPath = "/api/v10/webhooks/1345000000000000001/test-interaction-token/messages/@original"
 )
 
 func TestDiscord_RunPassesButtonPressesFromTheGateway(t *testing.T) {
@@ -316,5 +316,29 @@ func TestDiscord_RunStopsWhenTheGatewayRefusesTheToken(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run went on with a token the Gateway refused")
+	}
+}
+
+func TestDiscord_AFailedAnswerToAPressDoesntCarryItsToken(t *testing.T) {
+	g := startGateway(t)
+	g.routes["POST "+ackPath] = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		http.Error(w, `{"message": "500: Internal Server Error", "code": 0}`, http.StatusInternalServerError)
+	}
+	g.routes["PATCH "+replyPath] = g.routes["POST "+ackPath]
+	ch := g.channel()
+	presses, _ := running(t, ch)
+	identified(t, g, "41250").send("interaction_create.json", "{{SEQ}}", "2", "{{ID}}", "1346000000000000021")
+	p := pressed(t, presses)
+
+	// The token is a credential for answering the press: it stays out of
+	// errors, which get logged, whether Discord or the network fails.
+	ackErr := ch.Acknowledge(context.Background(), p)
+	replyErr := ch.Reply(context.Background(), p, channel.Message{Text: "Denied."})
+	g.srv.Close()
+	netErr := ch.Acknowledge(context.Background(), p)
+	for _, err := range []error{ackErr, replyErr, netErr} {
+		if err == nil || strings.Contains(err.Error(), "test-interaction-token") {
+			t.Errorf("error = %v", err)
+		}
 	}
 }
