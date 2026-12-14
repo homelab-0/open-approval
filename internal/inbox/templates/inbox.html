@@ -12,6 +12,7 @@
 
 {{define "content"}}
 <div class="page-h"><div><h1>Inbox</h1><p>Approval Requests waiting for a person.</p></div></div>
+{{with .Unreachable}}<div class="callouts" aria-label="Channels that can't reach you">{{range .}}{{template "unreachable" .}}{{end}}</div>{{end}}
 {{with .Inbox.Unknown}}<div class="callouts" aria-label="Unknown Outcomes">{{range .}}
   <a class="callout" id="unknown-{{.AuthorizationID}}" href="/outcomes/{{.AuthorizationID}}">{{icon "clock"}}<span class="body">
     <span class="t">No one knows whether this ran</span>

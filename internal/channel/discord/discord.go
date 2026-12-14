@@ -136,10 +136,13 @@ func (c *Channel) DirectMessage(ctx context.Context, platformUserID string, m ch
 	return channel.MessageRef{ConversationID: dm.ID, MessageID: sent.ID}, nil
 }
 
-// UpdateMessage implements channel.Channel. Editing messages comes with
-// announcements.
-func (c *Channel) UpdateMessage(context.Context, channel.MessageRef, channel.Message) error {
-	return fmt.Errorf("discord: update a message: %w", errors.ErrUnsupported)
+// UpdateMessage implements channel.Channel: it replaces the message's text
+// and buttons.
+func (c *Channel) UpdateMessage(ctx context.Context, ref channel.MessageRef, m channel.Message) error {
+	var edited struct {
+		ID string `json:"id"`
+	}
+	return c.call(ctx, http.MethodPatch, "/channels/"+ref.ConversationID+"/messages/"+ref.MessageID, c.bot(), render(m), &edited)
 }
 
 // Run implements channel.Channel. Presses arrive over the Gateway, which
@@ -161,10 +164,11 @@ func (c *Channel) Reply(context.Context, channel.Press, channel.Message) error {
 
 func (c *Channel) bot() string { return "Bot " + c.botToken }
 
-// message is a Discord message as created.
+// message is a Discord message as created or edited. Components are always
+// sent, since an edit without them keeps the old ones.
 type message struct {
 	Content    string      `json:"content"`
-	Components []component `json:"components,omitempty"`
+	Components []component `json:"components"`
 	// AllowedMentions stops the text from pinging anyone.
 	AllowedMentions struct {
 		Parse []string `json:"parse"`
@@ -192,7 +196,7 @@ const (
 // render is a Message as Discord shows it: the text, and its buttons in one
 // row.
 func render(m channel.Message) message {
-	out := message{Content: m.Text}
+	out := message{Content: m.Text, Components: []component{}}
 	out.AllowedMentions.Parse = []string{}
 	if len(m.Buttons) == 0 {
 		return out

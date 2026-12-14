@@ -29,6 +29,12 @@ SELECT * FROM linked_accounts WHERE id = @id AND tenant = @tenant FOR UPDATE;
 -- name: RevokeLinkedAccount :exec
 UPDATE linked_accounts SET revoked_at = @now::timestamptz WHERE id = @id;
 
+-- name: UndeliverableChannelsOf :many
+-- The Channels on which a Person's account in use takes no messages.
+SELECT channel FROM linked_accounts
+WHERE tenant = @tenant AND person = @person AND revoked_at IS NULL AND undeliverable_since IS NOT NULL
+ORDER BY channel;
+
 -- name: ActiveLinkedAccountOf :one
 SELECT * FROM linked_accounts
 WHERE tenant = @tenant AND person = @person AND channel = @channel AND revoked_at IS NULL;

@@ -77,6 +77,39 @@ type Authorization struct {
 	SettledBy      *string
 }
 
+type ChannelCursor struct {
+	Tenant string
+	Seq    int64
+}
+
+type ChannelHandle struct {
+	Handle            string
+	Tenant            string
+	ApprovalRequestID uuid.UUID
+	Verdict           string
+	DigestVersion     int32
+	Digest            string
+	PolicyVersion     int64
+	CreatedAt         time.Time
+}
+
+type ChannelMessage struct {
+	ID                uuid.UUID
+	Seq               *int64
+	Tenant            string
+	Kind              string
+	ApprovalRequestID *uuid.UUID
+	AuthorizationID   *uuid.UUID
+	LinkedAccountID   uuid.UUID
+	ConversationID    *string
+	MessageID         *string
+	Version           int32
+	SentVersion       int32
+	Attempts          int32
+	NextAttemptAt     time.Time
+	CreatedAt         time.Time
+}
+
 type Decision struct {
 	ID                uuid.UUID
 	ApprovalRequestID uuid.UUID
@@ -136,14 +169,15 @@ type IntegrationTenant struct {
 }
 
 type LinkedAccount struct {
-	ID             uuid.UUID
-	Tenant         string
-	Person         string
-	Channel        string
-	PlatformUserID string
-	MfaAtLink      bool
-	LinkedAt       time.Time
-	RevokedAt      *time.Time
+	ID                 uuid.UUID
+	Tenant             string
+	Person             string
+	Channel            string
+	PlatformUserID     string
+	MfaAtLink          bool
+	LinkedAt           time.Time
+	RevokedAt          *time.Time
+	UndeliverableSince *time.Time
 }
 
 type PendingLink struct {

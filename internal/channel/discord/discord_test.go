@@ -202,6 +202,29 @@ func TestDiscord_ADirectMessageGoesToTheBotsDMChannel(t *testing.T) {
 	}
 }
 
+func TestDiscord_AnEditReplacesTheMessagesTextAndButtons(t *testing.T) {
+	d := startDiscord(t)
+	path := "/api/v10/channels/319674150115610528/messages/1346000000000000001"
+	d.answer(http.MethodPatch, path, http.StatusOK, "message_edited.json")
+
+	ref := channel.MessageRef{ConversationID: "319674150115610528", MessageID: "1346000000000000001"}
+	if err := d.channel().UpdateMessage(context.Background(), ref, channel.Message{Text: "**Update a contact**\nDenied."}); err != nil {
+		t.Fatal(err)
+	}
+	edits := d.sent(http.MethodPatch, path)
+	if len(edits) != 1 || edits[0].auth != "Bot "+botToken {
+		t.Fatalf("edit requests = %+v", edits)
+	}
+	// An edit that leaves components out keeps the old buttons, so it
+	// clears them.
+	var got, want any
+	_ = json.Unmarshal(edits[0].body, &got)
+	_ = json.Unmarshal([]byte(`{"content": "**Update a contact**\nDenied.", "allowed_mentions": {"parse": []}, "components": []}`), &want)
+	if g, w := mustJSON(got), mustJSON(want); g != w {
+		t.Errorf("edit body = %s\nwant %s", g, w)
+	}
+}
+
 func TestDiscord_AUserWhoTakesNoDMsIsUndeliverable(t *testing.T) {
 	d := startDiscord(t)
 	d.answer(http.MethodPost, "/api/v10/users/@me/channels", http.StatusOK, "dm_channel.json")

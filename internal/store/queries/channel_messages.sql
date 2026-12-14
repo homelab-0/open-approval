@@ -1,0 +1,76 @@
+-- name: EnsureChannelCursor :exec
+INSERT INTO channel_cursors (tenant, seq) VALUES (@tenant, 0) ON CONFLICT DO NOTHING;
+
+-- name: LockChannelCursor :one
+-- Takes a Tenant's cursor, unless another replica is reading its trail.
+SELECT seq FROM channel_cursors WHERE tenant = @tenant FOR UPDATE SKIP LOCKED;
+
+-- name: AdvanceChannelCursor :exec
+UPDATE channel_cursors SET seq = @seq WHERE tenant = @tenant;
+
+-- name: EventsAfter :many
+SELECT seq, event FROM audit_events
+WHERE tenant = @tenant AND seq > @after
+ORDER BY seq
+LIMIT @max;
+
+-- name: QueueRequestMessage :exec
+-- Queues a request's message to an account, or, if it has one, asks for it
+-- to be rendered again.
+INSERT INTO channel_messages (id, tenant, kind, approval_request_id, linked_account_id, next_attempt_at, created_at)
+VALUES (@id, @tenant, 'request', @approval_request_id, @linked_account_id, @now, @now)
+ON CONFLICT (approval_request_id, linked_account_id) DO UPDATE
+SET version = channel_messages.version + 1, attempts = 0, next_attempt_at = @now;
+
+-- name: RefreshRequestMessages :exec
+-- Asks for every message about a request to be rendered again.
+UPDATE channel_messages SET version = version + 1, attempts = 0, next_attempt_at = @now
+WHERE approval_request_id = @approval_request_id;
+
+-- name: ClaimDueMessage :one
+-- Takes the message due longest, on a Channel this replica offers, unless
+-- another replica is sending it.
+SELECT sqlc.embed(m), sqlc.embed(la)
+FROM channel_messages m JOIN linked_accounts la ON la.id = m.linked_account_id
+WHERE m.sent_version < m.version AND m.next_attempt_at <= @now AND la.channel = ANY(@channels::text[])
+ORDER BY m.next_attempt_at, m.seq
+LIMIT 1
+FOR UPDATE OF m SKIP LOCKED;
+
+-- name: MarkMessageSent :exec
+UPDATE channel_messages
+SET sent_version = @version, attempts = 0, conversation_id = @conversation_id, message_id = @message_id
+WHERE id = @id;
+
+-- name: RetryMessage :exec
+UPDATE channel_messages SET attempts = attempts + 1, next_attempt_at = @next_attempt_at WHERE id = @id;
+
+-- name: AbandonMessage :exec
+-- Stops trying to send a message at its version: nothing about it is worth
+-- sending now.
+UPDATE channel_messages SET sent_version = @version, attempts = 0 WHERE id = @id;
+
+-- name: MarkAccountUndeliverable :exec
+UPDATE linked_accounts SET undeliverable_since = COALESCE(undeliverable_since, @now::timestamptz) WHERE id = @id;
+
+-- name: MarkAccountReachable :exec
+UPDATE linked_accounts SET undeliverable_since = NULL WHERE id = @id;
+
+-- name: ActiveLinkedAccountsOf :many
+SELECT * FROM linked_accounts
+WHERE tenant = @tenant AND person = @person AND revoked_at IS NULL AND channel = ANY(@channels::text[]);
+
+-- name: InsertChannelHandle :exec
+INSERT INTO channel_handles (handle, tenant, approval_request_id, verdict, digest_version, digest, policy_version, created_at)
+VALUES (@handle, @tenant, @approval_request_id, @verdict, @digest_version, @digest, @policy_version, @created_at);
+
+-- name: QueueOutcomeMessage :exec
+-- Queues the message about a claim's unknown Outcome to an account, once.
+INSERT INTO channel_messages (id, tenant, kind, authorization_id, linked_account_id, next_attempt_at, created_at)
+VALUES (@id, @tenant, 'outcome_unknown', @authorization_id, @linked_account_id, @now, @now)
+ON CONFLICT (authorization_id, linked_account_id) DO NOTHING;
+
+-- name: RefreshOutcomeMessages :exec
+-- Asks for every message about a claim's Outcome to be rendered again.
+UPDATE channel_messages SET version = version + 1, attempts = 0, next_attempt_at = @now
+WHERE authorization_id = @authorization_id;
