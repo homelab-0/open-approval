@@ -111,6 +111,13 @@ type ChannelMessage struct {
 	ButtonKey         []byte
 	NextAttemptAt     time.Time
 	CreatedAt         time.Time
+	DecisionID        *uuid.UUID
+}
+
+type ChannelPress struct {
+	Channel    string
+	EventID    string
+	ReceivedAt time.Time
 }
 
 type Decision struct {
@@ -126,6 +133,7 @@ type Decision struct {
 	OneTime           *bool
 	Ceiling           *string
 	LifetimeSeconds   *int64
+	LinkedAccountID   *uuid.UUID
 }
 
 type Grant struct {

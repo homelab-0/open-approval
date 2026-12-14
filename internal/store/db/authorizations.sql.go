@@ -328,6 +328,49 @@ func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizati
 	return i, err
 }
 
+const listActiveGrantsDecidedFrom = `-- name: ListActiveGrantsDecidedFrom :many
+SELECT g.id, g.integration, g.runtime_id FROM grants g
+WHERE g.tenant = $1 AND g.state = 'active' AND g.expires_at > $2::timestamptz
+  AND EXISTS (
+      SELECT 1 FROM decisions d
+      WHERE d.approval_request_id = g.approval_request_id AND d.linked_account_id = $3 AND d.verdict = 'approve')
+ORDER BY g.integration, g.runtime_id, g.id
+`
+
+type ListActiveGrantsDecidedFromParams struct {
+	Tenant          string
+	Now             time.Time
+	LinkedAccountID *uuid.UUID
+}
+
+type ListActiveGrantsDecidedFromRow struct {
+	ID          uuid.UUID
+	Integration string
+	RuntimeID   string
+}
+
+// The Tenant's active Grants issued by requests approved from a Linked
+// Account, by Runtime.
+func (q *Queries) ListActiveGrantsDecidedFrom(ctx context.Context, arg ListActiveGrantsDecidedFromParams) ([]ListActiveGrantsDecidedFromRow, error) {
+	rows, err := q.db.Query(ctx, listActiveGrantsDecidedFrom, arg.Tenant, arg.Now, arg.LinkedAccountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveGrantsDecidedFromRow
+	for rows.Next() {
+		var i ListActiveGrantsDecidedFromRow
+		if err := rows.Scan(&i.ID, &i.Integration, &i.RuntimeID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTenantActiveGrants = `-- name: ListTenantActiveGrants :many
 SELECT g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason
 FROM grants g JOIN approval_requests r ON r.id = g.approval_request_id

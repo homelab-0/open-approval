@@ -1,7 +1,9 @@
 // Package channeltest is a fake Channel for in-process tests. It stands in
 // for Discord: its sign-in sends the browser straight back with a code for
 // whichever account the test chose, checking PKCE as Discord would, and it
-// records the direct messages it is asked to send, as they are edited.
+// records the direct messages it is asked to send, as they are edited. A
+// test presses the buttons it sent, as a Gateway would deliver the press to
+// the replica running the Channel, and reads the private replies.
 package channeltest
 
 import (
@@ -19,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/homelab-0/open-approval/internal/channel"
 )
@@ -36,6 +39,10 @@ type Fake struct {
 	sent          int
 	attempts      map[string]int
 	nonces        map[string]channel.MessageRef
+	runners       []func(context.Context, channel.Press)
+	presses       int
+	acks          map[string]int
+	replies       map[string]chan channel.Message
 	hold          chan struct{} // closed to release held messages
 	held          int           // messages waiting on hold
 }
@@ -64,6 +71,7 @@ func Start(t testing.TB) *Fake {
 	f := &Fake{
 		next:  channel.Account{PlatformUserID: DefaultAccount, MFA: true},
 		codes: map[string]consent{}, dms: map[string][]sent{}, undeliverable: map[string]bool{}, broken: map[string]bool{}, attempts: map[string]int{}, nonces: map[string]channel.MessageRef{},
+		acks: map[string]int{}, replies: map[string]chan channel.Message{},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(f.authorize))
 	t.Cleanup(srv.Close)
@@ -278,20 +286,130 @@ func (f *Fake) lockWhenReleased(ctx context.Context) error {
 	return nil
 }
 
-// Run implements channel.Channel: the fake has no presses yet.
-func (f *Fake) Run(ctx context.Context, _ func(context.Context, channel.Press)) error {
+// Run implements channel.Channel: until ctx ends, presses go to handle.
+func (f *Fake) Run(ctx context.Context, handle func(context.Context, channel.Press)) error {
+	f.mu.Lock()
+	f.runners = append(f.runners, handle)
+	i := len(f.runners) - 1
+	f.mu.Unlock()
 	<-ctx.Done()
+	f.mu.Lock()
+	f.runners[i] = nil
+	f.mu.Unlock()
 	return nil
 }
 
-// Acknowledge implements channel.Channel.
-func (f *Fake) Acknowledge(context.Context, channel.Press) error {
-	return fmt.Errorf("channeltest: %w", errors.ErrUnsupported)
+// Runners returns how many replicas are running the fake now.
+func (f *Fake) Runners() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, r := range f.runners {
+		if r != nil {
+			n++
+		}
+	}
+	return n
 }
 
-// Reply implements channel.Channel.
-func (f *Fake) Reply(context.Context, channel.Press, channel.Message) error {
-	return fmt.Errorf("channeltest: %w", errors.ErrUnsupported)
+// NewPress is a press, by the account's user, of a button carrying handle
+// in their direct messages, with an interaction id of its own.
+func (f *Fake) NewPress(platformUserID, handle string) channel.Press {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.presses++
+	id := fmt.Sprintf("interaction-%d", f.presses)
+	return channel.Press{
+		Channel: f.Name(), EventID: id, PlatformUserID: platformUserID,
+		ConversationID: conversationPrefix + platformUserID, Handle: handle, ReplyToken: id,
+	}
+}
+
+// pressWait bounds how long Deliver waits for a replica to run the fake,
+// and then for its reply.
+const pressWait = 5 * time.Second
+
+// Deliver hands the press to the replica running the fake, as the
+// platform delivers each press once, and returns the private reply to it.
+// Delivering the same press again is the platform delivering it twice.
+func (f *Fake) Deliver(p channel.Press) (channel.Message, error) {
+	f.mu.Lock()
+	reply, ok := f.replies[p.ReplyToken]
+	if !ok {
+		reply = make(chan channel.Message, 1)
+		f.replies[p.ReplyToken] = reply
+	}
+	f.mu.Unlock()
+	if err := f.Send(p); err != nil {
+		return channel.Message{}, err
+	}
+	select {
+	case m := <-reply:
+		return m, nil
+	case <-time.After(pressWait):
+		return channel.Message{}, fmt.Errorf("channeltest: no reply to %s", p.EventID)
+	}
+}
+
+// Send hands the press to the replica running the fake without waiting
+// for a reply.
+func (f *Fake) Send(p channel.Press) error {
+	deadline := time.Now().Add(pressWait)
+	for {
+		f.mu.Lock()
+		var handle func(context.Context, channel.Press)
+		for _, r := range f.runners {
+			if r != nil {
+				handle = r
+			}
+		}
+		if _, ok := f.replies[p.ReplyToken]; !ok {
+			f.replies[p.ReplyToken] = make(chan channel.Message, 1)
+		}
+		f.mu.Unlock()
+		if handle != nil {
+			go handle(context.Background(), p)
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("channeltest: no replica runs the Channel")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Acknowledged reports whether the press was acknowledged.
+func (f *Fake) Acknowledged(eventID string) bool { return f.Acknowledgements(eventID) > 0 }
+
+// Acknowledgements returns how many times the press was acknowledged.
+func (f *Fake) Acknowledgements(eventID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.acks[eventID]
+}
+
+// Acknowledge implements channel.Channel.
+func (f *Fake) Acknowledge(_ context.Context, p channel.Press) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.acks[p.ReplyToken]++
+	return nil
+}
+
+// Reply implements channel.Channel: the press's reply, once acknowledged.
+func (f *Fake) Reply(_ context.Context, p channel.Press, m channel.Message) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	reply, ok := f.replies[p.ReplyToken]
+	if !ok || f.acks[p.ReplyToken] == 0 {
+		return fmt.Errorf("channeltest: a reply to %s, which wasn't acknowledged", p.EventID)
+	}
+	select {
+	case reply <- m:
+	default:
+		return fmt.Errorf("channeltest: a second reply to %s", p.EventID)
+	}
+	return nil
 }
 
 func random() string {

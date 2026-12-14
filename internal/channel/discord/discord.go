@@ -1,16 +1,19 @@
 // Package discord is the Discord Channel. Linking runs Discord's OAuth2
 // authorization-code flow with PKCE and the identify scope, keeping only the
 // account's numeric id and whether it has MFA on; the OAuth2 token is
-// discarded. The bot sends direct messages over Discord's REST API.
+// discarded. The bot sends direct messages over Discord's REST API, and
+// receives presses of their buttons over the Gateway.
 package discord
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 	"unicode/utf8"
@@ -55,6 +58,8 @@ type Config struct {
 	ClientID, ClientSecret, BotToken string
 	// Endpoints default to DefaultEndpoints.
 	Endpoints Endpoints
+	// Log is where the Gateway's reconnections are told; none by default.
+	Log *slog.Logger
 }
 
 // Channel is the Discord Channel.
@@ -63,6 +68,7 @@ type Channel struct {
 	api      string
 	botToken string
 	client   *http.Client
+	log      *slog.Logger
 }
 
 var _ channel.Channel = (*Channel)(nil)
@@ -81,6 +87,7 @@ func New(c Config) *Channel {
 		},
 		api: ep.API, botToken: c.BotToken,
 		client: &http.Client{Timeout: requestTimeout},
+		log:    cmp.Or(c.Log, slog.New(slog.DiscardHandler)),
 	}
 }
 
@@ -142,23 +149,6 @@ func (c *Channel) DirectMessage(ctx context.Context, platformUserID string, m ch
 func (c *Channel) UpdateMessage(ctx context.Context, ref channel.MessageRef, m channel.Message) error {
 	m.Nonce = "" // names a new message only
 	return c.call(ctx, http.MethodPatch, "/channels/"+ref.ConversationID+"/messages/"+ref.MessageID, c.bot(), render(m), nil)
-}
-
-// Run implements channel.Channel. Presses arrive over the Gateway, which
-// comes with announcements; until then there are none.
-func (c *Channel) Run(ctx context.Context, _ func(context.Context, channel.Press)) error {
-	<-ctx.Done()
-	return nil
-}
-
-// Acknowledge implements channel.Channel.
-func (c *Channel) Acknowledge(context.Context, channel.Press) error {
-	return fmt.Errorf("discord: acknowledge a press: %w", errors.ErrUnsupported)
-}
-
-// Reply implements channel.Channel.
-func (c *Channel) Reply(context.Context, channel.Press, channel.Message) error {
-	return fmt.Errorf("discord: reply to a press: %w", errors.ErrUnsupported)
 }
 
 func (c *Channel) bot() string { return "Bot " + c.botToken }
@@ -236,8 +226,8 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
-// call makes one request to the REST API and decodes its answer into out,
-// unless out is nil.
+// call makes one request to the REST API, authorized by auth unless it is
+// empty, and decodes its answer into out, unless out is nil.
 func (c *Channel) call(ctx context.Context, method, path, auth string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -251,7 +241,9 @@ func (c *Channel) call(ctx context.Context, method, path, auth string, in, out a
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", auth)
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
 	req.Header.Set("User-Agent", userAgent)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")

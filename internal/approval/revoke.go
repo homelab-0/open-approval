@@ -131,6 +131,51 @@ func (s *Service) Revoke(ctx context.Context, tenant *policy.Tenant, handle stri
 	})
 }
 
+// RevokeDecidedFrom revokes, in q's transaction and for the Person, every
+// active Grant of the Tenant issued by a request approved from the Linked
+// Account: what unlinking a compromised account may also do. Who may is the
+// caller's to check.
+func (s *Service) RevokeDecidedFrom(ctx context.Context, q *db.Queries, tenant *policy.Tenant, handle string, linkedAccountID uuid.UUID) error {
+	now := s.clock.Now()
+	grants, err := q.ListActiveGrantsDecidedFrom(ctx, db.ListActiveGrantsDecidedFromParams{Tenant: tenant.Slug, Now: now, LinkedAccountID: &linkedAccountID})
+	if err != nil {
+		return err
+	}
+	// The Runtimes' locks first, in order, as Authorization takes them, then
+	// the Grants', all before the first event.
+	var last db.LockRuntimeParams
+	for _, g := range grants {
+		if rt := (db.LockRuntimeParams{Integration: g.Integration, RuntimeID: g.RuntimeID}); rt != last {
+			if err := q.LockRuntime(ctx, rt); err != nil {
+				return err
+			}
+			last = rt
+		}
+	}
+	var events []audit.Event
+	for _, g := range grants {
+		row, err := q.LockTenantGrant(ctx, db.LockTenantGrantParams{ID: g.ID, Tenant: tenant.Slug})
+		if err != nil {
+			return err
+		}
+		if toGrant(row.Grant, now).State != GrantActive {
+			continue
+		}
+		if err := q.RevokeGrant(ctx, db.RevokeGrantParams{ID: g.ID, Now: now}); err != nil {
+			return err
+		}
+		ev := revokedEvent(row.Grant, now, handle, tenant, false)
+		ev.Data["linked_account_id"] = linkedAccountID.String()
+		events = append(events, ev)
+	}
+	for _, ev := range events {
+		if err := audit.Append(ctx, q, ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // KillSwitch uses the Kill Switch of one of the Tenant's Runtimes: it
 // revokes every active Grant of the Runtime for the Person, who must be its
 // Represented User or an admin, else ErrNotPermitted. A Runtime the Policy

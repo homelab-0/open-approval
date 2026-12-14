@@ -115,9 +115,9 @@ func (q *Queries) GetTenantRequest(ctx context.Context, arg GetTenantRequestPara
 }
 
 const insertDecision = `-- name: InsertDecision :one
-INSERT INTO decisions (id, approval_request_id, tenant, reviewer, verdict, shape, one_time, ceiling, lifetime_seconds, via, decided_at, policy_version)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-RETURNING id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds
+INSERT INTO decisions (id, approval_request_id, tenant, reviewer, verdict, shape, one_time, ceiling, lifetime_seconds, via, linked_account_id, decided_at, policy_version)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+RETURNING id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds, linked_account_id
 `
 
 type InsertDecisionParams struct {
@@ -131,6 +131,7 @@ type InsertDecisionParams struct {
 	Ceiling           *string
 	LifetimeSeconds   *int64
 	Via               string
+	LinkedAccountID   *uuid.UUID
 	DecidedAt         time.Time
 	PolicyVersion     *int64
 }
@@ -147,6 +148,7 @@ func (q *Queries) InsertDecision(ctx context.Context, arg InsertDecisionParams) 
 		arg.Ceiling,
 		arg.LifetimeSeconds,
 		arg.Via,
+		arg.LinkedAccountID,
 		arg.DecidedAt,
 		arg.PolicyVersion,
 	)
@@ -164,6 +166,7 @@ func (q *Queries) InsertDecision(ctx context.Context, arg InsertDecisionParams) 
 		&i.OneTime,
 		&i.Ceiling,
 		&i.LifetimeSeconds,
+		&i.LinkedAccountID,
 	)
 	return i, err
 }
@@ -257,7 +260,7 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Grant
 }
 
 const listDecisions = `-- name: ListDecisions :many
-SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds FROM decisions
+SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds, linked_account_id FROM decisions
 WHERE approval_request_id = $1
 ORDER BY decided_at, id
 `
@@ -284,6 +287,7 @@ func (q *Queries) ListDecisions(ctx context.Context, approvalRequestID uuid.UUID
 			&i.OneTime,
 			&i.Ceiling,
 			&i.LifetimeSeconds,
+			&i.LinkedAccountID,
 		); err != nil {
 			return nil, err
 		}
@@ -296,7 +300,7 @@ func (q *Queries) ListDecisions(ctx context.Context, approvalRequestID uuid.UUID
 }
 
 const listDecisionsFor = `-- name: ListDecisionsFor :many
-SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds FROM decisions
+SELECT id, approval_request_id, tenant, reviewer, verdict, shape, via, decided_at, policy_version, one_time, ceiling, lifetime_seconds, linked_account_id FROM decisions
 WHERE approval_request_id = ANY($1::uuid[])
 ORDER BY decided_at, id
 `
@@ -323,6 +327,7 @@ func (q *Queries) ListDecisionsFor(ctx context.Context, ids []uuid.UUID) ([]Deci
 			&i.OneTime,
 			&i.Ceiling,
 			&i.LifetimeSeconds,
+			&i.LinkedAccountID,
 		); err != nil {
 			return nil, err
 		}

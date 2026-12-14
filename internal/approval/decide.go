@@ -46,6 +46,10 @@ var (
 	ErrNotPending = errors.New("no longer pending")
 	// ErrAlreadyDecided means this Reviewer has already decided the request.
 	ErrAlreadyDecided = errors.New("already decided")
+	// ErrChanged means a Channel's button was shown under another Policy
+	// version, or for another Invocation, than the request has now. The
+	// refusal is recorded.
+	ErrChanged = errors.New("changed since the button was shown")
 )
 
 // NotPendingError refuses a Decision on a request that is no longer pending.
@@ -108,6 +112,52 @@ const viaInbox = "inbox"
 // the refusal is recorded as decision.refused. A Person's second Decision on
 // the same request is ErrAlreadyDecided, and changes nothing.
 func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer string, id uuid.UUID, verdict Verdict, choice Choice) error {
+	return s.decide(ctx, tenant, reviewer, id, verdict, choice, origin{provenance: audit.Provenance{Via: viaInbox}})
+}
+
+// ChannelDecision is a Decision from a button pressed in a Channel.
+type ChannelDecision struct {
+	Reviewer  string
+	RequestID uuid.UUID
+	Verdict   Verdict
+	// Digest and PolicyVersion are what the button was shown under.
+	Digest        Digest
+	PolicyVersion int64
+	// LinkedAccountID is the account the button was sent to, which pressed
+	// it.
+	LinkedAccountID uuid.UUID
+	// Provenance says where the press came from; its Via is the Channel.
+	Provenance audit.Provenance
+}
+
+// DecideInChannel records a Decision from a Channel as Decide does, after
+// checking that what the button was shown under still holds and that every
+// matching rule still allows channel_decisions (ErrNotAllowed otherwise).
+// An approval issues "Just this call" with the Policy's lifetime.
+func (s *Service) DecideInChannel(ctx context.Context, tenant *policy.Tenant, d ChannelDecision) error {
+	prov := d.Provenance
+	prov.LinkedAccountID = d.LinkedAccountID.String()
+	return s.decide(ctx, tenant, d.Reviewer, d.RequestID, d.Verdict, Choice{Card: CardExact}, origin{
+		provenance: prov, linkedAccount: &d.LinkedAccountID,
+		shown: &shown{digest: d.Digest, policyVersion: d.PolicyVersion},
+	})
+}
+
+// origin is where a Decision came from.
+type origin struct {
+	provenance    audit.Provenance
+	linkedAccount *uuid.UUID
+	// shown, for a Channel's button, is what it was shown under.
+	shown *shown
+}
+
+// shown is what a Channel's button was shown under.
+type shown struct {
+	digest        Digest
+	policyVersion int64
+}
+
+func (s *Service) decide(ctx context.Context, tenant *policy.Tenant, reviewer string, id uuid.UUID, verdict Verdict, choice Choice, from origin) error {
 	var refusal error
 	err := s.inTx(ctx, func(q *db.Queries) error {
 		row, err := q.LockTenantRequest(ctx, db.LockTenantRequestParams{ID: id, Tenant: tenant.Slug})
@@ -158,11 +208,19 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 			}
 			return refuse(&NotPendingError{State: StateCancelled, Reason: reason}, "not_pending", "The request is no longer valid: "+reason)
 		}
+		if sh := from.shown; sh != nil {
+			if sh.policyVersion != tenant.Version().Number || sh.digest != (Digest{Version: int(row.DigestVersion), Value: row.Digest}) {
+				return refuse(ErrChanged, "changed", "The button was shown under another Policy version or Invocation.")
+			}
+			if !tenant.Evaluate(policyInvocation(row)).Bound.ChannelDecisions {
+				return refuse(ErrNotAllowed, "not_allowed", "The Policy doesn't allow deciding the request in a Channel.")
+			}
+		}
 		approved := approvedBy(decisions)
 		insert := db.InsertDecisionParams{
 			ID: uuid.Must(uuid.NewV7()), ApprovalRequestID: id, Tenant: tenant.Slug,
-			Reviewer: reviewer, Verdict: string(verdict), Via: viaInbox, DecidedAt: now,
-			PolicyVersion: policyVersion(tenant),
+			Reviewer: reviewer, Verdict: string(verdict), Via: from.provenance.Via, LinkedAccountID: from.linkedAccount,
+			DecidedAt: now, PolicyVersion: policyVersion(tenant),
 		}
 		var chosen chosenGrant
 		if verdict == Approve {
@@ -177,7 +235,7 @@ func (s *Service) Decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 			return err
 		}
 		recorded := event(audit.DecisionRecorded)
-		recorded.Provenance = &audit.Provenance{Via: viaInbox}
+		recorded.Provenance = &from.provenance
 		recorded.Data = map[string]string{"verdict": string(verdict)}
 		if verdict == Approve {
 			maps.Copy(recorded.Data, chosen.data())

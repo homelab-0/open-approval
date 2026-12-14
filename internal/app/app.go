@@ -28,9 +28,11 @@ import (
 	"github.com/homelab-0/open-approval/internal/config"
 	"github.com/homelab-0/open-approval/internal/httpx"
 	"github.com/homelab-0/open-approval/internal/inbox"
+	"github.com/homelab-0/open-approval/internal/leader"
 	"github.com/homelab-0/open-approval/internal/linking"
 	"github.com/homelab-0/open-approval/internal/logging"
 	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/press"
 	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
@@ -146,13 +148,22 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 			}
 		})
 	})
-	chans := channels(cfg.Discord, opts.Channels)
+	chans := channels(cfg.Discord, opts.Channels, log)
 	if len(chans) > 0 {
 		announcer := announce.New(announce.Deps{
 			Pool: pool, Clock: opts.Clock, Policies: policies, Approvals: svc,
 			Channels: chans, PublicURL: cfg.PublicURL, Log: log,
 		})
 		s.jobs.Go(func() { announcer.Run(jobs, announcePoll) })
+		presses := press.New(press.Deps{Pool: pool, Clock: opts.Clock, Policies: policies, Approvals: svc, Channels: chans, PublicURL: cfg.PublicURL, Log: log})
+		for _, ch := range chans {
+			s.jobs.Go(func() {
+				leader.Run(jobs, pool, "open-approval channel "+ch.Name(), leaderRetry, log, func(ctx context.Context) {
+					log.Info("running the channel", "channel", ch.Name())
+					runChannel(ctx, ch, presses.Handle, log)
+				})
+			})
+		}
 	}
 	if cfg.Audit.Stdout && opts.Stdout != nil {
 		s.jobs.Go(func() { audit.CopyToStdout(jobs, pool, opts.Stdout, auditStdoutPoll, log) })
@@ -279,13 +290,35 @@ const auditStdoutPoll = 250 * time.Millisecond
 
 // channels are the Channels the deployment offers: those given, as in
 // tests, or else those whose keys are configured.
-func channels(d config.Discord, given []channel.Channel) []channel.Channel {
+// leaderRetry is how often a replica tries to take over running a Channel,
+// and checks it still holds it.
+const leaderRetry = 2 * time.Second
+
+// channelRetry is how long to wait before running a Channel again after it
+// stopped with an error.
+const channelRetry = 5 * time.Second
+
+// runChannel runs the Channel, passing its presses to handle, until ctx
+// ends, starting it again whenever it stops early.
+func runChannel(ctx context.Context, ch channel.Channel, handle func(context.Context, channel.Press), log *slog.Logger) {
+	for ctx.Err() == nil {
+		if err := ch.Run(ctx, handle); err != nil && ctx.Err() == nil {
+			log.Error("channel stopped", "channel", ch.Name(), "error", err.Error())
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(channelRetry):
+		}
+	}
+}
+
+func channels(d config.Discord, given []channel.Channel, log *slog.Logger) []channel.Channel {
 	if given != nil {
 		return given
 	}
 	var out []channel.Channel
 	if d.Enabled() {
-		out = append(out, discord.New(discord.Config{ClientID: d.ClientID, ClientSecret: d.ClientSecret, BotToken: d.BotToken}))
+		out = append(out, discord.New(discord.Config{ClientID: d.ClientID, ClientSecret: d.ClientSecret, BotToken: d.BotToken, Log: log}))
 	}
 	return out
 }

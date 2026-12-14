@@ -30,6 +30,10 @@ var allowed = map[string]bool{
 	"count":               true,
 	"seq":                 true,
 	"hash":                true,
+	// A Channel's name, a message's attempt and a leader lock's name.
+	"channel": true,
+	"attempt": true,
+	"lock":    true,
 }
 
 // New returns a JSON logger writing to w at the given level.

@@ -68,6 +68,28 @@ func requestMessage(a approval.Announcement, person string, buttonHandles map[ap
 	return channel.Message{Text: strings.TrimSpace(b.String()), Buttons: buttons}
 }
 
+// decisionMessage confirms to a Linked Account a Decision recorded from it,
+// with a link to where its owner can unlink it should they not have made
+// it.
+func decisionMessage(a approval.Announcement, verdict approval.Verdict, publicURL *url.URL) channel.Message {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You %s **%s** from this account", pastTense[verdict], a.Title)
+	if verdict == approval.Approve {
+		b.WriteString(", for just this call")
+	}
+	b.WriteString(".\n")
+	who := a.RuntimeID
+	if a.RepresentedUser != "" {
+		who += ", for " + a.RepresentedUser + ","
+	}
+	fmt.Fprintf(&b, "%s asked to run %s on %s.\n", who, a.ActionID, a.ConnectionLabel)
+	b.WriteString("If it wasn't you, unlink this account on the Linked accounts page, and revoke the Grants decided from it.")
+	return channel.Message{
+		Text:    b.String(),
+		Buttons: []channel.Button{{Label: "Linked accounts", URL: publicURL.JoinPath("linked-accounts").String()}},
+	}
+}
+
 // outcomeMessage is the message to a Represented User about an Invocation
 // whose Outcome is unknown, and a link to where it is settled.
 func outcomeMessage(o approval.OutcomePage, publicURL *url.URL) channel.Message {

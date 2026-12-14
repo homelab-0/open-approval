@@ -185,6 +185,9 @@ func (i *Instance) Replica() *Instance {
 	return launch(i.t, maps.Clone(i.env), i.Clock, i.Issuer, i.Channel)
 }
 
+// Stop stops the instance, as a replica shut down for an update is.
+func (i *Instance) Stop() { i.stop() }
+
 // RestartWithoutChannel restarts the service like Restart, but with no
 // Channel, as when an operator removes the Discord keys.
 func (i *Instance) RestartWithoutChannel() *Instance {
