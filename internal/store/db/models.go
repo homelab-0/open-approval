@@ -52,6 +52,11 @@ type AuditEvent struct {
 	Hash              []byte
 }
 
+type AuditExportCursor struct {
+	Tenant string
+	Seq    int64
+}
+
 type Authorization struct {
 	ID             uuid.UUID
 	Tenant         string

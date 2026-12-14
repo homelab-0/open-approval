@@ -20,6 +20,7 @@ import (
 
 	"github.com/homelab-0/open-approval/internal/api"
 	"github.com/homelab-0/open-approval/internal/approval"
+	"github.com/homelab-0/open-approval/internal/audit"
 	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/config"
 	"github.com/homelab-0/open-approval/internal/httpx"
@@ -27,6 +28,7 @@ import (
 	"github.com/homelab-0/open-approval/internal/logging"
 	"github.com/homelab-0/open-approval/internal/policy"
 	"github.com/homelab-0/open-approval/internal/store"
+	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
 // Options are what Start needs from its environment.
@@ -34,6 +36,8 @@ type Options struct {
 	Getenv func(string) string
 	Clock  clock.Clock
 	Logs   io.Writer
+	// Stdout receives the audit trail's copy when OA_AUDIT_STDOUT is set.
+	Stdout io.Writer
 }
 
 // Server is a running open-approval service.
@@ -108,6 +112,11 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	s.stopJobs = stopJobs
 	s.jobs.Go(func() { policies.Run(jobs, cfg.PolicyReloadInterval) })
 	s.jobs.Go(func() { sweep(jobs, svc, policies, cfg.SweepInterval, log) })
+	s.jobs.Go(func() { anchor(jobs, pool, cfg.Audit.AnchorInterval, log) })
+	s.jobs.Go(func() { retain(jobs, pool, svc, opts.Clock, cfg.Audit, log) })
+	if cfg.Audit.Stdout && opts.Stdout != nil {
+		s.jobs.Go(func() { audit.Export(jobs, pool, opts.Stdout, auditExportPoll, log) })
+	}
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
@@ -206,6 +215,50 @@ func (s *Server) stopBackground() {
 }
 
 // sweep expires what has passed its expiry every interval until ctx ends.
+// anchor logs every Tenant's audit chain head now, then every interval,
+// so `audit verify --anchors` can show events deleted from the chain's end.
+// Every replica anchors; a repeated anchor is harmless.
+func anchor(ctx context.Context, pool *pgxpool.Pool, interval time.Duration, log *slog.Logger) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		if err := audit.LogAnchors(ctx, db.New(pool), log); err != nil && ctx.Err() == nil {
+			log.Error("audit anchor failed", "error", err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// retain prunes what is past retention on start, so replicas restarted more
+// often than the interval still prune, and then every interval: old audit
+// events, and requests long final.
+func retain(ctx context.Context, pool *pgxpool.Pool, svc *approval.Service, clk clock.Clock, cfg config.Audit, log *slog.Logger) {
+	tick := time.NewTicker(cfg.RetentionInterval)
+	defer tick.Stop()
+	for {
+		now := clk.Now()
+		if _, err := audit.Prune(ctx, pool, now.Add(-cfg.Retention), now); err != nil && ctx.Err() == nil {
+			log.Error("audit retention prune failed", "error", err.Error())
+		}
+		if _, err := svc.Prune(ctx); err != nil && ctx.Err() == nil {
+			log.Error("request retention prune failed", "error", err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// auditExportPoll is how often the audit trail's stdout copy looks for new
+// events.
+const auditExportPoll = 250 * time.Millisecond
+
 func sweep(ctx context.Context, svc *approval.Service, policies *policy.Live, interval time.Duration, log *slog.Logger) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()

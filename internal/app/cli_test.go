@@ -22,12 +22,17 @@ import (
 
 func run(t *testing.T, env map[string]string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return runWithStdin(t, env, "", args...)
+}
+
+func runWithStdin(t *testing.T, env map[string]string, stdin string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// serve stops as soon as its last listener is up.
 	errOut := &stopWhenListening{cancel: cancel}
-	code = app.Run(ctx, args, func(k string) string { return env[k] }, &out, errOut)
+	code = app.Run(ctx, args, func(k string) string { return env[k] }, strings.NewReader(stdin), &out, errOut)
 	return code, out.String(), errOut.buf.String()
 }
 
@@ -340,7 +345,7 @@ func TestMigrate_AppliesMigrationsAndExits(t *testing.T) {
 
 func TestTokenGenerate_FailsWhenTheTokenCannotBeWritten(t *testing.T) {
 	var errOut bytes.Buffer
-	code := app.Run(context.Background(), []string{"token", "generate"}, func(string) string { return "" }, failingWriter{}, &errOut)
+	code := app.Run(context.Background(), []string{"token", "generate"}, func(string) string { return "" }, strings.NewReader(""), failingWriter{}, &errOut)
 	if code != 1 || strings.Contains(errOut.String(), "Store the token") {
 		t.Fatalf("exit %d, stderr:\n%s", code, errOut.String())
 	}

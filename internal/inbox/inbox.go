@@ -98,6 +98,8 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("POST /requests/{id}/cancel", s.signedIn(s.cancel))
 	mux.HandleFunc("GET /outcomes/{id}", s.signedIn(s.outcomePage))
 	mux.HandleFunc("POST /outcomes/{id}/settle", s.signedIn(s.settle))
+	mux.HandleFunc("GET /activity", s.signedIn(s.activityPage))
+	mux.HandleFunc("GET /activity/export", s.signedIn(s.activityExport))
 	mux.HandleFunc("GET /policy", s.signedIn(s.policyPage))
 	mux.HandleFunc("GET /grants", s.signedIn(s.grantsPage))
 	mux.HandleFunc("POST /grants/{id}/revoke", s.signedIn(s.revoke))
@@ -448,6 +450,7 @@ var layouts = map[string]string{
 	"policy":     "shell",
 	"grants":     "shell",
 	"outcome":    "shell",
+	"activity":   "shell",
 	"not-member": "solo",
 	"signed-out": "solo",
 	"problem":    "solo",
@@ -586,6 +589,7 @@ var icons = map[string]string{
 	"inbox":    `<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>`,
 	"key":      `<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>`,
 	"activity": `<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>`,
+	"download": `<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>`,
 	"link":     `<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>`,
 	"shield":   `<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>`,
 	"check":    `<path d="M20 6 9 17l-5-5"/>`,

@@ -28,6 +28,8 @@ var allowed = map[string]bool{
 	"error":               true,
 	"file":                true,
 	"count":               true,
+	"seq":                 true,
+	"hash":                true,
 }
 
 // New returns a JSON logger writing to w at the given level.

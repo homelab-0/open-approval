@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -1024,4 +1025,19 @@ func (s *Set) Len() int { return len(s.tenants) }
 func (s *Set) Tenant(slug string) (*Tenant, bool) {
 	t, ok := s.tenants[slug]
 	return t, ok
+}
+
+// People returns the handles of the Tenant's People, sorted.
+func (t *Tenant) People() []string { return slices.Sorted(maps.Keys(t.people)) }
+
+// RuntimeIDs returns the ids of the Tenant's Runtimes, sorted, each once.
+func (t *Tenant) RuntimeIDs() []string {
+	var ids []string
+	for _, rts := range t.runtimes {
+		for id := range rts {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }

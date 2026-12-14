@@ -23,7 +23,7 @@ var migrations embed.FS
 //
 // When serviceURL connects as a different role, Migrate then grants that
 // role what the service needs and no more: on audit_events, only INSERT and
-// SELECT (ADR-0004).
+// SELECT, deleting only through prune_audit_events (ADR-0004).
 func Migrate(ctx context.Context, ownerURL, serviceURL string) error {
 	// Parsed as a pool's URL, so pool settings such as pool_max_conns are
 	// understood rather than sent to Postgres as runtime parameters.
@@ -79,6 +79,8 @@ func grantService(ctx context.Context, db *sql.DB, serviceURL string) error {
 		fmt.Sprintf("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %s TO %s", in, role),
 		fmt.Sprintf("REVOKE INSERT, UPDATE, DELETE ON %s.goose_db_version FROM %s", in, role),
 		fmt.Sprintf("REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON %s.audit_events FROM %s", in, role),
+		// Retention deletes only through the table owner's function.
+		fmt.Sprintf("GRANT EXECUTE ON FUNCTION %s.prune_audit_events(text, bigint) TO %s", in, role),
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("grant the service role: %w", err)

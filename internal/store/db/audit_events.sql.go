@@ -12,6 +12,85 @@ import (
 	"github.com/google/uuid"
 )
 
+const activityEvents = `-- name: ActivityEvents :many
+SELECT seq, event FROM audit_events
+WHERE tenant = $1
+  AND ($2::bigint IS NULL OR seq < $2::bigint)
+  AND ($3::timestamptz IS NULL OR occurred_at >= $3::timestamptz)
+  AND ($4::timestamptz IS NULL OR occurred_at < $4::timestamptz)
+  AND ($5::text IS NULL OR type = $5::text)
+  AND ($6::text IS NULL OR event->>'requester' = $6::text)
+  AND ($7::text IS NULL
+       OR event->>'represented_user' = $7::text
+       OR event->>'reviewer' = $7::text
+       OR (event->'actor'->>'kind' = 'person' AND event->'actor'->>'id' = $7::text))
+ORDER BY seq DESC
+LIMIT $8
+`
+
+type ActivityEventsParams struct {
+	Tenant    string
+	BeforeSeq *int64
+	Since     *time.Time
+	Until     *time.Time
+	Type      *string
+	Runtime   *string
+	Person    *string
+	Max       int32
+}
+
+type ActivityEventsRow struct {
+	Seq   int64
+	Event []byte
+}
+
+// A Tenant's events, newest first, before a position and narrowed by the
+// filters given. A Person's events are those naming them as the Represented
+// User, the Reviewer or the actor.
+func (q *Queries) ActivityEvents(ctx context.Context, arg ActivityEventsParams) ([]ActivityEventsRow, error) {
+	rows, err := q.db.Query(ctx, activityEvents,
+		arg.Tenant,
+		arg.BeforeSeq,
+		arg.Since,
+		arg.Until,
+		arg.Type,
+		arg.Runtime,
+		arg.Person,
+		arg.Max,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ActivityEventsRow
+	for rows.Next() {
+		var i ActivityEventsRow
+		if err := rows.Scan(&i.Seq, &i.Event); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const advanceAuditExport = `-- name: AdvanceAuditExport :exec
+INSERT INTO audit_export_cursors (tenant, seq) VALUES ($1, $2)
+ON CONFLICT (tenant) DO UPDATE SET seq = GREATEST(audit_export_cursors.seq, EXCLUDED.seq)
+`
+
+type AdvanceAuditExportParams struct {
+	Tenant string
+	Seq    int64
+}
+
+func (q *Queries) AdvanceAuditExport(ctx context.Context, arg AdvanceAuditExportParams) error {
+	_, err := q.db.Exec(ctx, advanceAuditExport, arg.Tenant, arg.Seq)
+	return err
+}
+
 const auditChainHead = `-- name: AuditChainHead :one
 SELECT seq, hash FROM audit_events
 WHERE tenant = $1
@@ -29,6 +108,38 @@ func (q *Queries) AuditChainHead(ctx context.Context, tenant string) (AuditChain
 	var i AuditChainHeadRow
 	err := row.Scan(&i.Seq, &i.Hash)
 	return i, err
+}
+
+const auditChainHeads = `-- name: AuditChainHeads :many
+SELECT DISTINCT ON (tenant) tenant, seq, hash FROM audit_events
+ORDER BY tenant, seq DESC
+`
+
+type AuditChainHeadsRow struct {
+	Tenant string
+	Seq    int64
+	Hash   []byte
+}
+
+// Each Tenant's newest event: what the hourly anchor logs.
+func (q *Queries) AuditChainHeads(ctx context.Context) ([]AuditChainHeadsRow, error) {
+	rows, err := q.db.Query(ctx, auditChainHeads)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditChainHeadsRow
+	for rows.Next() {
+		var i AuditChainHeadsRow
+		if err := rows.Scan(&i.Tenant, &i.Seq, &i.Hash); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const auditEventsAfter = `-- name: AuditEventsAfter :many
@@ -74,6 +185,69 @@ func (q *Queries) AuditEventsAfter(ctx context.Context, arg AuditEventsAfterPara
 	return items, nil
 }
 
+const auditEventsToExport = `-- name: AuditEventsToExport :many
+SELECT e.tenant, e.seq, e.event FROM audit_events e
+LEFT JOIN audit_export_cursors c ON c.tenant = e.tenant
+WHERE e.seq > COALESCE(c.seq, 0)
+ORDER BY e.tenant, e.seq
+LIMIT $1
+`
+
+type AuditEventsToExportRow struct {
+	Tenant string
+	Seq    int64
+	Event  []byte
+}
+
+// Events not yet copied to stdout, in each Tenant's chain order. Appends
+// commit in seq order per Tenant, so none is passed over.
+func (q *Queries) AuditEventsToExport(ctx context.Context, max int32) ([]AuditEventsToExportRow, error) {
+	rows, err := q.db.Query(ctx, auditEventsToExport, max)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditEventsToExportRow
+	for rows.Next() {
+		var i AuditEventsToExportRow
+		if err := rows.Scan(&i.Tenant, &i.Seq, &i.Event); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const auditPrunable = `-- name: AuditPrunable :one
+SELECT e.seq, e.hash, n.events FROM audit_events e,
+    (SELECT max(o.seq)::bigint AS through, count(*)::bigint AS events FROM audit_events o
+     WHERE o.tenant = $1::text AND o.occurred_at < $2::timestamptz) n
+WHERE e.tenant = $1::text AND e.seq = n.through
+`
+
+type AuditPrunableParams struct {
+	Tenant string
+	Before time.Time
+}
+
+type AuditPrunableRow struct {
+	Seq    int64
+	Hash   []byte
+	Events int64
+}
+
+// The start of a Tenant's chain older than the cutoff: its last event and
+// how many there are.
+func (q *Queries) AuditPrunable(ctx context.Context, arg AuditPrunableParams) (AuditPrunableRow, error) {
+	row := q.db.QueryRow(ctx, auditPrunable, arg.Tenant, arg.Before)
+	var i AuditPrunableRow
+	err := row.Scan(&i.Seq, &i.Hash, &i.Events)
+	return i, err
+}
+
 const auditTenants = `-- name: AuditTenants :many
 SELECT DISTINCT tenant FROM audit_events ORDER BY tenant
 `
@@ -91,6 +265,79 @@ func (q *Queries) AuditTenants(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, tenant)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const auditTenantsWithEventsBefore = `-- name: AuditTenantsWithEventsBefore :many
+SELECT DISTINCT tenant FROM audit_events WHERE occurred_at < $1 ORDER BY tenant
+`
+
+func (q *Queries) AuditTenantsWithEventsBefore(ctx context.Context, before time.Time) ([]string, error) {
+	rows, err := q.db.Query(ctx, auditTenantsWithEventsBefore, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var tenant string
+		if err := rows.Scan(&tenant); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const exportEvents = `-- name: ExportEvents :many
+SELECT seq, event FROM audit_events
+WHERE tenant = $1 AND seq > $2
+  AND ($3::timestamptz IS NULL OR occurred_at >= $3::timestamptz)
+  AND ($4::timestamptz IS NULL OR occurred_at < $4::timestamptz)
+ORDER BY seq
+LIMIT $5
+`
+
+type ExportEventsParams struct {
+	Tenant string
+	After  int64
+	Since  *time.Time
+	Until  *time.Time
+	Max    int32
+}
+
+type ExportEventsRow struct {
+	Seq   int64
+	Event []byte
+}
+
+// A Tenant's events in a time range, in chain order, after a position.
+func (q *Queries) ExportEvents(ctx context.Context, arg ExportEventsParams) ([]ExportEventsRow, error) {
+	rows, err := q.db.Query(ctx, exportEvents,
+		arg.Tenant,
+		arg.After,
+		arg.Since,
+		arg.Until,
+		arg.Max,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExportEventsRow
+	for rows.Next() {
+		var i ExportEventsRow
+		if err := rows.Scan(&i.Seq, &i.Event); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -137,5 +384,54 @@ SELECT pg_advisory_xact_lock(hashtextextended('audit' || E'\x1f' || $1::text, 0)
 // Serializes appends to one Tenant's chain until the transaction ends.
 func (q *Queries) LockAuditChain(ctx context.Context, tenant string) error {
 	_, err := q.db.Exec(ctx, lockAuditChain, tenant)
+	return err
+}
+
+const pruneAuditEvents = `-- name: PruneAuditEvents :one
+SELECT prune_audit_events($1::text, $2::bigint)::bigint AS deleted
+`
+
+type PruneAuditEventsParams struct {
+	Tenant  string
+	Through int64
+}
+
+func (q *Queries) PruneAuditEvents(ctx context.Context, arg PruneAuditEventsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, pruneAuditEvents, arg.Tenant, arg.Through)
+	var deleted int64
+	err := row.Scan(&deleted)
+	return deleted, err
+}
+
+const tryLockAuditExport = `-- name: TryLockAuditExport :one
+SELECT pg_try_advisory_lock(hashtextextended('audit-export', 0))
+`
+
+// Held for the session by the one replica copying the trail to stdout.
+func (q *Queries) TryLockAuditExport(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockAuditExport)
+	var pg_try_advisory_lock bool
+	err := row.Scan(&pg_try_advisory_lock)
+	return pg_try_advisory_lock, err
+}
+
+const tryLockAuditRetention = `-- name: TryLockAuditRetention :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('audit-retention' || E'\x1f' || $1::text, 0))
+`
+
+// Held until the transaction ends by the one replica pruning a Tenant.
+func (q *Queries) TryLockAuditRetention(ctx context.Context, tenant string) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockAuditRetention, tenant)
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
+}
+
+const unlockAuditExport = `-- name: UnlockAuditExport :exec
+SELECT pg_advisory_unlock(hashtextextended('audit-export', 0))
+`
+
+func (q *Queries) UnlockAuditExport(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, unlockAuditExport)
 	return err
 }
