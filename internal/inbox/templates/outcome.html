@@ -1,0 +1,35 @@
+{{define "content"}}{{with .Outcome}}
+<a class="crumb" href="/">{{icon "back"}}Inbox</a>
+<div class="page-h"><div>
+  <div class="row wrap">{{if .Unsettled}}<span class="badge b-pending" id="state">Unknown</span>{{else}}<span class="badge b-approved" id="state">Settled</span>{{end}}{{template "permission" .Permission}}</div>
+  <h1>{{if .Unsettled}}No one knows whether this ran{{else}}Settled: {{if eq .Outcome "executed"}}it happened{{else}}it didn't happen{{end}}{{end}}</h1>
+  <p>{{.RuntimeID}} was allowed <code>{{.ActionID}}</code>{{with .RepresentedUser}} on behalf of {{.}}{{end}} {{ago .AuthorizedAt}}.</p>
+</div></div>
+
+<div class="stack">
+  {{if .Unsettled}}<div class="callout" id="unknown-{{.AuthorizationID}}">{{icon "clock"}}<div class="body">
+    <span class="t">Check the provider, then say what happened</span>
+    <span class="small">Until someone settles it, the same Invocation from this Runtime is refused. Settling never restores its Grant.</span>
+    {{template "settle-form" .}}
+  </div></div>
+  {{else}}<section class="card" aria-labelledby="settlement-h">
+    <div class="card-h"><h2 id="settlement-h">Settlement</h2></div>
+    <div class="card-b" id="settlement"><p>{{if eq .Outcome "executed"}}It happened{{else}}It didn't happen{{end}}, by {{with .SettledBy}}{{if eq .Kind "person"}}{{.ID}}{{else}}the Integration ({{.ID}}){{end}}{{end}} {{with .SettledAt}}{{ago .}}{{end}}.</p></div>
+  </section>{{end}}
+
+  <section class="card" aria-labelledby="invocation-h">
+    <div class="card-h"><h2 id="invocation-h">Invocation</h2></div>
+    <dl class="kv" id="invocation">
+      <dt>Asked by</dt><dd>{{.RuntimeID}}</dd>
+      <dt>On behalf of</dt><dd>{{if .RepresentedUser}}{{.RepresentedUser}}{{else}}<span class="muted">No one</span>{{end}}</dd>
+      <dt>Action</dt><dd><code>{{.ActionID}}</code></dd>
+      <dt>Permission</dt><dd>{{template "permission" .Permission}}</dd>
+      <dt>Connection</dt><dd>{{.ConnectionLabel}}</dd>
+      <dt>Authorized</dt><dd>{{template "when" .AuthorizedAt}}</dd>
+      <dt>Authorization</dt><dd><span class="mono small">{{.AuthorizationID}}</span></dd>
+      <dt>Input</dt><dd><span class="mono small">{{.Digest.Value}}</span></dd>
+      <dt>Grant from</dt><dd>{{if .CanSeeRequest}}<a id="request-link" href="/requests/{{.RequestID}}">{{.Title}}</a>{{else}}<span class="muted">a request you can't see</span>{{end}}</dd>
+    </dl>
+  </section>
+</div>
+{{end}}{{end}}

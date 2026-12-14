@@ -171,6 +171,101 @@ func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
 	return i, err
 }
 
+const getTenantClaim = `-- name: GetTenantClaim :one
+SELECT a.id, a.tenant, a.integration, a.runtime_id, a.grant_id, a.action_id, a.permission, a.digest_version, a.digest, a.authorized_at, a.outcome_due_by, a.outcome, a.outcome_at, a.settled_outcome, a.settled_at, a.settled_by_kind, a.settled_by, g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason
+FROM authorizations a
+JOIN grants g ON g.id = a.grant_id
+JOIN approval_requests r ON r.id = g.approval_request_id
+WHERE a.id = $1 AND a.tenant = $2 AND a.outcome_due_by IS NOT NULL
+`
+
+type GetTenantClaimParams struct {
+	ID     uuid.UUID
+	Tenant string
+}
+
+type GetTenantClaimRow struct {
+	Authorization   Authorization
+	Grant           Grant
+	ApprovalRequest ApprovalRequest
+}
+
+// One of the Tenant's claims, with its Grant and the request that issued it.
+func (q *Queries) GetTenantClaim(ctx context.Context, arg GetTenantClaimParams) (GetTenantClaimRow, error) {
+	row := q.db.QueryRow(ctx, getTenantClaim, arg.ID, arg.Tenant)
+	var i GetTenantClaimRow
+	err := row.Scan(
+		&i.Authorization.ID,
+		&i.Authorization.Tenant,
+		&i.Authorization.Integration,
+		&i.Authorization.RuntimeID,
+		&i.Authorization.GrantID,
+		&i.Authorization.ActionID,
+		&i.Authorization.Permission,
+		&i.Authorization.DigestVersion,
+		&i.Authorization.Digest,
+		&i.Authorization.AuthorizedAt,
+		&i.Authorization.OutcomeDueBy,
+		&i.Authorization.Outcome,
+		&i.Authorization.OutcomeAt,
+		&i.Authorization.SettledOutcome,
+		&i.Authorization.SettledAt,
+		&i.Authorization.SettledByKind,
+		&i.Authorization.SettledBy,
+		&i.Grant.ID,
+		&i.Grant.Tenant,
+		&i.Grant.Integration,
+		&i.Grant.RuntimeID,
+		&i.Grant.RepresentedUser,
+		&i.Grant.ApprovalRequestID,
+		&i.Grant.Shape,
+		&i.Grant.ConnectionID,
+		&i.Grant.AccountID,
+		&i.Grant.ActionPattern,
+		&i.Grant.Resource,
+		&i.Grant.Ceiling,
+		&i.Grant.DigestVersion,
+		&i.Grant.Digest,
+		&i.Grant.OneTime,
+		&i.Grant.State,
+		&i.Grant.IssuedAt,
+		&i.Grant.ExpiresAt,
+		&i.Grant.ConsumedAt,
+		&i.Grant.PolicyVersion,
+		&i.Grant.ConnectionLabel,
+		&i.Grant.AccountVerified,
+		&i.Grant.RevokedAt,
+		&i.ApprovalRequest.ID,
+		&i.ApprovalRequest.Tenant,
+		&i.ApprovalRequest.Integration,
+		&i.ApprovalRequest.RuntimeID,
+		&i.ApprovalRequest.RepresentedUser,
+		&i.ApprovalRequest.ConnectionID,
+		&i.ApprovalRequest.ConnectionLabel,
+		&i.ApprovalRequest.AccountID,
+		&i.ApprovalRequest.AccountVerified,
+		&i.ApprovalRequest.ActionID,
+		&i.ApprovalRequest.ActionTitle,
+		&i.ApprovalRequest.ActionDescription,
+		&i.ApprovalRequest.DeclaredPermission,
+		&i.ApprovalRequest.DeclaredScopes,
+		&i.ApprovalRequest.EffectivePermission,
+		&i.ApprovalRequest.Resource,
+		&i.ApprovalRequest.DigestVersion,
+		&i.ApprovalRequest.Digest,
+		&i.ApprovalRequest.Preview,
+		&i.ApprovalRequest.RequirementCount,
+		&i.ApprovalRequest.State,
+		&i.ApprovalRequest.CreatedAt,
+		&i.ApprovalRequest.ExpiresAt,
+		&i.ApprovalRequest.DecidedAt,
+		&i.ApprovalRequest.PolicyVersion,
+		&i.ApprovalRequest.SuggestedShape,
+		&i.ApprovalRequest.CancelReason,
+	)
+	return i, err
+}
+
 const insertAuthorization = `-- name: InsertAuthorization :one
 INSERT INTO authorizations (
     id, tenant, integration, runtime_id, grant_id, action_id, permission,

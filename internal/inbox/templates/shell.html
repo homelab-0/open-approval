@@ -54,3 +54,8 @@
 {{define "avatar"}}<span class="avatar sm av-{{avatarClass .}}" aria-hidden="true">{{initial .}}</span>{{end}}
 {{define "permission"}}<span class="badge b-{{.}}">{{.}}</span>{{end}}
 {{define "state"}}<span class="badge b-{{.}}">{{.}}</span>{{end}}
+{{define "when"}}<time datetime="{{.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.UTC.Format "2006-01-02 15:04:05 UTC"}}</time>{{end}}
+{{define "settle-form"}}<form id="settle-{{.AuthorizationID}}" method="post" action="/outcomes/{{.AuthorizationID}}/settle">
+      <button class="btn btn-sm" type="submit" name="outcome" value="executed">{{icon "check"}}It happened</button>
+      <button class="btn btn-sm" type="submit" name="outcome" value="not-executed">{{icon "x"}}It didn't happen</button>
+    </form>{{end}}

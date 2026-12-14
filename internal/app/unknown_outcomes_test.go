@@ -170,8 +170,12 @@ func TestAcceptance_APersonSettlesAnUnknownOutcomeFromTheRequestPage(t *testing.
 	if callout := inbox.Text("unknown-" + claim.Id.String()); !strings.Contains(callout, "alice-assistant") || !strings.Contains(callout, "fakecrm.contacts.update") {
 		t.Errorf("Alice's callout: %q", callout)
 	}
-	if href := inbox.Attr("unknown-"+claim.Id.String(), "href"); href != requestPath(ref) {
+	if href := inbox.Attr("unknown-"+claim.Id.String(), "href"); href != "/outcomes/"+claim.Id.String() {
 		t.Errorf("the callout links to %q", href)
+	}
+	// On the request page, each callout names the Invocation it settles.
+	if callout := requestPage(t, oa, "alice-subject", ref).Text("unknown-" + claim.Id.String()); !strings.Contains(callout, claim.Id.String()) {
+		t.Errorf("the request page's callout doesn't name its Authorization: %q", callout)
 	}
 	if inboxPage(t, oa, "bob-subject").Has("unknown-" + claim.Id.String()) {
 		t.Errorf("Bob is shown Alice's unknown Outcome")
@@ -320,5 +324,75 @@ func TestSettle_EligibilityIsForTheUnknownInvocationNotTheRequest(t *testing.T) 
 	}
 	if page := settleFrom(t, oa, "alice-subject", ref, claim, "executed"); page.Status != http.StatusOK {
 		t.Fatalf("Alice settling: %d", page.Status)
+	}
+}
+
+func TestSettle_AReviewerOfOnlyTheUnknownInvocationSettlesItFromItsOwnPage(t *testing.T) {
+	oa := oatest.Start(t, replaceRules(`  - match: {action: fakecrm.contacts.update}
+    requirements:
+      - [sam]
+  - match: {action: fakecrm.contacts.delete}
+    requirements:
+      - [bob]
+`))
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "ask", "ask"))
+	decideAs(t, oa, "sam-subject", ref, "approve", map[string]string{"shape": "lease", "ceiling": "write"})
+	claim := allowed(t, authorizeAs(gw, "doubtful", "fakecrm.contacts.delete", "write", "k1"))
+	reportOutcome(gw, claim, "unknown", "o1")
+
+	// Bob reviews deletes, so he may settle it, but not see the update
+	// request whose Grant authorized it.
+	bob := oa.Browser(t)
+	bob.SignIn("bob-subject")
+	inbox := bob.Get("/")
+	href := inbox.Attr("unknown-"+claim.Id.String(), "href")
+	if href == "" {
+		t.Fatal("Bob has no callout")
+	}
+	if p := bob.Get(requestPath(ref)); p.Status != http.StatusNotFound {
+		t.Errorf("Bob opened the update request: %d", p.Status)
+	}
+	page := bob.Get(href)
+	if page.Status != http.StatusOK || !strings.Contains(page.Text("invocation"), "fakecrm.contacts.delete") || page.Has("request-link") {
+		t.Fatalf("Bob's Outcome page: %d %q, request link %v", page.Status, page.Text("invocation"), page.Has("request-link"))
+	}
+	form := page.Form("settle-" + claim.Id.String())
+	if form == nil {
+		t.Fatal("no settle form")
+	}
+	form.Set("outcome", "not-executed")
+	if page = form.Submit(); page.Status != http.StatusOK || page.Has("settle-"+claim.Id.String()) || !strings.Contains(page.Text("settlement"), "bob") {
+		t.Fatalf("after settling: %d %q", page.Status, page.Text("settlement"))
+	}
+	allowed(t, authorizeAs(gw, "doubtful", "fakecrm.contacts.delete", "write", "k2"))
+
+	// Sam approved the Grant, but doesn't review deletes.
+	sam := oa.Browser(t)
+	sam.SignIn("sam-subject")
+	if p := sam.Get(href); p.Status != http.StatusNotFound {
+		t.Errorf("Sam opened the Outcome page: %d", p.Status)
+	}
+}
+
+func TestOutcomePage_ShowsOnlyAnOutcomeThatIsOrWasUnknown(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	reusableRequest(t, oa, gw)
+	inFlight := allowed(t, authorize(gw, "alice-assistant", "in-flight", "k1"))
+	known := allowed(t, authorize(gw, "alice-assistant", "known", "k2"))
+	reportOutcome(gw, known, "executed", "o1")
+	alice := oa.Browser(t)
+	alice.SignIn("alice-subject")
+
+	for name, claim := range map[string]gen.Authorization{"in flight": inFlight, "reported": known} {
+		if p := alice.Get("/outcomes/" + claim.Id.String()); p.Status != http.StatusNotFound {
+			t.Errorf("the page of a claim %s: %d", name, p.Status)
+		}
+	}
+	// Once its window ends unreported it is unknown, swept or not.
+	oa.Clock.Advance(5 * time.Minute)
+	if p := alice.Get("/outcomes/" + inFlight.Id.String()); p.Status != http.StatusOK || !p.Has("settle-"+inFlight.Id.String()) {
+		t.Errorf("the page of a claim past its window: %d", p.Status)
 	}
 }

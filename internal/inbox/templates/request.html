@@ -10,10 +10,8 @@
   <div class="callout" id="unknown-{{.AuthorizationID}}">{{icon "clock"}}<div class="body">
     <span class="t">No one knows whether this ran</span>
     <span class="small">{{.RuntimeID}} was allowed <code>{{.ActionID}}</code>{{with .RepresentedUser}} for {{.}}{{end}} {{ago .AuthorizedAt}}, and no one knows whether it went through. Until someone checks the provider and settles it, the same Invocation from this Runtime is refused.</span>
-    <form id="settle-{{.AuthorizationID}}" method="post" action="/outcomes/{{.AuthorizationID}}/settle">
-      <button class="btn btn-sm" type="submit" name="outcome" value="executed">{{icon "check"}}It happened</button>
-      <button class="btn btn-sm" type="submit" name="outcome" value="not-executed">{{icon "x"}}It didn't happen</button>
-    </form>
+    <span class="small">Authorization <a class="mono" href="/outcomes/{{.AuthorizationID}}">{{.AuthorizationID}}</a> at {{template "when" .AuthorizedAt}} · input <span class="mono">{{.Digest.Value}}</span></span>
+    {{template "settle-form" .}}
   </div></div>{{end}}
 </div>{{end}}
 

@@ -23,7 +23,68 @@ type UnknownOutcome struct {
 	RuntimeID       string
 	RepresentedUser string
 	ActionID        string
-	AuthorizedAt    time.Time
+	Permission      Permission
+	ConnectionLabel string
+	// Digest tells apart Invocations of the same action with other input.
+	Digest       Digest
+	AuthorizedAt time.Time
+}
+
+// toUnknownOutcome presents a claim, with its Grant's request.
+func toUnknownOutcome(a db.Authorization, r db.ApprovalRequest) UnknownOutcome {
+	return UnknownOutcome{
+		AuthorizationID: a.ID, RequestID: r.ID, Title: r.ActionTitle,
+		RuntimeID: a.RuntimeID, RepresentedUser: deref(r.RepresentedUser), ActionID: a.ActionID,
+		Permission: Permission(a.Permission), ConnectionLabel: r.ConnectionLabel,
+		Digest: Digest{Version: int(a.DigestVersion), Value: a.Digest}, AuthorizedAt: a.AuthorizedAt,
+	}
+}
+
+// OutcomePage is one Invocation whose Outcome is or was unknown, as its own
+// page shows it to someone who may settle it.
+type OutcomePage struct {
+	UnknownOutcome
+	// Unsettled is whether it still awaits settling.
+	Unsettled bool
+	// Outcome is what happened, once known.
+	Outcome Outcome
+	// SettledBy and SettledAt say who settled it, and when.
+	SettledBy *audit.Actor
+	SettledAt *time.Time
+	// CanSeeRequest is whether the viewer may see the request whose Grant
+	// authorized it: they may settle an Invocation they couldn't approve.
+	CanSeeRequest bool
+}
+
+// Outcome shows the Person one of the Tenant's claims whose Outcome is or
+// was unknown. One they may not settle, or that was never unknown, is
+// ErrNotFound.
+func (s *Service) Outcome(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID) (OutcomePage, error) {
+	row, err := db.New(s.pool).GetTenantClaim(ctx, db.GetTenantClaimParams{ID: id, Tenant: tenant.Slug})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OutcomePage{}, ErrNotFound
+	}
+	if err != nil {
+		return OutcomePage{}, err
+	}
+	a := row.Authorization
+	if !maySettle(tenant, a, row.Grant, handle) {
+		return OutcomePage{}, ErrNotFound
+	}
+	p := OutcomePage{
+		UnknownOutcome: toUnknownOutcome(a, row.ApprovalRequest),
+		CanSeeRequest:  mayRevoke(tenant, row.ApprovalRequest, handle),
+	}
+	switch {
+	case a.SettledAt != nil:
+		p.Outcome, p.SettledAt = Outcome(*a.SettledOutcome), a.SettledAt
+		p.SettledBy = &audit.Actor{Kind: audit.ActorKind(*a.SettledByKind), ID: *a.SettledBy}
+	case unsettled(a), a.Outcome == nil && !s.clock.Now().Before(*a.OutcomeDueBy):
+		p.Unsettled = true
+	default:
+		return OutcomePage{}, ErrNotFound // in flight, or reported without doubt
+	}
+	return p, nil
 }
 
 // unknownOutcomes are the Tenant's unsettled claims the Person may settle,
@@ -39,11 +100,7 @@ func unknownOutcomes(ctx context.Context, q *db.Queries, tenant *policy.Tenant, 
 		if !maySettle(tenant, a, row.Grant, handle) {
 			continue
 		}
-		out = append(out, UnknownOutcome{
-			AuthorizationID: a.ID, RequestID: r.ID, Title: r.ActionTitle,
-			RuntimeID: a.RuntimeID, RepresentedUser: deref(r.RepresentedUser), ActionID: a.ActionID,
-			AuthorizedAt: a.AuthorizedAt,
-		})
+		out = append(out, toUnknownOutcome(a, r))
 	}
 	return out, nil
 }
@@ -60,15 +117,14 @@ func maySettle(tenant *policy.Tenant, claim db.Authorization, g db.Grant, handle
 }
 
 // Settle records, for the Person, what happened in an Invocation whose
-// Outcome is unknown: Executed or NotExecuted. It returns the request whose
-// Grant authorized it, also with ErrOutcomeReported for one not unknown or
-// already settled. A claim the Person may not settle is ErrNotFound.
-// Settling never restores the Grant.
-func (s *Service) Settle(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID, outcome Outcome) (request uuid.UUID, err error) {
+// Outcome is unknown: Executed or NotExecuted. One not unknown, or already
+// settled, is ErrOutcomeReported; a claim the Person may not settle is
+// ErrNotFound. Settling never restores the Grant.
+func (s *Service) Settle(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID, outcome Outcome) error {
 	if outcome != Executed && outcome != NotExecuted {
-		return request, errors.New("an Outcome is settled as executed or not executed")
+		return errors.New("an Outcome is settled as executed or not executed")
 	}
-	err = s.inTx(ctx, func(q *db.Queries) error {
+	return s.inTx(ctx, func(q *db.Queries) error {
 		row, err := q.LockTenantClaim(ctx, db.LockTenantClaimParams{ID: id, Tenant: tenant.Slug})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -79,7 +135,6 @@ func (s *Service) Settle(ctx context.Context, tenant *policy.Tenant, handle stri
 		if !maySettle(tenant, row.Authorization, row.Grant, handle) {
 			return ErrNotFound
 		}
-		request = row.ApprovalRequest.ID
 		now := s.clock.Now()
 		claim, err := timeOutIfDue(ctx, q, row.Authorization, now, tenant)
 		if err != nil {
@@ -90,5 +145,4 @@ func (s *Service) Settle(ctx context.Context, tenant *policy.Tenant, handle stri
 		}
 		return settle(ctx, q, claim, row.Grant, now, audit.Actor{Kind: audit.ActorPerson, ID: handle}, tenant, outcome)
 	})
-	return request, err
 }

@@ -137,3 +137,11 @@ JOIN grants g ON g.id = a.grant_id
 JOIN approval_requests r ON r.id = g.approval_request_id
 WHERE a.id = @id AND a.tenant = @tenant AND a.outcome_due_by IS NOT NULL
 FOR UPDATE OF a;
+
+-- name: GetTenantClaim :one
+-- One of the Tenant's claims, with its Grant and the request that issued it.
+SELECT sqlc.embed(a), sqlc.embed(g), sqlc.embed(r)
+FROM authorizations a
+JOIN grants g ON g.id = a.grant_id
+JOIN approval_requests r ON r.id = g.approval_request_id
+WHERE a.id = @id AND a.tenant = @tenant AND a.outcome_due_by IS NOT NULL;
