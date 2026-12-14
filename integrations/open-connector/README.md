@@ -27,9 +27,11 @@ CI applies the series to the pinned release whenever it changes, and runs upstre
 
 ## Changing it, or moving to a new release
 
-1. Apply the series to the release it should be on, for example `apply.sh /tmp/open-connector v1.12.0`. If that conflicts, apply it to the pinned release instead, then rebase it in the checkout, resolving each patch as it comes. The checkout is shallow, so fetch the new release first:
+1. Apply the series to the release it should be on, for example `apply.sh /tmp/open-connector v1.12.0`. If that conflicts, apply it to the pinned release instead, in a fresh directory, then rebase it in the checkout, resolving each patch as it comes. The checkout is shallow, so fetch the new release first:
 
    ```sh
+   rm -rf /tmp/open-connector
+   integrations/open-connector/apply.sh /tmp/open-connector
    git -C /tmp/open-connector fetch --depth 1 origin tag v1.12.0
    git -C /tmp/open-connector rebase --onto v1.12.0 <pinned> open-approval
    ```

@@ -17,7 +17,7 @@ can deduplicate its own work by it. The key itself is never passed.
  4 files changed, 56 insertions(+), 1 deletion(-)
 
 diff --git a/src/server/actions/action-authorization.ts b/src/server/actions/action-authorization.ts
-index 670719b..d3ab870 100644
+index 3090fbf..b2dacd6 100644
 --- a/src/server/actions/action-authorization.ts
 +++ b/src/server/actions/action-authorization.ts
 @@ -17,6 +17,11 @@ export interface ActionAuthorizationContext {
@@ -33,7 +33,7 @@ index 670719b..d3ab870 100644
    /** Aborted when the run is cancelled. */
    signal?: AbortSignal;
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index ae22079..c5f1560 100644
+index 4d063da..227e3ce 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -57,6 +57,8 @@ export interface RunActionInput {

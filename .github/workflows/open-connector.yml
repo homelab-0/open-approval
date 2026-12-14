@@ -75,7 +75,11 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "tag=$(gh api repos/oomol-lab/open-connector/releases/latest --jq .tag_name)" >> "$GITHUB_OUTPUT"
+        run: |
+          tag="$(gh api repos/oomol-lab/open-connector/releases/latest --jq .tag_name)"
+          # An empty tag would make apply.sh fall back to the pinned release.
+          [ -n "$tag" ] || { echo "upstream's latest release has no tag" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Apply the patches
         id: apply
         env:
@@ -115,7 +119,7 @@ jobs:
             title="Open Connector patch fails upstream's checks on $TAG"
             finding="applied the Open Connector patch series to upstream's latest release, $TAG, but upstream's typecheck or tests then failed. The run's log has the failures."
           fi
-          if gh issue list --state open --limit 100 --json title --jq '.[].title' | grep -Fxq "$title"; then
+          if gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '.[].title' | grep -Fx "$title" >/dev/null; then
             echo "An issue is already open: $title"
             exit 0
           fi

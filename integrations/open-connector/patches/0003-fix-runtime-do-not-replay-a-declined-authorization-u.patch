@@ -1,11 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Joshua Engelbrecht <jlengelbrecht96@gmail.com>
-Date: Mon, 14 Dec 2026 13:18:23 -0500
+Date: Mon, 14 Dec 2026 14:51:04 -0500
 Subject: [PATCH 3/5] fix(runtime): do not replay a declined authorization
  under its Idempotency-Key
 
 A run that `authorizeAction` declined, that failed closed because the hook
-threw, or that was cancelled while the hook was deciding, was stored like any
+threw, or that was cancelled before dispatch, was stored like any
 other response and replayed for 24 hours to every retry with the same
 Idempotency-Key. An approval granted after the first attempt could then never
 be used by the retry it was granted for.
@@ -19,15 +19,15 @@ pins that down. Successful and other failed responses are replayed as before.
 The route's action helper now takes one request object instead of seven
 positional arguments.
 ---
- src/server/actions/action-runner.test.ts      |  29 ++++
+ src/server/actions/action-runner.test.ts      |  44 ++++++
  src/server/actions/action-runner.ts           |   7 +
  src/server/api/runtime-execution-routes.ts    | 127 +++++++++---------
  src/server/connector-runtime.test.ts          |  44 +++++-
  .../storage/postgres/runtime-store.probe.ts   |  21 +++
- 5 files changed, 166 insertions(+), 62 deletions(-)
+ 5 files changed, 181 insertions(+), 62 deletions(-)
 
 diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
-index ff04965..2138ec2 100644
+index 91ed84b..c96151e 100644
 --- a/src/server/actions/action-runner.test.ts
 +++ b/src/server/actions/action-runner.test.ts
 @@ -6,6 +6,7 @@ import type { Logger } from "../logger.ts";
@@ -38,12 +38,13 @@ index ff04965..2138ec2 100644
    ActionResultCallback,
    ActionRunCompletion,
    AuthorizeActionHook,
-@@ -633,6 +634,34 @@ describe("ActionRunner authorizeAction", () => {
-     expect(JSON.stringify(run)).not.toContain("ECONNREFUSED");
+@@ -664,6 +665,49 @@ describe("ActionRunner authorizeAction", () => {
+     expect(execute).not.toHaveBeenCalled();
    });
  
-+  it("leaves a run cancelled or declined before it is authorized retryable, and an allowed one not", async () => {
++  it("leaves a run declined, or cancelled before dispatch, retryable, and a dispatched one not", async () => {
 +    const controller = new AbortController();
++    const late = new AbortController();
 +    // The second waits for an answer, as a hook waiting on a person does, until the caller goes away.
 +    const answers: ((signal?: AbortSignal) => Promise<ActionAuthorizationDecision>)[] = [
 +      async () => ({ allowed: false, code: "approval_pending", message: "Waiting for approval." }),
@@ -52,6 +53,13 @@ index ff04965..2138ec2 100644
 +          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
 +          controller.abort();
 +        }),
++      // Allowed, but cancelled as the runner reads the answer.
++      async () => ({
++        get allowed(): true {
++          late.abort();
++          return true;
++        },
++      }),
 +      async () => ({ allowed: true }),
 +    ];
 +    const runner = createRunner({
@@ -64,24 +72,31 @@ index ff04965..2138ec2 100644
 +
 +    const declined = await run();
 +    const cancelled = await run(controller.signal);
++    const cancelledLate = await run(late.signal);
 +    const allowed = await run();
 +
 +    expect(cancelled?.result).toMatchObject({ ok: false, error: { code: "execution_cancelled" } });
-+    expect([declined, cancelled, allowed].map((r) => r?.authorizationDeclined)).toEqual([true, true, false]);
++    expect(cancelledLate?.result).toMatchObject({ ok: false, error: { code: "execution_cancelled" } });
++    expect([declined, cancelled, cancelledLate, allowed].map((r) => r?.authorizationDeclined)).toEqual([
++      true,
++      true,
++      true,
++      false,
++    ]);
 +  });
 +
    it("is not asked about a run that action policy or input validation rejects", async () => {
      const authorizeAction = vi.fn(async () => ({ allowed: true as const }));
      const catalog = createCatalogStore(
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index 2a4a7ad..ae22079 100644
+index a430c5b..4d063da 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -68,6 +68,8 @@ export interface ActionRunResult {
    retryAfter?: string;
    result: ExecutionResult;
    connection?: ConnectionSummary;
-+  /** True when `authorizeAction` declined the run, failed, or was cancelled before it answered: a retry may be authorized afresh. */
++  /** True when `authorizeAction` declined the run or failed, or the run was cancelled before dispatch: a retry may be authorized afresh. */
 +  authorizationDeclined: boolean;
  }
  
@@ -94,21 +109,23 @@ index 2a4a7ad..ae22079 100644
      if (!policy.allowed) {
        result = { ok: false, error: { code: policy.code, message: policy.message } };
      } else if (input.signal?.aborted) {
-@@ -170,11 +173,14 @@ export class ActionRunner {
+@@ -170,6 +173,8 @@ export class ActionRunner {
                  connection: { summary: target.summary },
                  signal: input.signal,
                };
-+              // Until the hook allows the run, nothing is authorized: a run cancelled while it decides is retryable.
++              // Until the run is about to be dispatched, a retry may be authorized afresh: it was declined, or cancelled first.
 +              authorizationDeclined = this.options.authorizeAction !== undefined;
                const decision: ActionAuthorizationDecision = this.options.authorizeAction
                  ? await this.authorize({ ...context, input: structuredClone(context.input) })
                  : { allowed: true };
-               if (!decision.allowed)
+@@ -177,6 +182,7 @@ export class ActionRunner {
                  throw new ExecutionError(decision.code, decision.message, decision.kind ?? "forbidden");
-+              authorizationDeclined = false;
                cleared = context;
                input.signal?.throwIfAborted();
++              authorizationDeclined = false;
              }
+             dispatched = true;
+             return measureExecutionPhase("providerMs", () =>
 @@ -309,6 +315,7 @@ export class ActionRunner {
        auditPersisted,
        result,
