@@ -509,7 +509,7 @@ type RevokeRuntimeGrantsParams struct {
 	RuntimeID   string
 }
 
-// Revokes every active Grant of a Runtime: its kill switch.
+// Revokes every active Grant of a Runtime: its Kill Switch.
 func (q *Queries) RevokeRuntimeGrants(ctx context.Context, arg RevokeRuntimeGrantsParams) ([]Grant, error) {
 	rows, err := q.db.Query(ctx, revokeRuntimeGrants, arg.Now, arg.Integration, arg.RuntimeID)
 	if err != nil {

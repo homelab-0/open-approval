@@ -24,7 +24,7 @@ type RuntimeGrants struct {
 	RuntimeID   string
 	// RepresentedUser is who the Runtime acts for; empty for no one.
 	RepresentedUser string
-	// CanKill is whether the Person may use the Runtime's kill switch.
+	// CanKill is whether the Person may use the Runtime's Kill Switch.
 	CanKill bool
 	Grants  []ActiveGrant
 }
@@ -43,7 +43,9 @@ type ActiveGrant struct {
 
 // Grants returns the Tenant's active Grants the Person may revoke, by
 // Runtime: as the Grant's Represented User, as a Reviewer eligible for its
-// request under the current Policy, or as a Tenant admin.
+// request under the current Policy, or as a Tenant admin. A Runtime whose
+// Kill Switch the Person may use is listed even when none of its Grants
+// are theirs to revoke alone, as after it is remapped to them.
 func (s *Service) Grants(ctx context.Context, tenant *policy.Tenant, handle string) ([]RuntimeGrants, error) {
 	rows, err := db.New(s.pool).ListTenantActiveGrants(ctx, db.ListTenantActiveGrantsParams{Tenant: tenant.Slug, Now: s.clock.Now()})
 	if err != nil {
@@ -52,7 +54,8 @@ func (s *Service) Grants(ctx context.Context, tenant *policy.Tenant, handle stri
 	var out []RuntimeGrants
 	for _, row := range rows {
 		g, r := row.Grant, row.ApprovalRequest
-		if !mayRevoke(tenant, g, r, handle) {
+		revocable := mayRevoke(tenant, g, r, handle)
+		if !revocable && !mayKill(tenant, g.Integration, g.RuntimeID, handle) {
 			continue
 		}
 		if n := len(out); n == 0 || out[n-1].Integration != g.Integration || out[n-1].RuntimeID != g.RuntimeID {
@@ -61,6 +64,9 @@ func (s *Service) Grants(ctx context.Context, tenant *policy.Tenant, handle stri
 				rg.RepresentedUser = rt.Person
 			}
 			out = append(out, rg)
+		}
+		if !revocable {
+			continue
 		}
 		last := &out[len(out)-1]
 		last.Grants = append(last.Grants, ActiveGrant{

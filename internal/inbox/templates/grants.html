@@ -9,7 +9,7 @@
       <button class="btn btn-sm btn-danger" type="submit">{{icon "x"}}Revoke all</button>
     </form>{{end}}
   </div>
-  <table class="table">
+  {{if .Grants}}<table class="table">
     <thead><tr><th>Action</th><th>Grant</th><th>Permission</th><th class="hide-sm">Expires</th><th></th></tr></thead>
     <tbody>{{range .Grants}}
     <tr id="grant-{{.ID}}">
@@ -21,7 +21,7 @@
         <button class="btn btn-sm btn-danger" type="submit">Revoke</button>
       </form></td>
     </tr>{{end}}</tbody>
-  </table>
+  </table>{{else}}<div class="empty small" id="none-alone-{{.Integration}}-{{.RuntimeID}}">Its active Grants were approved for someone else, so you can't revoke them one by one. Revoke all still revokes them.</div>{{end}}
 </section>
 {{else}}
 <div class="empty" id="no-grants"><div class="ring">{{icon "check"}}</div><div class="title">Nothing to revoke</div><div class="small">No active Grant is yours to revoke.</div></div>
