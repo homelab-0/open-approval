@@ -146,4 +146,30 @@ func TestAuditVerify_ChecksTheChainAgainstItsAnchors(t *testing.T) {
 	if code != 1 || !strings.Contains(stderr, `tenant "household"`) || !strings.Contains(stderr, fmt.Sprintf("seq %d", head.Seq)) {
 		t.Errorf("the shortened chain against its anchors: exit %d\n%s", code, stderr)
 	}
+
+	// Deleting the whole Tenant's chain leaves nothing to verify, but not
+	// its anchors.
+	if err := oa.AsDatabaseAdmin(`DELETE FROM audit_events WHERE tenant = 'household'`); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, stderr := run(t, env, "audit", "verify"); code != 0 {
+		t.Fatalf("without the Tenant, alone: exit %d\n%s%s", code, out, stderr)
+	}
+	code, _, stderr = run(t, env, "audit", "verify", "--anchors", logFile)
+	if code != 1 || !strings.Contains(stderr, `tenant "household"`) || !strings.Contains(stderr, "chain is gone") {
+		t.Errorf("without the Tenant, against its anchors: exit %d\n%s", code, stderr)
+	}
+}
+
+func TestAuditAnchors_AreLoggedWhateverTheLogLevel(t *testing.T) {
+	oa := oatest.Start(t, household, anchoring(), oatest.WithEnv("OA_LOG_LEVEL", "error"))
+	authorize(oa.Integration(gatewayToken), "alice-assistant", "one", "k1")
+	chain := oa.AuditChain()
+	waitFor(t, func() bool {
+		as := anchorsFor(t, oa.Logs(), "household")
+		return len(as) > 0 && as[len(as)-1]["seq"] == float64(chain[len(chain)-1].Seq)
+	})
+	if strings.Contains(oa.Logs(), `"policy loaded"`) {
+		t.Error("an info line other than an anchor was logged at level error")
+	}
 }

@@ -146,9 +146,23 @@ func TestAcceptance_RequestsAndGrantsAreDeletedNinetyDaysAfterTheyAreFinal(t *te
 	if !requestPage(t, oa, "alice-subject", held).Has("unknown-" + claim.Id.String()) {
 		t.Error("the unsettled request's page lost its claim")
 	}
-	// Their history stays on the trail.
-	if n := len(eventsOfType(oa.AuditEvents(), "approval_request.created")); n != 4 {
-		t.Errorf("%d approval_request.created events", n)
+	// Their history stays on the trail, linking to a request only while it
+	// is kept.
+	created := eventsOfType(oa.AuditEvents(), "approval_request.created")
+	if len(created) != 4 {
+		t.Errorf("%d approval_request.created events", len(created))
+	}
+	b := oa.Browser(t)
+	b.SignIn("alice-subject")
+	activity := b.Get("/activity")
+	for _, ev := range created {
+		id := ev["id"].(string)
+		if !activity.Has("ev-" + id) {
+			t.Errorf("Activity lacks %s", id)
+		}
+		if linked, want := activity.Has("request-"+id), ev["approval_request_id"] == held.Id.String(); linked != want {
+			t.Errorf("event %s links to its request: %v, want %v", id, linked, want)
+		}
 	}
 
 	// Settled at last, it is final from then.
@@ -225,5 +239,60 @@ func TestRetention_ConcurrentReplicasPruneOnce(t *testing.T) {
 	}
 	if logs := oa.Logs() + replica.Logs(); strings.Contains(logs, "prune failed") {
 		t.Errorf("a replica's prune failed:\n%s", logs)
+	}
+}
+
+func TestRetention_AServiceClockAheadOfTheDatabasesPrunesNothingTooYoung(t *testing.T) {
+	oa := oatest.Start(t, household, oatest.WithEnv("OA_AUDIT_RETENTION", "30d"), retaining())
+	gw := oa.Integration(gatewayToken)
+	// An event stamped now by both clocks, then the service's runs 31 days
+	// ahead of the database's.
+	oa.Clock.Advance(time.Since(oatest.Epoch))
+	recent := pendingRef(t, authorize(gw, "alice-assistant", "recent", "k1"))
+	oa.Clock.Advance(31 * 24 * time.Hour)
+	authorize(gw, "alice-assistant", "later", "k2")
+	time.Sleep(300 * time.Millisecond)
+
+	if logs := oa.Logs(); strings.Contains(logs, "prune failed") {
+		t.Errorf("the prune failed:\n%s", logs)
+	}
+	created := false
+	for _, ev := range eventsOfType(oa.AuditEvents(), "approval_request.created") {
+		created = created || ev["approval_request_id"] == recent.Id.String()
+	}
+	if !created {
+		t.Error("an event younger than 30 days by the database's clock was pruned")
+	}
+}
+
+func TestRetention_PrunesOnlyAStartOfTheChainThatIsAllOld(t *testing.T) {
+	opts := []oatest.Option{oatest.WithEnv("OA_AUDIT_RETENTION", "30d"), retaining()}
+	oa := oatest.Start(t, household, opts...)
+	// A replica whose clock runs 20 days ahead stamps an event between two
+	// of the other's.
+	replica := oatest.Start(t, household, append(opts, oatest.WithDatabase(oa.DatabaseURL))...)
+	replica.Clock.Advance(20 * 24 * time.Hour)
+	gw := oa.Integration(gatewayToken)
+	authorize(gw, "alice-assistant", "first", "k1")
+	ahead := pendingRef(t, authorize(replica.Integration(gatewayToken), "alice-assistant", "ahead", "k2"))
+	authorize(gw, "alice-assistant", "after", "k3")
+
+	// 31 days on by the first replica's clock, only what came before the
+	// event stamped 20 days ahead is old enough to go.
+	oa.Clock.Advance(31 * 24 * time.Hour)
+	waitFor(t, func() bool { return len(eventsOfType(oa.AuditEvents(), "retention.pruned")) == 1 })
+	events := oa.AuditEvents()
+	if at := events[0]["occurred_at"]; at != oatest.Epoch.Add(20*24*time.Hour).Format(time.RFC3339) {
+		t.Errorf("the chain now starts with an event at %v, want the first stamped ahead", at)
+	}
+	kept := false
+	for _, ev := range eventsOfType(events, "approval_request.created") {
+		kept = kept || ev["approval_request_id"] == ahead.Id.String()
+	}
+	if !kept {
+		t.Error("the event stamped ahead was pruned")
+	}
+	if code, out, stderr := run(t, map[string]string{"OA_DATABASE_URL": oa.DatabaseURL}, "audit", "verify"); code != 0 {
+		t.Errorf("verify: exit %d\n%s%s", code, out, stderr)
 	}
 }

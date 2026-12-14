@@ -40,7 +40,7 @@ type Config struct {
 	Audit         Audit
 }
 
-// Audit configures the audit trail's copies, anchors and retention.
+// Audit configures the Audit Trail's copies, Anchors and retention.
 type Audit struct {
 	// Stdout copies each event to stdout as a JSON line tagged "audit": true.
 	Stdout bool

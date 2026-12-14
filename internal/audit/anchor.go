@@ -25,12 +25,16 @@ type Anchor struct {
 
 // LogAnchors logs every Tenant's chain head as it stands now.
 func LogAnchors(ctx context.Context, q *db.Queries, log *slog.Logger) error {
-	heads, err := q.AuditChainHeads(ctx)
+	tenants, err := q.AuditTenants(ctx)
 	if err != nil {
 		return err
 	}
-	for _, h := range heads {
-		log.Info(AnchorMessage, "tenant", h.Tenant, "seq", h.Seq, "hash", hex.EncodeToString(h.Hash))
+	for _, tenant := range tenants {
+		h, err := q.AuditChainHead(ctx, tenant)
+		if err != nil {
+			return err
+		}
+		log.Info(AnchorMessage, "tenant", tenant, "seq", h.Seq, "hash", hex.EncodeToString(h.Hash))
 	}
 	return nil
 }

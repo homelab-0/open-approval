@@ -1,7 +1,7 @@
 {{define "content"}}
 <div class="page-h"><div>
   <h1>Activity</h1>
-  <p>{{if .Admin}}Everything on <b>{{.Viewer.Tenant}}</b>'s audit trail, newest first.{{else}}What happened where you were the Represented User, the Reviewer or the one acting, newest first.{{end}}</p>
+  <p>{{if .Admin}}Everything on <b>{{.Viewer.Tenant}}</b>'s Audit Trail, newest first.{{else}}What happened where you were the Represented User, the Reviewer or the one acting, newest first.{{end}}</p>
 </div>{{if .Admin}}<a class="btn btn-sm" id="export" href="{{.Export}}">{{icon "download"}}Export NDJSON</a>{{end}}</div>
 
 {{if .Admin}}{{with .Filter}}<form class="card filters" id="filters" method="get" action="/activity">
@@ -19,7 +19,7 @@
   <tbody>{{range $e := .Events}}
   <tr id="ev-{{.ID}}">
     <td class="small">{{template "when" .OccurredAt}}</td>
-    <td><code>{{.Type}}</code>{{with .ApprovalRequestID}}<div class="small"><a href="/requests/{{.}}">Request</a></div>{{end}}</td>
+    <td><code>{{.Type}}</code>{{with .Request}}<div class="small"><a id="request-{{$e.ID}}" href="/requests/{{.}}">Request</a></div>{{end}}</td>
     <td class="small">{{.Actor.ID}} <span class="faint">{{.Actor.Kind}}</span></td>
     <td class="hide-sm small">
       {{with .Requester}}<div>Runtime <b>{{.}}</b></div>{{end}}
@@ -34,6 +34,6 @@
   </tr>{{end}}</tbody>
 </table>
 {{with .Older}}<div class="pager"><a class="btn btn-sm btn-ghost" id="older" href="{{.}}">Older</a></div>{{end}}
-{{else}}<div class="empty" id="no-events"><div class="ring">{{icon "activity"}}</div><div class="title">Nothing yet</div><div class="small">Nothing on the audit trail matches.</div></div>{{end}}
+{{else}}<div class="empty" id="no-events"><div class="ring">{{icon "activity"}}</div><div class="title">Nothing yet</div><div class="small">Nothing on the Audit Trail matches.</div></div>{{end}}
 </section>
 {{end}}

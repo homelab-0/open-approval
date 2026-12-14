@@ -13,7 +13,14 @@ INSERT INTO audit_events (id, tenant, seq, type, occurred_at, approval_request_i
 VALUES (@id, @tenant, @seq, @type, @occurred_at, @approval_request_id, @event, @prev_hash, @hash);
 
 -- name: AuditTenants :many
-SELECT DISTINCT tenant FROM audit_events ORDER BY tenant;
+-- Every Tenant with a chain, sorted. It walks the (tenant, seq) index one
+-- Tenant at a time instead of reading every event.
+WITH RECURSIVE t AS (
+    SELECT min(tenant) AS tenant FROM audit_events
+    UNION ALL
+    SELECT (SELECT min(tenant) FROM audit_events WHERE tenant > t.tenant) FROM t WHERE t.tenant IS NOT NULL
+)
+SELECT tenant::text FROM t WHERE tenant IS NOT NULL;
 
 -- name: AuditEventsAfter :many
 SELECT * FROM audit_events
@@ -28,38 +35,35 @@ SELECT pg_try_advisory_lock(hashtextextended('audit-export', 0));
 -- name: UnlockAuditExport :exec
 SELECT pg_advisory_unlock(hashtextextended('audit-export', 0));
 
--- name: AuditEventsToExport :many
--- Events not yet copied to stdout, in each Tenant's chain order. Appends
--- commit in seq order per Tenant, so none is passed over.
-SELECT e.tenant, e.seq, e.event FROM audit_events e
-LEFT JOIN audit_export_cursors c ON c.tenant = e.tenant
-WHERE e.seq > COALESCE(c.seq, 0)
-ORDER BY e.tenant, e.seq
-LIMIT @max;
+-- name: AuditExportCursors :many
+-- How far each Tenant's chain has been copied to stdout.
+SELECT tenant, seq FROM audit_export_cursors;
 
 -- name: AdvanceAuditExport :exec
 INSERT INTO audit_export_cursors (tenant, seq) VALUES (@tenant, @seq)
 ON CONFLICT (tenant) DO UPDATE SET seq = GREATEST(audit_export_cursors.seq, EXCLUDED.seq);
 
--- name: AuditChainHeads :many
--- Each Tenant's newest event: what the hourly anchor logs.
-SELECT DISTINCT ON (tenant) tenant, seq, hash FROM audit_events
-ORDER BY tenant, seq DESC;
-
 -- name: TryLockAuditRetention :one
 -- Held until the transaction ends by the one replica pruning a Tenant.
 SELECT pg_try_advisory_xact_lock(hashtextextended('audit-retention' || E'\x1f' || @tenant::text, 0));
 
--- name: AuditTenantsWithEventsBefore :many
-SELECT DISTINCT tenant FROM audit_events WHERE occurred_at < @before ORDER BY tenant;
-
 -- name: AuditPrunable :one
--- The start of a Tenant's chain older than the cutoff: its last event and
--- how many there are.
-SELECT e.seq, e.hash, n.events FROM audit_events e,
-    (SELECT max(o.seq)::bigint AS through, count(*)::bigint AS events FROM audit_events o
-     WHERE o.tenant = @tenant::text AND o.occurred_at < @before::timestamptz) n
-WHERE e.tenant = @tenant::text AND e.seq = n.through;
+-- The start of a Tenant's chain in which every event occurred before the
+-- cutoff, whatever the order replicas' clocks stamped them in: its last
+-- event, and how many there are.
+WITH young AS (
+    SELECT seq FROM audit_events
+    WHERE tenant = @tenant::text AND occurred_at >= @before::timestamptz
+    ORDER BY seq LIMIT 1
+), old AS (
+    SELECT max(o.seq)::bigint AS through, count(*)::bigint AS events FROM audit_events o
+    WHERE o.tenant = @tenant::text AND o.seq < COALESCE((SELECT seq FROM young), 9223372036854775807)
+)
+SELECT e.seq, e.hash, old.events FROM audit_events e, old
+WHERE e.tenant = @tenant::text AND e.seq = old.through;
+
+-- name: DatabaseNow :one
+SELECT now()::timestamptz;
 
 -- name: PruneAuditEvents :one
 SELECT prune_audit_events(@tenant::text, @through::bigint)::bigint AS deleted;

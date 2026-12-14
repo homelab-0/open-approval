@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/homelab-0/open-approval/internal/audit"
 	"github.com/homelab-0/open-approval/internal/store/db"
@@ -48,7 +51,10 @@ func (s *server) activityPage(w http.ResponseWriter, r *http.Request, v *viewer)
 		older.Set("before", strconv.FormatInt(entries[len(entries)-1].Seq, 10))
 		page.Older = "/activity?" + older.Encode()
 	}
-	page.Events = entries
+	if page.Events, err = s.activityRows(r, v, entries); err != nil {
+		s.unavailable(w, err)
+		return
+	}
 	if admin {
 		page.Types, page.People, page.Runtimes = audit.EventTypes, v.tenant.People(), v.tenant.RuntimeIDs()
 		export := url.Values{}
@@ -83,6 +89,35 @@ func (s *server) activityExport(w http.ResponseWriter, r *http.Request, v *viewe
 		s.Log.Error("activity export failed", "error", err.Error())
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// activityRow is one event on the Activity page.
+type activityRow struct {
+	audit.Entry
+	// Request is the id of the event's request while it is still stored:
+	// requests are pruned long before their events.
+	Request string
+}
+
+func (s *server) activityRows(r *http.Request, v *viewer, entries []audit.Entry) ([]activityRow, error) {
+	var ids []uuid.UUID
+	for _, e := range entries {
+		if e.ApprovalRequestID != nil {
+			ids = append(ids, *e.ApprovalRequestID)
+		}
+	}
+	kept, err := db.New(s.Pool).KeptRequests(r.Context(), db.KeptRequestsParams{Tenant: v.tenant.Slug, Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]activityRow, len(entries))
+	for i, e := range entries {
+		rows[i].Entry = e
+		if e.ApprovalRequestID != nil && slices.Contains(kept, *e.ApprovalRequestID) {
+			rows[i].Request = e.ApprovalRequestID.String()
+		}
+	}
+	return rows, nil
 }
 
 // activityFilter is an admin's filter as given, and as understood.
@@ -135,7 +170,7 @@ type activityView struct {
 	shellPage
 	Admin    bool
 	Filter   activityFilter
-	Events   []audit.Entry
+	Events   []activityRow
 	Older    string
 	Export   string
 	Types    []audit.EventType

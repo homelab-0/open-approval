@@ -36,7 +36,7 @@ type Options struct {
 	Getenv func(string) string
 	Clock  clock.Clock
 	Logs   io.Writer
-	// Stdout receives the audit trail's copy when OA_AUDIT_STDOUT is set.
+	// Stdout receives the Audit Trail's copy when OA_AUDIT_STDOUT is set.
 	Stdout io.Writer
 }
 
@@ -111,11 +111,35 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	jobs, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
 	s.stopJobs = stopJobs
 	s.jobs.Go(func() { policies.Run(jobs, cfg.PolicyReloadInterval) })
-	s.jobs.Go(func() { sweep(jobs, svc, policies, cfg.SweepInterval, log) })
-	s.jobs.Go(func() { anchor(jobs, pool, cfg.Audit.AnchorInterval, log) })
-	s.jobs.Go(func() { retain(jobs, pool, svc, opts.Clock, cfg.Audit, log) })
+	s.jobs.Go(func() {
+		every(jobs, cfg.SweepInterval, func() {
+			if err := svc.Sweep(jobs, policies.Current()); err != nil && jobs.Err() == nil {
+				log.Error("expiry sweep failed", "error", err.Error())
+			}
+		})
+	})
+	// Anchors are logged whatever OA_LOG_LEVEL hides: audit verify --anchors
+	// needs every one. Every replica anchors; a repeated anchor is harmless.
+	anchorLog := logging.New(opts.Logs, min(cfg.LogLevel, slog.LevelInfo))
+	s.jobs.Go(func() {
+		every(jobs, cfg.Audit.AnchorInterval, func() {
+			if err := audit.LogAnchors(jobs, db.New(pool), anchorLog); err != nil && jobs.Err() == nil {
+				anchorLog.Error("audit anchor failed", "error", err.Error())
+			}
+		})
+	})
+	s.jobs.Go(func() {
+		every(jobs, cfg.Audit.RetentionInterval, func() {
+			if _, err := audit.Prune(jobs, pool, opts.Clock.Now(), cfg.Audit.Retention); err != nil && jobs.Err() == nil {
+				log.Error("audit retention prune failed", "error", err.Error())
+			}
+			if _, err := svc.Prune(jobs); err != nil && jobs.Err() == nil {
+				log.Error("request retention prune failed", "error", err.Error())
+			}
+		})
+	})
 	if cfg.Audit.Stdout && opts.Stdout != nil {
-		s.jobs.Go(func() { audit.Export(jobs, pool, opts.Stdout, auditExportPoll, log) })
+		s.jobs.Go(func() { audit.CopyToStdout(jobs, pool, opts.Stdout, auditStdoutPoll, log) })
 	}
 
 	reg := prometheus.NewRegistry()
@@ -214,17 +238,13 @@ func (s *Server) stopBackground() {
 	s.jobs.Wait()
 }
 
-// sweep expires what has passed its expiry every interval until ctx ends.
-// anchor logs every Tenant's audit chain head now, then every interval,
-// so `audit verify --anchors` can show events deleted from the chain's end.
-// Every replica anchors; a repeated anchor is harmless.
-func anchor(ctx context.Context, pool *pgxpool.Pool, interval time.Duration, log *slog.Logger) {
+// every runs job now, so a replica restarted more often than the interval
+// still runs it, and then every interval until ctx ends.
+func every(ctx context.Context, interval time.Duration, job func()) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
-		if err := audit.LogAnchors(ctx, db.New(pool), log); err != nil && ctx.Err() == nil {
-			log.Error("audit anchor failed", "error", err.Error())
-		}
+		job()
 		select {
 		case <-ctx.Done():
 			return
@@ -233,43 +253,6 @@ func anchor(ctx context.Context, pool *pgxpool.Pool, interval time.Duration, log
 	}
 }
 
-// retain prunes what is past retention on start, so replicas restarted more
-// often than the interval still prune, and then every interval: old audit
-// events, and requests long final.
-func retain(ctx context.Context, pool *pgxpool.Pool, svc *approval.Service, clk clock.Clock, cfg config.Audit, log *slog.Logger) {
-	tick := time.NewTicker(cfg.RetentionInterval)
-	defer tick.Stop()
-	for {
-		now := clk.Now()
-		if _, err := audit.Prune(ctx, pool, now.Add(-cfg.Retention), now); err != nil && ctx.Err() == nil {
-			log.Error("audit retention prune failed", "error", err.Error())
-		}
-		if _, err := svc.Prune(ctx); err != nil && ctx.Err() == nil {
-			log.Error("request retention prune failed", "error", err.Error())
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
-}
-
-// auditExportPoll is how often the audit trail's stdout copy looks for new
+// auditStdoutPoll is how often the Audit Trail's stdout copy looks for new
 // events.
-const auditExportPoll = 250 * time.Millisecond
-
-func sweep(ctx context.Context, svc *approval.Service, policies *policy.Live, interval time.Duration, log *slog.Logger) {
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			if err := svc.Sweep(ctx, policies.Current()); err != nil && ctx.Err() == nil {
-				log.Error("expiry sweep failed", "error", err.Error())
-			}
-		}
-	}
-}
+const auditStdoutPoll = 250 * time.Millisecond

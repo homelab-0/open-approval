@@ -342,7 +342,7 @@ func (s *chainStart) checkedBy(event []byte) bool {
 	if json.Unmarshal(event, &ev) != nil || ev.Type != RetentionPruned {
 		return false
 	}
-	return ev.Data["through_hash"] == hex.EncodeToString(s.prevHash)
+	return ev.Data[checkpointThroughHash] == hex.EncodeToString(s.prevHash)
 }
 
 // matchesColumns reports whether the columns stored beside an event, which

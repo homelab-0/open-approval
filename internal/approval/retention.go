@@ -11,7 +11,7 @@ import (
 
 // RowRetention is how long a request, with the Grant it issued, its
 // Decisions and its Authorizations, is kept once all of it is final. Its
-// history stays on the audit trail, under the trail's own retention.
+// history stays on the Audit Trail, under the Audit Trail's own retention.
 const RowRetention = 90 * 24 * time.Hour
 
 const pruneBatch = 500

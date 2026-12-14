@@ -110,38 +110,6 @@ func (q *Queries) AuditChainHead(ctx context.Context, tenant string) (AuditChain
 	return i, err
 }
 
-const auditChainHeads = `-- name: AuditChainHeads :many
-SELECT DISTINCT ON (tenant) tenant, seq, hash FROM audit_events
-ORDER BY tenant, seq DESC
-`
-
-type AuditChainHeadsRow struct {
-	Tenant string
-	Seq    int64
-	Hash   []byte
-}
-
-// Each Tenant's newest event: what the hourly anchor logs.
-func (q *Queries) AuditChainHeads(ctx context.Context) ([]AuditChainHeadsRow, error) {
-	rows, err := q.db.Query(ctx, auditChainHeads)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []AuditChainHeadsRow
-	for rows.Next() {
-		var i AuditChainHeadsRow
-		if err := rows.Scan(&i.Tenant, &i.Seq, &i.Hash); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const auditEventsAfter = `-- name: AuditEventsAfter :many
 SELECT id, tenant, seq, type, occurred_at, approval_request_id, event, prev_hash, hash FROM audit_events
 WHERE tenant = $1 AND seq > $2
@@ -185,32 +153,21 @@ func (q *Queries) AuditEventsAfter(ctx context.Context, arg AuditEventsAfterPara
 	return items, nil
 }
 
-const auditEventsToExport = `-- name: AuditEventsToExport :many
-SELECT e.tenant, e.seq, e.event FROM audit_events e
-LEFT JOIN audit_export_cursors c ON c.tenant = e.tenant
-WHERE e.seq > COALESCE(c.seq, 0)
-ORDER BY e.tenant, e.seq
-LIMIT $1
+const auditExportCursors = `-- name: AuditExportCursors :many
+SELECT tenant, seq FROM audit_export_cursors
 `
 
-type AuditEventsToExportRow struct {
-	Tenant string
-	Seq    int64
-	Event  []byte
-}
-
-// Events not yet copied to stdout, in each Tenant's chain order. Appends
-// commit in seq order per Tenant, so none is passed over.
-func (q *Queries) AuditEventsToExport(ctx context.Context, max int32) ([]AuditEventsToExportRow, error) {
-	rows, err := q.db.Query(ctx, auditEventsToExport, max)
+// How far each Tenant's chain has been copied to stdout.
+func (q *Queries) AuditExportCursors(ctx context.Context) ([]AuditExportCursor, error) {
+	rows, err := q.db.Query(ctx, auditExportCursors)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []AuditEventsToExportRow
+	var items []AuditExportCursor
 	for rows.Next() {
-		var i AuditEventsToExportRow
-		if err := rows.Scan(&i.Tenant, &i.Seq, &i.Event); err != nil {
+		var i AuditExportCursor
+		if err := rows.Scan(&i.Tenant, &i.Seq); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -222,10 +179,16 @@ func (q *Queries) AuditEventsToExport(ctx context.Context, max int32) ([]AuditEv
 }
 
 const auditPrunable = `-- name: AuditPrunable :one
-SELECT e.seq, e.hash, n.events FROM audit_events e,
-    (SELECT max(o.seq)::bigint AS through, count(*)::bigint AS events FROM audit_events o
-     WHERE o.tenant = $1::text AND o.occurred_at < $2::timestamptz) n
-WHERE e.tenant = $1::text AND e.seq = n.through
+WITH young AS (
+    SELECT seq FROM audit_events
+    WHERE tenant = $1::text AND occurred_at >= $2::timestamptz
+    ORDER BY seq LIMIT 1
+), old AS (
+    SELECT max(o.seq)::bigint AS through, count(*)::bigint AS events FROM audit_events o
+    WHERE o.tenant = $1::text AND o.seq < COALESCE((SELECT seq FROM young), 9223372036854775807)
+)
+SELECT e.seq, e.hash, old.events FROM audit_events e, old
+WHERE e.tenant = $1::text AND e.seq = old.through
 `
 
 type AuditPrunableParams struct {
@@ -239,8 +202,9 @@ type AuditPrunableRow struct {
 	Events int64
 }
 
-// The start of a Tenant's chain older than the cutoff: its last event and
-// how many there are.
+// The start of a Tenant's chain in which every event occurred before the
+// cutoff, whatever the order replicas' clocks stamped them in: its last
+// event, and how many there are.
 func (q *Queries) AuditPrunable(ctx context.Context, arg AuditPrunableParams) (AuditPrunableRow, error) {
 	row := q.db.QueryRow(ctx, auditPrunable, arg.Tenant, arg.Before)
 	var i AuditPrunableRow
@@ -249,9 +213,16 @@ func (q *Queries) AuditPrunable(ctx context.Context, arg AuditPrunableParams) (A
 }
 
 const auditTenants = `-- name: AuditTenants :many
-SELECT DISTINCT tenant FROM audit_events ORDER BY tenant
+WITH RECURSIVE t AS (
+    SELECT min(tenant) AS tenant FROM audit_events
+    UNION ALL
+    SELECT (SELECT min(tenant) FROM audit_events WHERE tenant > t.tenant) FROM t WHERE t.tenant IS NOT NULL
+)
+SELECT tenant::text FROM t WHERE tenant IS NOT NULL
 `
 
+// Every Tenant with a chain, sorted. It walks the (tenant, seq) index one
+// Tenant at a time instead of reading every event.
 func (q *Queries) AuditTenants(ctx context.Context) ([]string, error) {
 	rows, err := q.db.Query(ctx, auditTenants)
 	if err != nil {
@@ -272,28 +243,15 @@ func (q *Queries) AuditTenants(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
-const auditTenantsWithEventsBefore = `-- name: AuditTenantsWithEventsBefore :many
-SELECT DISTINCT tenant FROM audit_events WHERE occurred_at < $1 ORDER BY tenant
+const databaseNow = `-- name: DatabaseNow :one
+SELECT now()::timestamptz
 `
 
-func (q *Queries) AuditTenantsWithEventsBefore(ctx context.Context, before time.Time) ([]string, error) {
-	rows, err := q.db.Query(ctx, auditTenantsWithEventsBefore, before)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var tenant string
-		if err := rows.Scan(&tenant); err != nil {
-			return nil, err
-		}
-		items = append(items, tenant)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) DatabaseNow(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, databaseNow)
+	var column_1 time.Time
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const exportEvents = `-- name: ExportEvents :many
