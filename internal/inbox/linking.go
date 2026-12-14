@@ -24,8 +24,8 @@ const linkWindow = 10 * time.Minute
 type linkedAccountsPage struct {
 	shellPage
 	Channels []channelView
-	// Members are other People's accounts, for an admin to unlink.
-	Members []memberAccount
+	// Others are other People's accounts, for an admin to unlink.
+	Others []othersAccount
 	// Continue is the Channel whose linking resumes after signing in again.
 	Continue string
 	// ReauthIgnored says the issuer kept an old sign-in when asked for a new
@@ -33,16 +33,16 @@ type linkedAccountsPage struct {
 	ReauthIgnored bool
 }
 
-// memberAccount is another Person's Linked Account.
-type memberAccount struct {
-	linking.Account
+// othersAccount is another Person's Linked Account.
+type othersAccount struct {
+	linking.LinkedAccount
 	ChannelTitle string
 }
 
 type channelView struct {
 	Name, Title string
 	// Linked is the viewer's account on the Channel, if any.
-	Linked *linking.Account
+	Linked *linking.LinkedAccount
 }
 
 func (s *server) linkedAccountsPage(w http.ResponseWriter, r *http.Request, v *viewer) {
@@ -62,7 +62,7 @@ func (s *server) linkedAccountsPage(w http.ResponseWriter, r *http.Request, v *v
 			case a.Person == v.person.Handle:
 				cv.Linked = &a
 			case v.tenant.IsAdmin(v.person.Handle):
-				page.Members = append(page.Members, memberAccount{Account: a, ChannelTitle: ch.Title()})
+				page.Others = append(page.Others, othersAccount{LinkedAccount: a, ChannelTitle: ch.Title()})
 			}
 		}
 		page.Channels = append(page.Channels, cv)
@@ -163,6 +163,12 @@ func (s *server) completeLink(w http.ResponseWriter, r *http.Request, v *viewer)
 		s.refused(w, http.StatusConflict, "dm-undeliverable", ch.Title()+" wouldn't deliver the confirmation",
 			"Linking finishes with a message to the account, and "+ch.Title()+" refused to deliver it. "+
 				"Share a server with the open-approval bot and allow direct messages from its members in your privacy settings, then link again. Nothing was linked.",
+			"/linked-accounts")
+		return
+	case errors.Is(err, linking.ErrDeliveryFailed):
+		s.Log.Warn("link confirmation failed", "channel", ch.Name(), "error", err.Error())
+		s.refused(w, http.StatusServiceUnavailable, "dm-failed", ch.Title()+" couldn't be reached",
+			"Linking finishes with a message to the account, and it couldn't be sent. Try again shortly. Nothing was linked.",
 			"/linked-accounts")
 		return
 	case errors.Is(err, linking.ErrAlreadyLinked):

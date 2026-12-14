@@ -31,6 +31,7 @@ type Fake struct {
 	codes         map[string]consent
 	dms           map[string][]channel.Message
 	undeliverable map[string]bool
+	broken        map[string]bool
 	sent          int
 	hold          chan struct{} // closed to release held messages
 	held          int           // messages waiting on hold
@@ -53,7 +54,7 @@ func Start(t testing.TB) *Fake {
 	t.Helper()
 	f := &Fake{
 		next:  channel.Account{PlatformUserID: DefaultAccount, MFA: true},
-		codes: map[string]consent{}, dms: map[string][]channel.Message{}, undeliverable: map[string]bool{},
+		codes: map[string]consent{}, dms: map[string][]channel.Message{}, undeliverable: map[string]bool{}, broken: map[string]bool{},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(f.authorize))
 	t.Cleanup(srv.Close)
@@ -74,6 +75,14 @@ func (f *Fake) RefuseMessagesTo(platformUserID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.undeliverable[platformUserID] = true
+}
+
+// FailMessagesTo makes every message to the account fail to send, as when
+// the platform can't be reached.
+func (f *Fake) FailMessagesTo(platformUserID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.broken[platformUserID] = true
 }
 
 // Messages returns the direct messages delivered to the account.
@@ -182,6 +191,9 @@ func (f *Fake) DirectMessage(ctx context.Context, platformUserID string, m chann
 	defer f.mu.Unlock()
 	if f.undeliverable[platformUserID] {
 		return channel.MessageRef{}, channel.ErrUndeliverable
+	}
+	if f.broken[platformUserID] {
+		return channel.MessageRef{}, errors.New("channeltest: the platform can't be reached")
 	}
 	f.dms[platformUserID] = append(f.dms[platformUserID], m)
 	f.sent++

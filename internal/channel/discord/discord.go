@@ -19,6 +19,9 @@ import (
 	"github.com/homelab-0/open-approval/internal/channel"
 )
 
+// Name is the Discord Channel's name.
+const Name = "discord"
+
 // requestTimeout bounds each request to Discord.
 const requestTimeout = 10 * time.Second
 
@@ -81,7 +84,7 @@ func New(c Config) *Channel {
 }
 
 // Name implements channel.Channel.
-func (c *Channel) Name() string { return "discord" }
+func (c *Channel) Name() string { return Name }
 
 // Title implements channel.Channel.
 func (c *Channel) Title() string { return "Discord" }

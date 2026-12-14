@@ -30,21 +30,21 @@
 <div class="empty" id="no-channels"><div class="title">No Channels</div><div class="small">This deployment offers no Channel to link.</div></div>
 {{end}}
 {{if .Viewer.Admin}}{{if .Channels}}
-<section class="card" aria-labelledby="members-h">
-  <div class="card-h"><h2 id="members-h">Members' linked accounts</h2></div>
-  {{with .Members}}<table class="table" id="members">
+<section class="card" aria-labelledby="others-h">
+  <div class="card-h"><h2 id="others-h">Other people's linked accounts</h2></div>
+  {{with .Others}}<table class="table" id="others">
     <thead><tr><th>Person</th><th>Channel</th><th>Account</th><th class="hide-sm">MFA when linked</th><th></th></tr></thead>
     <tbody>{{range .}}
-    <tr id="member-{{.Person}}-{{.Channel}}">
+    <tr id="person-{{.Person}}-{{.Channel}}">
       <td>{{template "avatar" .Person}} {{.Person}}</td>
       <td>{{.ChannelTitle}}</td>
       <td><code>{{.PlatformUserID}}</code></td>
       <td class="hide-sm">{{if .MFA}}On{{else}}Off{{end}}</td>
-      <td><form id="unlink-member-{{.Person}}-{{.Channel}}" method="post" action="/linked-accounts/{{.ID}}/unlink">
+      <td><form id="unlink-person-{{.Person}}-{{.Channel}}" method="post" action="/linked-accounts/{{.ID}}/unlink">
         <button class="btn btn-sm btn-danger" type="submit">Unlink</button>
       </form></td>
     </tr>{{end}}</tbody>
-  </table>{{else}}<div class="empty small" id="no-members">No other member has linked an account.</div>{{end}}
+  </table>{{else}}<div class="empty small" id="no-others">No one else in the Tenant has linked an account.</div>{{end}}
 </section>
 {{end}}{{end}}
 </div>

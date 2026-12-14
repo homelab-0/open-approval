@@ -92,9 +92,9 @@ type Press struct {
 	ConversationID string
 	// Handle is the pressed button's.
 	Handle string
-	// Reply carries what the platform needs to acknowledge and answer the
+	// ReplyToken carries what the platform needs to acknowledge and answer the
 	// press, opaque to everything but the Channel.
-	Reply string
+	ReplyToken string
 }
 
 // ErrUndeliverable means the platform refused a direct message.

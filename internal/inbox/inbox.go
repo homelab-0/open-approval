@@ -443,7 +443,8 @@ func (s *server) problem(w http.ResponseWriter, status int, id, heading, detail 
 	s.render(w, "problem", soloPage{Title: heading, ID: id, Heading: heading, Detail: detail})
 }
 
-// refused answers a Decision that was refused, linking back to its request.
+// refused answers an action that was refused, linking back to where it was
+// taken.
 func (s *server) refused(w http.ResponseWriter, status int, id, heading, detail, back string) {
 	w.WriteHeader(status)
 	s.render(w, "problem", soloPage{Title: heading, ID: id, Heading: heading, Detail: detail, Back: back})

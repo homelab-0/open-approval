@@ -164,7 +164,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	inboxHandler, err := inbox.NewHandler(inbox.Deps{
 		Policies: policies, Service: svc, Pool: pool, Clock: opts.Clock,
 		PublicURL: cfg.PublicURL, OIDC: cfg.OIDC, Sessions: cfg.Sessions, Log: log,
-		Channels: channels(cfg.Discord, opts.Channels), Linking: linking.New(pool, opts.Clock, cfg.PublicURL, map[string]bool{"discord": cfg.Discord.RequireMFA}),
+		Channels: channels(cfg.Discord, opts.Channels), Linking: linking.New(pool, opts.Clock, cfg.PublicURL, map[string]bool{discord.Name: cfg.Discord.RequireMFA}),
 	})
 	if err != nil {
 		return nil, err

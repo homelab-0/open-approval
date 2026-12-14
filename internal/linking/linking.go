@@ -51,12 +51,17 @@ var ErrNotFound = errors.New("no such linked account")
 // ErrNotLinked means the account was unlinked already.
 var ErrNotLinked = errors.New("the account is no longer linked")
 
+// ErrDeliveryFailed refuses a link whose confirmation could not be sent,
+// as when the Channel can't be reached. Trying again may work.
+var ErrDeliveryFailed = errors.New("the confirmation could not be sent")
+
 // refusalCodes are the audit codes of refused links.
 var refusalCodes = map[error]string{
-	ErrUndeliverable: "dm_undeliverable",
-	ErrMFARequired:   "mfa_required",
-	ErrAccountTaken:  "account_taken",
-	ErrAlreadyLinked: "already_linked",
+	ErrUndeliverable:  "dm_undeliverable",
+	ErrDeliveryFailed: "dm_failed",
+	ErrMFARequired:    "mfa_required",
+	ErrAccountTaken:   "account_taken",
+	ErrAlreadyLinked:  "already_linked",
 }
 
 // uniqueViolation is Postgres's SQLSTATE for a unique index violated.
@@ -85,8 +90,8 @@ func New(pool *pgxpool.Pool, c clock.Clock, publicURL *url.URL, requireMFA map[s
 	return &Service{pool: pool, clock: c, publicURL: publicURL, requireMFA: requireMFA}
 }
 
-// Account is one Linked Account in use.
-type Account struct {
+// LinkedAccount is one Linked Account in use.
+type LinkedAccount struct {
 	ID             uuid.UUID
 	Person         string
 	Channel        string
@@ -99,12 +104,12 @@ type Account struct {
 
 // Accounts returns the Tenant's Linked Accounts in use, by Person and
 // Channel.
-func (s *Service) Accounts(ctx context.Context, tenant string) ([]Account, error) {
+func (s *Service) Accounts(ctx context.Context, tenant string) ([]LinkedAccount, error) {
 	rows, err := db.New(s.pool).ActiveLinkedAccounts(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Account, 0, len(rows))
+	out := make([]LinkedAccount, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, accountOf(r))
 	}
@@ -125,8 +130,12 @@ func (s *Service) Link(ctx context.Context, tenant, person string, ch channel.Ch
 		return err
 	}
 	err := s.link(ctx, tenant, person, ch, acct)
-	if errors.Is(err, channel.ErrUndeliverable) {
+	var failed deliveryError
+	switch {
+	case errors.Is(err, channel.ErrUndeliverable):
 		return s.refuse(ctx, tenant, person, ch, acct, ErrUndeliverable)
+	case errors.As(err, &failed):
+		return errors.Join(s.refuse(ctx, tenant, person, ch, acct, ErrDeliveryFailed), failed.err)
 	}
 	// The account is someone else's, or a link that raced this one took the
 	// account or the Person first.
@@ -157,8 +166,9 @@ func (s *Service) link(ctx context.Context, tenant, person string, ch channel.Ch
 	now := s.clock.Now()
 	return store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
+		id := uuid.New()
 		if err := q.InsertLinkedAccount(ctx, db.InsertLinkedAccountParams{
-			ID: uuid.New(), Tenant: tenant, Person: person, Channel: ch.Name(),
+			ID: id, Tenant: tenant, Person: person, Channel: ch.Name(),
 			PlatformUserID: acct.PlatformUserID, MfaAtLink: acct.MFA, LinkedAt: now,
 		}); err != nil {
 			return err
@@ -168,15 +178,21 @@ func (s *Service) link(ctx context.Context, tenant, person string, ch channel.Ch
 		dctx, cancel := context.WithTimeout(ctx, deliveryTimeout)
 		defer cancel()
 		if _, err := ch.DirectMessage(dctx, acct.PlatformUserID, s.confirmation(ch, person)); err != nil {
-			return fmt.Errorf("confirm the link: %w", err)
+			return deliveryError{err}
 		}
 		return audit.Append(ctx, q, audit.Event{
 			Tenant: tenant, Type: audit.LinkedAccountLinked, OccurredAt: now,
 			Actor: audit.Actor{Kind: audit.ActorPerson, ID: person},
-			Data:  eventData(ch.Name(), person, acct),
+			Data:  linkedData(id, eventData(ch.Name(), person, acct)),
 		})
 	})
 }
+
+// deliveryError is a confirmation the Channel failed to send.
+type deliveryError struct{ err error }
+
+func (e deliveryError) Error() string { return "confirm the link: " + e.err.Error() }
+func (e deliveryError) Unwrap() error { return e.err }
 
 // Unlink ends a Linked Account at once, for its Person or a Tenant admin.
 // Nothing is sent to the account.
@@ -201,7 +217,7 @@ func (s *Service) Unlink(ctx context.Context, tenant *policy.Tenant, actor strin
 		return audit.Append(ctx, q, audit.Event{
 			Tenant: tenant.Slug, Type: audit.LinkedAccountUnlinked, OccurredAt: now,
 			Actor: audit.Actor{Kind: audit.ActorPerson, ID: actor},
-			Data:  eventData(row.Channel, row.Person, channel.Account{PlatformUserID: row.PlatformUserID, MFA: row.MfaAtLink}),
+			Data:  linkedData(row.ID, eventData(row.Channel, row.Person, channel.Account{PlatformUserID: row.PlatformUserID, MFA: row.MfaAtLink})),
 		})
 	})
 }
@@ -236,8 +252,15 @@ func eventData(ch, person string, acct channel.Account) map[string]string {
 	}
 }
 
-func accountOf(r db.LinkedAccount) Account {
-	return Account{
+// linkedData adds the Linked Account's id to an event's data, so the
+// Decisions recorded from it trace back to its link.
+func linkedData(id uuid.UUID, data map[string]string) map[string]string {
+	data["linked_account_id"] = id.String()
+	return data
+}
+
+func accountOf(r db.LinkedAccount) LinkedAccount {
+	return LinkedAccount{
 		ID: r.ID, Person: r.Person, Channel: r.Channel, PlatformUserID: r.PlatformUserID,
 		MFA: r.MfaAtLink, LinkedAt: r.LinkedAt,
 	}

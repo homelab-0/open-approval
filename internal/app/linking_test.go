@@ -287,6 +287,22 @@ func TestAcceptance_LinkingFinishesOnlyOnceTheConfirmationArrives(t *testing.T) 
 	}
 }
 
+func TestAcceptance_AConfirmationThatFailsToSendLinksNothing(t *testing.T) {
+	oa := oatest.Start(t, household)
+	oa.Channel.FailMessagesTo(oatest.DiscordID)
+	page := linkDiscord(t, linkedAccountsPage(t, oa, "alice-subject"))
+	if page.Status != http.StatusServiceUnavailable || !page.Has("dm-failed") {
+		t.Fatalf("linking when the confirmation can't be sent: %d\n%s", page.Status, page.Body)
+	}
+	refused := eventsOfType(oa.AuditEvents(), "linked_account.link_refused")
+	if len(refused) != 1 || refused[0]["code"] != "dm_failed" {
+		t.Fatalf("link_refused events = %v", refused)
+	}
+	if len(eventsOfType(oa.AuditEvents(), "linked_account.linked")) != 0 {
+		t.Error("linked without a confirmation")
+	}
+}
+
 func TestAcceptance_APersonUnlinksTheirAccount(t *testing.T) {
 	oa := oatest.Start(t, household)
 	b := oa.Browser(t)
@@ -304,24 +320,30 @@ func TestAcceptance_APersonUnlinksTheirAccount(t *testing.T) {
 	if dms := oa.Channel.Messages(oatest.DiscordID); len(dms) != 1 {
 		t.Errorf("DMs = %+v, want the link's confirmation only", dms)
 	}
+	// Both events name the Linked Account, which Channel Decisions will cite.
+	linked := eventsOfType(oa.AuditEvents(), "linked_account.linked")
+	if id := unlinked[0]["data"].(map[string]any)["linked_account_id"]; id == nil || id == "" ||
+		len(linked) != 1 || linked[0]["data"].(map[string]any)["linked_account_id"] != id {
+		t.Errorf("linked %v and unlinked %v name different Linked Accounts", linked, unlinked)
+	}
 	// The account is free again, for anyone.
 	if got := linkDiscord(t, linkedAccountsPage(t, oa, "bob-subject")).Text("discord-account"); got != oatest.DiscordID {
 		t.Errorf("relinking an unlinked account: %q", got)
 	}
 }
 
-func TestAcceptance_AnAdminUnlinksAMembersAccount(t *testing.T) {
+func TestAcceptance_AnAdminUnlinksSomeoneElsesAccount(t *testing.T) {
 	oa := oatest.Start(t, household)
 	linkDiscord(t, linkedAccountsPage(t, oa, "bob-subject"))
 
 	alice := oa.Browser(t)
 	alice.SignIn("alice-subject")
 	page := alice.Get("/linked-accounts")
-	if got := page.Text("member-bob-discord"); !strings.Contains(got, oatest.DiscordID) {
+	if got := page.Text("person-bob-discord"); !strings.Contains(got, oatest.DiscordID) {
 		t.Fatalf("an admin's page lists bob's account as %q\n%s", got, page.Body)
 	}
-	page = page.Form("unlink-member-bob-discord").Submit()
-	if page.URL.Path != "/linked-accounts" || page.Has("member-bob-discord") {
+	page = page.Form("unlink-person-bob-discord").Submit()
+	if page.URL.Path != "/linked-accounts" || page.Has("person-bob-discord") {
 		t.Fatalf("after unlinking bob's account: %d at %s\n%s", page.Status, page.URL, page.Body)
 	}
 	unlinked := eventsOfType(oa.AuditEvents(), "linked_account.unlinked")
@@ -338,7 +360,7 @@ func TestAcceptance_AnAdminUnlinksAMembersAccount(t *testing.T) {
 	}
 }
 
-func TestAcceptance_OnlyAnAdminUnlinksSomeoneElsesAccount(t *testing.T) {
+func TestAcceptance_OnlyAnAdminOrThePersonUnlinksAnAccount(t *testing.T) {
 	oa := oatest.Start(t, household)
 	b := oa.Browser(t)
 	b.SignIn("alice-subject")
@@ -350,8 +372,8 @@ func TestAcceptance_OnlyAnAdminUnlinksSomeoneElsesAccount(t *testing.T) {
 
 	bob := oa.Browser(t)
 	bob.SignIn("bob-subject")
-	if bob.Get("/linked-accounts").Has("member-alice-discord") {
-		t.Error("a member sees someone else's account")
+	if bob.Get("/linked-accounts").Has("person-alice-discord") {
+		t.Error("bob sees someone else's account")
 	}
 	page := bob.PostForm(action, url.Values{}, oatest.PublicURL)
 	if page.Status != http.StatusNotFound {

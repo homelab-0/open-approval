@@ -377,10 +377,7 @@ func (f *Form) Action() string {
 func (f *Form) SubmitUntil(path string) string {
 	b := f.page.b
 	b.t.Helper()
-	action, err := f.page.URL.Parse(attr(f.node, "action"))
-	if err != nil {
-		b.t.Fatal(err)
-	}
+	action := f.Action()
 	stop := *b.client
 	stop.CheckRedirect = func(r *http.Request, _ []*http.Request) error {
 		if r.URL.Path == path {
@@ -388,7 +385,7 @@ func (f *Form) SubmitUntil(path string) string {
 		}
 		return nil
 	}
-	page := b.doWith(&stop, http.MethodPost, action.String(), f.values, f.page.Origin())
+	page := b.doWith(&stop, http.MethodPost, action, f.values, f.page.Origin())
 	to, err := page.URL.Parse(page.Header.Get("Location"))
 	if err != nil || to.Path != path {
 		b.t.Fatalf("oatest: submitting %s led to %d at %s, not %s", action, page.Status, page.URL, path)
