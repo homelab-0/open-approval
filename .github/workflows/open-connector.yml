@@ -1,0 +1,120 @@
+name: Open Connector patch
+
+# The patch series in integrations/open-connector adds the hook open-approval
+# plugs into. On a change to it, it must apply to the pinned release and pass
+# upstream's own checks. Weekly, it is tried on upstream's latest release, and
+# a conflict opens an issue.
+
+on:
+  pull_request:
+    paths:
+      - integrations/open-connector/**
+      - .github/workflows/open-connector.yml
+  push:
+    branches: [main]
+    paths:
+      - integrations/open-connector/**
+      - .github/workflows/open-connector.yml
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: open-connector-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Upstream's CI runs on this Node release.
+  NODE_VERSION: "24.22.1"
+  # A test that runs a real SSH server takes longer than vitest's 5 s default
+  # on a busy runner; upstream's own suite times out there too.
+  TEST_TIMEOUT: "30000"
+
+jobs:
+  pinned:
+    name: Pinned release
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Apply the patches
+        run: integrations/open-connector/apply.sh "$RUNNER_TEMP/open-connector"
+      - name: Upstream's checks and tests
+        working-directory: ${{ runner.temp }}/open-connector
+        run: |
+          npm ci
+          npm run lint
+          npm run format
+          npm run typecheck
+          npx vitest run --testTimeout="$TEST_TIMEOUT"
+
+  latest:
+    name: Latest release
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Find upstream's latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "tag=$(gh api repos/oomol-lab/open-connector/releases/latest --jq .tag_name)" >> "$GITHUB_OUTPUT"
+      - name: Apply the patches
+        id: apply
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set +e
+          integrations/open-connector/apply.sh "$RUNNER_TEMP/open-connector" "$TAG" 2> "$RUNNER_TEMP/apply.log"
+          status=$?
+          cat "$RUNNER_TEMP/apply.log" >&2
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          # 2 is a conflict, reported below; anything else is this job's failure.
+          [ "$status" -eq 0 ] || [ "$status" -eq 2 ]
+      - name: Open an issue for the conflict
+        if: steps.apply.outputs.status == '2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Open Connector patch doesn't apply to $TAG"
+          if gh issue list --state open --limit 100 --json title --jq '.[].title' | grep -Fxq "$title"; then
+            echo "An issue is already open: $title"
+          else
+            gh issue create --title "$title" --label needs-triage --body-file - <<BODY
+          The weekly check couldn't apply the Open Connector patch series to upstream's latest release, $TAG:
+
+          \`\`\`
+          $(cat "$RUNNER_TEMP/apply.log")
+          \`\`\`
+
+          The series still applies to the pinned release in \`integrations/open-connector/UPSTREAM\`. To move to $TAG, rebase the patches onto it, as \`integrations/open-connector/README.md\` describes, and update \`UPSTREAM\`.
+
+          Run: $RUN_URL
+          BODY
+          fi
+          exit 1
+      - name: Upstream's checks and tests
+        if: steps.apply.outputs.status == '0'
+        working-directory: ${{ runner.temp }}/open-connector
+        run: |
+          npm ci
+          npm run typecheck
+          npx vitest run --testTimeout="$TEST_TIMEOUT"

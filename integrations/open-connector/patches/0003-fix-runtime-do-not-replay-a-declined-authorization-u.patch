@@ -1,0 +1,286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joshua Engelbrecht <jlengelbrecht96@gmail.com>
+Date: Mon, 14 Dec 2026 13:18:23 -0500
+Subject: [PATCH 3/5] fix(runtime): do not replay a declined authorization
+ under its Idempotency-Key
+
+A run that `authorizeAction` declined, or that failed closed because the hook
+threw, was stored like any other response and replayed for 24 hours to every
+retry with the same Idempotency-Key, so an approval granted after the first
+attempt could never be used by the retry it was granted for.
+
+ActionRunner now marks such runs, and the /v1/actions route completes their
+idempotency claim with an expiry of now. Every store already deletes expired
+claims before claiming a key, so the next request with the key is authorized
+afresh, with no change to the stores. Successful and other failed responses
+are replayed as before.
+---
+ src/server/actions/action-runner.ts        |  8 +-
+ src/server/api/runtime-execution-routes.ts | 97 +++++++++++++---------
+ src/server/connector-runtime.test.ts       | 44 +++++++++-
+ 3 files changed, 108 insertions(+), 41 deletions(-)
+
+diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
+index 101641c..e5faa24 100644
+--- a/src/server/actions/action-runner.ts
++++ b/src/server/actions/action-runner.ts
+@@ -68,6 +68,8 @@ export interface ActionRunResult {
+   retryAfter?: string;
+   result: ExecutionResult;
+   connection?: ConnectionSummary;
++  /** True when `authorizeAction` declined the run or failed: a retry may be authorized afresh. */
++  authorizationDeclined?: boolean;
+ }
+ 
+ /**
+@@ -123,6 +125,7 @@ export class ActionRunner {
+     let retryAfter: string | undefined;
+     let cleared: ActionAuthorizationContext | undefined;
+     let dispatched = false;
++    let authorizationDeclined = false;
+     if (!policy.allowed) {
+       result = { ok: false, error: { code: policy.code, message: policy.message } };
+     } else if (input.signal?.aborted) {
+@@ -173,8 +176,10 @@ export class ActionRunner {
+               const decision: ActionAuthorizationDecision = this.options.authorizeAction
+                 ? await this.authorize(context)
+                 : { allowed: true };
+-              if (!decision.allowed)
++              if (!decision.allowed) {
++                authorizationDeclined = true;
+                 throw new ExecutionError(decision.code, decision.message, decision.kind ?? "forbidden");
++              }
+               cleared = context;
+               input.signal?.throwIfAborted();
+             }
+@@ -307,6 +312,7 @@ export class ActionRunner {
+       auditPersisted,
+       result,
+       connection: connection?.summary,
++      authorizationDeclined,
+     };
+   }
+ 
+diff --git a/src/server/api/runtime-execution-routes.ts b/src/server/api/runtime-execution-routes.ts
+index f22882b..08c7b7f 100644
+--- a/src/server/api/runtime-execution-routes.ts
++++ b/src/server/api/runtime-execution-routes.ts
+@@ -31,6 +31,13 @@ import {
+   writeRuntimeSuccess,
+ } from "./runtime-api.ts";
+ 
++/** An action's HTTP response, and whether it may be replayed under its Idempotency-Key. */
++interface RuntimeActionResponse {
++  response: RuntimeActionHttpResult;
++  /** A declined authorization is not replayed: the retry is authorized afresh. */
++  replayable: boolean;
++}
++
+ export interface RuntimeExecutionRoutesOptions {
+   catalog: CatalogStore;
+   actions: ActionRunner;
+@@ -57,7 +64,7 @@ export function createRuntimeExecutionRoutes({
+     runtimeGrant: RuntimeGrant | undefined,
+     signal: AbortSignal | undefined,
+     connectionId?: string,
+-  ): Promise<RuntimeActionHttpResult> => {
++  ): Promise<RuntimeActionResponse> => {
+     try {
+       const run = await actions.run({
+         actionId,
+@@ -71,26 +78,32 @@ export function createRuntimeExecutionRoutes({
+         signal,
+       });
+       if (!run) {
+-        return serializeRuntimeFailure(unknownActionFailure(actionId));
++        return { response: serializeRuntimeFailure(unknownActionFailure(actionId)), replayable: true };
+       }
+ 
+-      return serializeRuntimeActionResult({
+-        actionId,
+-        executionId: run.executionId,
+-        remoteExecutionId: run.remoteExecutionId,
+-        failureKind: run.failureKind,
+-        retryAfter: run.retryAfter,
+-        auditPersisted: run.auditPersisted,
+-        result: run.result,
+-      });
++      return {
++        response: serializeRuntimeActionResult({
++          actionId,
++          executionId: run.executionId,
++          remoteExecutionId: run.remoteExecutionId,
++          failureKind: run.failureKind,
++          retryAfter: run.retryAfter,
++          auditPersisted: run.auditPersisted,
++          result: run.result,
++        }),
++        replayable: run.authorizationDeclined !== true,
++      };
+     } catch (error) {
+       if (error instanceof ConnectionError) {
+-        return serializeRuntimeFailure({
+-          status: mapConnectionErrorStatus(error),
+-          errorCode: error.code,
+-          message: error.message,
+-          meta: { actionId },
+-        });
++        return {
++          response: serializeRuntimeFailure({
++            status: mapConnectionErrorStatus(error),
++            errorCode: error.code,
++            message: error.message,
++            meta: { actionId },
++          }),
++          replayable: true,
++        };
+       }
+ 
+       throw error;
+@@ -123,15 +136,17 @@ export function createRuntimeExecutionRoutes({
+     if (!policy.evaluate(action).allowed) {
+       return writeRuntimeActionHttpResult(
+         context,
+-        await executeRuntimeAction(
+-          actionId,
+-          input,
+-          connectionName,
+-          policy,
+-          runtimeGrant,
+-          context.req.raw.signal,
+-          connectionId,
+-        ),
++        (
++          await executeRuntimeAction(
++            actionId,
++            input,
++            connectionName,
++            policy,
++            runtimeGrant,
++            context.req.raw.signal,
++            connectionId,
++          )
++        ).response,
+       );
+     }
+     const idempotencyKey = readIdempotencyKey(context.req.header("idempotency-key"));
+@@ -147,15 +162,17 @@ export function createRuntimeExecutionRoutes({
+     if (!idempotencyKey.key) {
+       return writeRuntimeActionHttpResult(
+         context,
+-        await executeRuntimeAction(
+-          actionId,
+-          input,
+-          connectionName,
+-          policy,
+-          runtimeGrant,
+-          context.req.raw.signal,
+-          connectionId,
+-        ),
++        (
++          await executeRuntimeAction(
++            actionId,
++            input,
++            connectionName,
++            policy,
++            runtimeGrant,
++            context.req.raw.signal,
++            connectionId,
++          )
++        ).response,
+       );
+     }
+ 
+@@ -210,7 +227,7 @@ export function createRuntimeExecutionRoutes({
+       return writeRuntimeActionHttpResult(context, claim.response);
+     }
+ 
+-    const result = await executeRuntimeAction(
++    const { response, replayable } = await executeRuntimeAction(
+       actionId,
+       input,
+       connectionName,
+@@ -219,18 +236,20 @@ export function createRuntimeExecutionRoutes({
+       context.req.raw.signal,
+       connectionId,
+     );
++    const completedAt = new Date();
+     const completed = await idempotency.complete({
+       keyHash,
+       requestHash,
+       claimId,
+-      response: result,
+-      expiresAt: createIdempotencyExpiry(new Date()),
++      response,
++      // A response that must not be replayed expires as it completes, so the next claim takes the key afresh.
++      expiresAt: replayable ? createIdempotencyExpiry(completedAt) : completedAt.toISOString(),
+     });
+     if (!completed) {
+       throw new Error("Idempotency claim was replaced before completion.");
+     }
+ 
+-    return writeRuntimeActionHttpResult(context, result);
++    return writeRuntimeActionHttpResult(context, response);
+   });
+ 
+   app.post("/proxy/:service", async (context) => {
+diff --git a/src/server/connector-runtime.test.ts b/src/server/connector-runtime.test.ts
+index b1a8e64..c312adc 100644
+--- a/src/server/connector-runtime.test.ts
++++ b/src/server/connector-runtime.test.ts
+@@ -1,5 +1,9 @@
+ import type { ProviderHttpAttempt } from "../core/provider-http-dispatch.ts";
+-import type { ActionResultCallback, AuthorizeActionHook } from "./actions/action-authorization.ts";
++import type {
++  ActionAuthorizationDecision,
++  ActionResultCallback,
++  AuthorizeActionHook,
++} from "./actions/action-authorization.ts";
+ import type { ConnectorRuntime, ConnectorRuntimeOptions } from "./connector-runtime.ts";
+ import type { McpOutputMode } from "./mcp-settings.ts";
+ 
+@@ -377,6 +381,44 @@ describe("headless runtime", () => {
+     );
+   });
+ 
++  it("does not replay a declined authorization under its Idempotency-Key, but still replays a success", async () => {
++    vi.stubGlobal(
++      "fetch",
++      vi.fn<typeof fetch>(async () => Response.json({ id: 1, login: "fixture-account" })),
++    );
++    const decisions: ActionAuthorizationDecision[] = [
++      { allowed: false, code: "approval_pending", message: "Waiting for approval." },
++      { allowed: true },
++    ];
++    const authorizeAction = vi.fn<AuthorizeActionHook>(async () => decisions.shift() ?? { allowed: true });
++    runtime = await createConnectorRuntime({ ...(await fixture()), authorizeAction });
++    await request("/v1/connections/github/connect/api-key", { apiKey: "fixture-secret" });
++    const accounts = (await (await request("/v1/apps", undefined, "runtime-token")).json()).data;
++    const call = () =>
++      runtime!.fetch(
++        new Request(`${publicOrigin}/v1/actions/github.get_current_user`, {
++          method: "POST",
++          headers: {
++            "authorization": "Bearer runtime-token",
++            "content-type": "application/json",
++            "idempotency-key": "agent-call-1",
++            "x-oo-connector-alias": accounts[0].alias,
++          },
++          body: JSON.stringify({ input: {} }),
++        }),
++      );
++
++    const declined = await call();
++    const retried = await call();
++    const replayed = await call();
++
++    expect(declined.status).toBe(403);
++    expect(retried.status).toBe(200);
++    expect(replayed.status).toBe(200);
++    expect(await replayed.json()).toEqual(await retried.json());
++    expect(authorizeAction).toHaveBeenCalledTimes(2);
++  });
++
+   it("serves the existing connection and action contracts under a host mount without a dashboard", async () => {
+     const options = await fixture();
+     vi.stubGlobal(
