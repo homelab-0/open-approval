@@ -23,6 +23,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/legacy"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
@@ -323,12 +324,16 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 			extra["approval_request"] = gen.ApprovalRequestRef{
 				Id:        refusal.Request.ID,
 				State:     gen.ApprovalRequestState(refusal.Request.State),
-				Url:       s.requestURL(refusal.Request),
+				Url:       s.requestURL(refusal.Request.ID),
 				ExpiresAt: refusal.Request.ExpiresAt,
 			}
 		}
+		detail := refusal.Detail
+		if refusal.SettleAt != nil {
+			detail += " Settle it at " + s.requestURL(*refusal.SettleAt) + "."
+		}
 		httpx.AddLogAttrs(r.Context(), "code", string(refusal.Code))
-		httpx.WriteProblem(w, status, string(refusal.Code), refusal.Detail, extra)
+		httpx.WriteProblem(w, status, string(refusal.Code), detail, extra)
 	case errors.Is(err, approval.ErrNotFound):
 		httpx.WriteProblem(w, http.StatusNotFound, "not_found", "No such object for this Integration.", nil)
 	case errors.As(err, &settled):
@@ -353,7 +358,7 @@ func (s *server) approvalRequest(req approval.Request) gen.ApprovalRequest {
 		State:             gen.ApprovalRequestState(req.State),
 		UnmetRequirements: req.UnmetRequirements,
 		ExpiresAt:         req.ExpiresAt,
-		Url:               s.requestURL(&req),
+		Url:               s.requestURL(req.ID),
 	}
 	if req.Grant != nil {
 		g := grantSummary(*req.Grant)
@@ -365,8 +370,9 @@ func (s *server) approvalRequest(req approval.Request) gen.ApprovalRequest {
 	return out
 }
 
-func (s *server) requestURL(req *approval.Request) string {
-	return s.PublicURL.JoinPath("requests", req.ID.String()).String() //nolint:gosec // a UUID has no path separators
+// requestURL is the request's page in the inbox.
+func (s *server) requestURL(id uuid.UUID) string {
+	return s.PublicURL.JoinPath("requests", id.String()).String() //nolint:gosec // a UUID has no path separators
 }
 
 // toInvocation reads the Invocation, and the Grant shape the Requester

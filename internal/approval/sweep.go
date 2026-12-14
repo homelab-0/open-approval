@@ -17,8 +17,10 @@ import (
 var expirer = audit.Actor{Kind: audit.ActorSystem, ID: "expiry"}
 
 // Sweep marks every pending request and active Grant past its expiry as
-// expired, each in its own transaction with its audit event. Expiry counts
-// as a denial; reads already treat both as expired before the sweep runs.
+// expired, and makes unknown the Outcome of every claim whose window ended
+// unreported, each in its own transaction with its audit event. Expiry
+// counts as a denial; reads already treat all of them so before the sweep
+// runs.
 func (s *Service) Sweep(ctx context.Context, policies *policy.Set) error {
 	now := s.clock.Now()
 	q := db.New(s.pool)
@@ -30,12 +32,23 @@ func (s *Service) Sweep(ctx context.Context, policies *policy.Set) error {
 	if err != nil {
 		return err
 	}
+	claims, err := q.DueClaims(ctx, now)
+	if err != nil {
+		return err
+	}
 	var errs []error
 	for _, id := range requests {
 		errs = append(errs, s.inTx(ctx, func(q *db.Queries) error { return expireRequest(ctx, q, policies, id, now) }))
 	}
 	for _, id := range grants {
 		errs = append(errs, s.inTx(ctx, func(q *db.Queries) error { return expireGrant(ctx, q, policies, id, now) }))
+	}
+	for _, c := range claims {
+		tenant, _ := policies.Tenant(c.Tenant)
+		errs = append(errs, s.inTx(ctx, func(q *db.Queries) error {
+			_, _, err := timeOut(ctx, q, c.ID, now, tenant)
+			return err
+		}))
 	}
 	return errors.Join(errs...)
 }

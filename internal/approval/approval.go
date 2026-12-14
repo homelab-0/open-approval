@@ -31,6 +31,7 @@ type Code string
 const (
 	CodeApprovalPending    Code = "approval_pending"
 	CodeApprovalDenied     Code = "approval_denied"
+	CodeOutcomeUnsettled   Code = "outcome_unsettled"
 	CodeNoMatchingRule     Code = "no_matching_rule"
 	CodeDeniedByRule       Code = "denied_by_rule"
 	CodeNoEligibleReviewer Code = "no_eligible_reviewer"
@@ -48,6 +49,9 @@ type Refusal struct {
 	// DeniedUntil is when an identical request may be asked again, for
 	// approval_denied.
 	DeniedUntil *time.Time
+	// SettleAt is the request whose page settles the unknown Outcome, for
+	// outcome_unsettled.
+	SettleAt *uuid.UUID
 }
 
 func (r *Refusal) Error() string { return string(r.Code) + ": " + r.Detail }
@@ -525,6 +529,21 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 		return refuse(CodeDeniedByRule, "A Policy rule denies this action.")
 	case policy.NoEligibleReviewer:
 		return refuse(CodeNoEligibleReviewer, "No eligible Reviewers can meet every Review Requirement.")
+	}
+	// An identical call may already have run: a person must settle that
+	// first.
+	settleAt, err := q.UnsettledClaim(ctx, db.UnsettledClaimParams{
+		Integration: integ.ID, RuntimeID: rt.ID,
+		DigestVersion: int32(inv.Digest.Version), Digest: inv.Digest.Value, //nolint:gosec // the contract allows only version 1
+		Now: a.now,
+	})
+	switch {
+	case err == nil:
+		a.refusal = &Refusal{Code: CodeOutcomeUnsettled, SettleAt: &settleAt,
+			Detail: "An earlier identical call may already have run. Ask your user to check and settle it; don't retry."}
+		return a, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, err
 	}
 	a.requirements, a.bound = len(ev.Requirements), ev.Bound
 	return a, nil

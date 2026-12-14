@@ -96,6 +96,8 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /requests/{id}", s.signedIn(s.requestPage))
 	mux.HandleFunc("POST /requests/{id}/decision", s.signedIn(s.decide))
 	mux.HandleFunc("POST /requests/{id}/cancel", s.signedIn(s.cancel))
+	mux.HandleFunc("GET /outcomes/{id}", s.signedIn(s.outcomePage))
+	mux.HandleFunc("POST /outcomes/{id}/settle", s.signedIn(s.settle))
 	mux.HandleFunc("GET /policy", s.signedIn(s.policyPage))
 	mux.HandleFunc("GET /grants", s.signedIn(s.grantsPage))
 	mux.HandleFunc("POST /grants/{id}/revoke", s.signedIn(s.revoke))
@@ -314,6 +316,67 @@ func (s *server) cancel(w http.ResponseWriter, r *http.Request, v *viewer) {
 	}
 }
 
+// outcomePage shows one Invocation whose Outcome is or was unknown, with
+// its settle buttons, to someone who may settle it.
+func (s *server) outcomePage(w http.ResponseWriter, r *http.Request, v *viewer) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		s.noSuchOutcome(w)
+		return
+	}
+	o, err := s.Service.Outcome(r.Context(), v.tenant, v.person.Handle, id)
+	switch {
+	case errors.Is(err, approval.ErrNotFound):
+		s.noSuchOutcome(w)
+		return
+	case err != nil:
+		s.unavailable(w, err)
+		return
+	}
+	s.render(w, "outcome", outcomePage{
+		shellPage: shellPage{Title: "Unknown Outcome", Nav: "inbox", Viewer: v.view(), NeedsCount: s.needsCount(r, v)},
+		Outcome:   o,
+	})
+}
+
+// outcomePage is the page of one unknown Outcome.
+type outcomePage struct {
+	shellPage
+	Outcome approval.OutcomePage
+}
+
+// settle records what happened in an Invocation whose Outcome is unknown,
+// from its settle buttons, and shows its page.
+func (s *server) settle(w http.ResponseWriter, r *http.Request, v *viewer) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		s.noSuchOutcome(w)
+		return
+	}
+	outcome := approval.Outcome(r.PostFormValue("outcome"))
+	if outcome != approval.Executed && outcome != approval.NotExecuted {
+		s.problem(w, http.StatusBadRequest, "bad-outcome", "That answer isn't possible", "Choose It happened or It didn't happen.")
+		return
+	}
+	err = s.Service.Settle(r.Context(), v.tenant, v.person.Handle, id, outcome)
+	back := "/outcomes/" + id.String()
+	switch {
+	case err == nil:
+		http.Redirect(w, r, back, http.StatusSeeOther) //nolint:gosec // a local path built from a UUID
+	case errors.Is(err, approval.ErrOutcomeReported):
+		s.refused(w, http.StatusConflict, "already-settled", "This Outcome is already known",
+			"It isn't unknown: someone settled it first, or the Integration reported it. Nothing changed.", back)
+	case errors.Is(err, approval.ErrNotFound):
+		s.noSuchOutcome(w)
+	default:
+		s.unavailable(w, err)
+	}
+}
+
+func (s *server) noSuchOutcome(w http.ResponseWriter) {
+	s.problem(w, http.StatusNotFound, "not-found", "No such Outcome", "It doesn't exist, or it isn't yours to settle.")
+}
+
 // choiceFrom reads the Grant chosen on the decision panel: the card, its
 // duration picker and, for a lease, the ceiling picker.
 func choiceFrom(r *http.Request) approval.Choice {
@@ -384,6 +447,7 @@ var layouts = map[string]string{
 	"request":    "shell",
 	"policy":     "shell",
 	"grants":     "shell",
+	"outcome":    "shell",
 	"not-member": "solo",
 	"signed-out": "solo",
 	"problem":    "solo",

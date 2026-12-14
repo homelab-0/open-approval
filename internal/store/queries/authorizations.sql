@@ -84,3 +84,64 @@ RETURNING *;
 -- The Runtime one of the Tenant's Grants belongs to, which never changes.
 SELECT integration, runtime_id FROM grants
 WHERE id = @id AND tenant = @tenant;
+
+-- name: UnsettledClaim :one
+-- The request whose Grant authorized an unsettled claim of the Runtime's
+-- with the digest: one reported unknown, or unreported past its claim window.
+SELECT g.approval_request_id FROM authorizations a JOIN grants g ON g.id = a.grant_id
+WHERE a.integration = @integration AND a.runtime_id = @runtime_id
+  AND a.digest_version = @digest_version AND a.digest = @digest
+  AND a.outcome_due_by IS NOT NULL AND a.settled_at IS NULL
+  AND (a.outcome = 'unknown' OR (a.outcome IS NULL AND a.outcome_due_by <= @now::timestamptz))
+ORDER BY a.authorized_at
+LIMIT 1;
+
+-- name: DueClaims :many
+-- Claims with no Outcome reported within their claim window.
+SELECT id, tenant FROM authorizations
+WHERE outcome IS NULL AND outcome_due_by <= @now::timestamptz
+ORDER BY outcome_due_by
+LIMIT 500;
+
+-- name: TimeOutClaim :one
+-- Makes a claim's Outcome unknown once its claim window ends unreported.
+UPDATE authorizations SET outcome = 'unknown', outcome_at = @now::timestamptz
+WHERE id = @id AND outcome IS NULL AND outcome_due_by <= @now::timestamptz
+RETURNING *;
+
+-- name: SettleClaim :exec
+-- Settles an unknown Outcome with what happened, and who said so.
+UPDATE authorizations
+SET settled_outcome = @outcome::text, settled_at = @now::timestamptz,
+    settled_by_kind = @by_kind::text, settled_by = @by::text
+WHERE id = @id AND outcome = 'unknown' AND settled_at IS NULL;
+
+-- name: ListTenantUnsettled :many
+-- The Tenant's unsettled claims, with their Grants and the requests that
+-- issued them, oldest first; only one request's when request_id is set.
+SELECT sqlc.embed(a), sqlc.embed(g), sqlc.embed(r)
+FROM authorizations a
+JOIN grants g ON g.id = a.grant_id
+JOIN approval_requests r ON r.id = g.approval_request_id
+WHERE a.tenant = @tenant AND a.outcome_due_by IS NOT NULL AND a.settled_at IS NULL
+  AND (a.outcome = 'unknown' OR (a.outcome IS NULL AND a.outcome_due_by <= @now::timestamptz))
+  AND (sqlc.narg(request_id)::uuid IS NULL OR r.id = sqlc.narg(request_id)::uuid)
+ORDER BY a.authorized_at, a.id;
+
+-- name: LockTenantClaim :one
+-- Locks one of the Tenant's claims for a person to settle, with its Grant
+-- and the request that issued it.
+SELECT sqlc.embed(a), sqlc.embed(g), sqlc.embed(r)
+FROM authorizations a
+JOIN grants g ON g.id = a.grant_id
+JOIN approval_requests r ON r.id = g.approval_request_id
+WHERE a.id = @id AND a.tenant = @tenant AND a.outcome_due_by IS NOT NULL
+FOR UPDATE OF a;
+
+-- name: GetTenantClaim :one
+-- One of the Tenant's claims, with its Grant and the request that issued it.
+SELECT sqlc.embed(a), sqlc.embed(g), sqlc.embed(r)
+FROM authorizations a
+JOIN grants g ON g.id = a.grant_id
+JOIN approval_requests r ON r.id = g.approval_request_id
+WHERE a.id = @id AND a.tenant = @tenant AND a.outcome_due_by IS NOT NULL;

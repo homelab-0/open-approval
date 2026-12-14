@@ -139,6 +139,7 @@ func (e ProblemCode) Valid() bool {
 const (
 	Executed    ReportedOutcome = "executed"
 	NotExecuted ReportedOutcome = "not-executed"
+	Unknown     ReportedOutcome = "unknown"
 )
 
 // Valid indicates whether the value is a known member of the ReportedOutcome enum.
@@ -147,6 +148,8 @@ func (e ReportedOutcome) Valid() bool {
 	case Executed:
 		return true
 	case NotExecuted:
+		return true
+	case Unknown:
 		return true
 	default:
 		return false

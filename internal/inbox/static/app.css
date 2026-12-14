@@ -203,6 +203,12 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 .card-b > p + * { margin-top: 12px; }
 .card-b > p { margin: 0; }
 .card-b > p + p { margin-top: 6px; }
+.callout { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--warn-200); border-radius: var(--r-lg); background: var(--warn-50); color: var(--warn-700); text-decoration: none; }
+.callout .i { flex: none; margin-top: 2px; }
+.callout .body { flex: 1; display: grid; gap: 4px; }
+.callout .t { font-weight: 600; }
+.callout form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.callouts { display: grid; gap: 10px; margin-bottom: 18px; }
 .note { margin: 14px 18px 0; padding: 10px 12px; border-radius: var(--r); background: var(--brand-50); color: var(--brand-600); }
 .actions { display: flex; gap: 8px; padding: 0 18px 18px; }
 .actions .btn { flex: 1; justify-content: center; }
