@@ -27,7 +27,7 @@ positional arguments.
  5 files changed, 181 insertions(+), 62 deletions(-)
 
 diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
-index 91ed84b..c96151e 100644
+index f0cee40..cd18a14 100644
 --- a/src/server/actions/action-runner.test.ts
 +++ b/src/server/actions/action-runner.test.ts
 @@ -6,6 +6,7 @@ import type { Logger } from "../logger.ts";
@@ -38,8 +38,8 @@ index 91ed84b..c96151e 100644
    ActionResultCallback,
    ActionRunCompletion,
    AuthorizeActionHook,
-@@ -664,6 +665,49 @@ describe("ActionRunner authorizeAction", () => {
-     expect(execute).not.toHaveBeenCalled();
+@@ -698,6 +699,49 @@ describe("ActionRunner authorizeAction", () => {
+     }
    });
  
 +  it("leaves a run declined, or cancelled before dispatch, retryable, and a dispatched one not", async () => {
@@ -89,7 +89,7 @@ index 91ed84b..c96151e 100644
      const authorizeAction = vi.fn(async () => ({ allowed: true as const }));
      const catalog = createCatalogStore(
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index a430c5b..4d063da 100644
+index 6b64ad9..96883fc 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -68,6 +68,8 @@ export interface ActionRunResult {

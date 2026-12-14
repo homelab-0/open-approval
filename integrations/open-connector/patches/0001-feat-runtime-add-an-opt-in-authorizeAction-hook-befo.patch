@@ -17,13 +17,13 @@ is not dispatched. A hook that throws fails the run closed as
 A cancelled run stops waiting for the hook, even one that doesn't observe the
 signal.
 ---
- src/server/actions/action-authorization.ts |  45 ++++++
- src/server/actions/action-runner.test.ts   | 155 +++++++++++++++++++++
- src/server/actions/action-runner.ts        |  59 ++++++++
+ src/server/actions/action-authorization.ts |  45 +++++
+ src/server/actions/action-runner.test.ts   | 189 +++++++++++++++++++++
+ src/server/actions/action-runner.ts        |  56 ++++++
  src/server/connect-app.ts                  |   3 +
- src/server/connector-runtime.test.ts       |  39 ++++++
+ src/server/connector-runtime.test.ts       |  39 +++++
  src/server/connector-runtime.ts            |   4 +
- 6 files changed, 305 insertions(+)
+ 6 files changed, 336 insertions(+)
  create mode 100644 src/server/actions/action-authorization.ts
 
 diff --git a/src/server/actions/action-authorization.ts b/src/server/actions/action-authorization.ts
@@ -78,7 +78,7 @@ index 0000000..ff1eb78
 + */
 +export type AuthorizeActionHook = (context: ActionAuthorizationContext) => Promise<ActionAuthorizationDecision>;
 diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
-index 7cdf301..98142b7 100644
+index 7cdf301..24c7bf4 100644
 --- a/src/server/actions/action-runner.test.ts
 +++ b/src/server/actions/action-runner.test.ts
 @@ -4,6 +4,7 @@ import type { ActionDefinition, ActionExecutor, ProviderDefinition, ResolvedCred
@@ -89,7 +89,7 @@ index 7cdf301..98142b7 100644
  
  import { afterEach, describe, expect, it, vi } from "vitest";
  import { createCatalogStore } from "../../catalog-store.ts";
-@@ -538,8 +539,161 @@ describe("ActionRunner", () => {
+@@ -538,8 +539,195 @@ describe("ActionRunner", () => {
    });
  });
  
@@ -213,6 +213,40 @@ index 7cdf301..98142b7 100644
 +    expect(execute).not.toHaveBeenCalled();
 +  });
 +
++  it("handles a hook that rejects as soon as the run is cancelled", async () => {
++    const controller = new AbortController();
++    const unhandled: unknown[] = [];
++    const onUnhandled = (reason: unknown): void => {
++      unhandled.push(reason);
++    };
++    process.on("unhandledRejection", onUnhandled);
++    try {
++      const runner = createRunner({
++        runs: new MemoryRunLogStore(),
++        logger: createTestLogger().logger,
++        authorizeAction: ({ signal }) =>
++          new Promise((_, reject) => {
++            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
++            controller.abort();
++          }),
++      });
++
++      const run = await runner.run({
++        actionId: echoAction.id,
++        input: {},
++        caller: "http",
++        policy: openPolicy,
++        signal: controller.signal,
++      });
++      await new Promise((resolve) => setTimeout(resolve, 10));
++
++      expect(run?.result).toMatchObject({ ok: false, error: { code: "execution_cancelled" } });
++      expect(unhandled).toEqual([]);
++    } finally {
++      process.off("unhandledRejection", onUnhandled);
++    }
++  });
++
 +  it("is not asked about a run that action policy or input validation rejects", async () => {
 +    const authorizeAction = vi.fn(async () => ({ allowed: true as const }));
 +    const catalog = createCatalogStore(
@@ -251,7 +285,7 @@ index 7cdf301..98142b7 100644
    runs: IRunLogStore;
    logger: Logger;
    providerLoader?: IProviderLoader;
-@@ -561,6 +715,7 @@ function createRunner(options: {
+@@ -561,6 +749,7 @@ function createRunner(options: {
      }),
      runs: options.runs,
      logger: options.logger,
@@ -260,7 +294,7 @@ index 7cdf301..98142b7 100644
  }
  
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index 10d62c7..c953ba1 100644
+index 10d62c7..e27b766 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -9,6 +9,11 @@ import type { MarketplaceService } from "../../marketplace/marketplace-service.t
@@ -335,7 +369,7 @@ index 10d62c7..c953ba1 100644
    listRuns(input?: RunLogListInput): Promise<RunLogPage> {
      return this.options.runs.list(input);
    }
-@@ -306,6 +350,21 @@ export class ActionRunner {
+@@ -306,6 +350,18 @@ export class ActionRunner {
    }
  }
  
@@ -344,12 +378,9 @@ index 10d62c7..c953ba1 100644
 +  if (!signal) return promise;
 +  return new Promise<T>((resolve, reject) => {
 +    const abort = (): void => reject(signal.reason);
-+    if (signal.aborted) {
-+      abort();
-+      return;
-+    }
-+    signal.addEventListener("abort", abort, { once: true });
-+    // Settling after an abort is a no-op, so a late rejection is still handled.
++    if (signal.aborted) abort();
++    else signal.addEventListener("abort", abort, { once: true });
++    // Settling twice is a no-op, so the promise's rejection is handled even after an abort.
 +    void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
 +  });
 +}

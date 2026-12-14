@@ -69,7 +69,7 @@ index ff1eb78..3090fbf 100644
 + */
 +export type ActionResultCallback = (completion: ActionRunCompletion) => void | Promise<void>;
 diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
-index 98142b7..91ed84b 100644
+index 24c7bf4..f0cee40 100644
 --- a/src/server/actions/action-runner.test.ts
 +++ b/src/server/actions/action-runner.test.ts
 @@ -4,7 +4,12 @@ import type { ActionDefinition, ActionExecutor, ProviderDefinition, ResolvedCred
@@ -86,7 +86,7 @@ index 98142b7..91ed84b 100644
  
  import { afterEach, describe, expect, it, vi } from "vitest";
  import { createCatalogStore } from "../../catalog-store.ts";
-@@ -691,9 +696,158 @@ describe("ActionRunner authorizeAction", () => {
+@@ -725,9 +730,158 @@ describe("ActionRunner authorizeAction", () => {
    });
  });
  
@@ -245,7 +245,7 @@ index 98142b7..91ed84b 100644
    runs: IRunLogStore;
    logger: Logger;
    providerLoader?: IProviderLoader;
-@@ -716,6 +870,7 @@ function createRunner(options: {
+@@ -750,6 +904,7 @@ function createRunner(options: {
      runs: options.runs,
      logger: options.logger,
      authorizeAction: options.authorizeAction,
@@ -254,7 +254,7 @@ index 98142b7..91ed84b 100644
  }
  
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index c953ba1..a430c5b 100644
+index e27b766..6b64ad9 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -12,6 +12,8 @@ import type { IRunLogStore, RunLog, RunLogCaller, RunLogListInput, RunLogPage }

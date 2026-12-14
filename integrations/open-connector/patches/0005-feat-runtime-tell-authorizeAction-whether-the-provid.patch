@@ -35,7 +35,7 @@ index b2dacd6..64be60a 100644
  
  /** An `authorizeAction` hook's answer. A declined run fails with the given code and is not dispatched. */
 diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
-index c96151e..73811e4 100644
+index cd18a14..e513bda 100644
 --- a/src/server/actions/action-runner.test.ts
 +++ b/src/server/actions/action-runner.test.ts
 @@ -593,6 +593,28 @@ describe("ActionRunner authorizeAction", () => {
@@ -68,7 +68,7 @@ index c96151e..73811e4 100644
      const execute = vi.fn(async () => ({ ok: true, output: {} }));
      const runs = new MemoryRunLogStore();
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index 227e3ce..73dd4da 100644
+index c25b23f..dac40ff 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -173,7 +173,10 @@ export class ActionRunner {
@@ -83,7 +83,7 @@ index 227e3ce..73dd4da 100644
                  signal: input.signal,
                };
                // Until the run is about to be dispatched, a retry may be authorized afresh: it was declined, or cancelled first.
-@@ -405,6 +408,17 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined):
+@@ -402,6 +405,17 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined):
    });
  }
  
