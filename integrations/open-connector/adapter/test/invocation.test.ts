@@ -82,6 +82,17 @@ describe("the Invocation", () => {
     assert.deepEqual(unverified, { id: "crm:work", label: "work", account: { id: "acct-9", verified: false } });
   });
 
+  it("refuses a lone surrogate in a string or a key, without asking", async () => {
+    const inValue = await adapter.authorizeAction(context({ input: { note: "a\ud800b" } }));
+    const inKey = await adapter.authorizeAction(context({ input: { ["\udc00"]: 1 } }));
+    assert.equal(stub.requests.length, 0);
+    const paired = await adapter.authorizeAction(context({ input: { note: "\ud83d\ude00" } }));
+
+    assert.deepEqual(inValue, notPermitted);
+    assert.deepEqual(inKey, notPermitted);
+    assert.deepEqual(paired, { allowed: true });
+  });
+
   it("refuses an integer that may have been rounded, from ±2^53 on, without asking", async () => {
     // 2^53 + 1 parses to 2^53, so 2^53 itself can't be told from a rounded value.
     const tooBig = await adapter.authorizeAction(context({ input: { amount: 2 ** 53 } }));

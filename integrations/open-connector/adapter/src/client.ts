@@ -89,7 +89,16 @@ function send(url: URL, token: string, request: PostRequest): Promise<ApiRespons
     req.on("response", (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
-      res.on("error", (error: Error) => fail(new NetworkError(error.message)));
+      res.on("error", (error: Error) => {
+        // A 4xx is an answer even if its body is cut off: it mustn't be retried.
+        const status = res.statusCode ?? 0;
+        if (status >= 400 && status < 500 && !settled) {
+          finish();
+          resolve({ status, body: undefined });
+        } else {
+          fail(new NetworkError(error.message));
+        }
+      });
       res.on("end", () => {
         if (settled) return;
         finish();

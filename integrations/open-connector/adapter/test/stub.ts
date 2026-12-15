@@ -18,6 +18,8 @@ export interface StubReply {
   delayMs?: number;
   /** Drop the connection instead of answering. */
   drop?: boolean;
+  /** Send the status and only part of the body, then drop the connection. */
+  truncate?: boolean;
 }
 
 export type StubHandler = (request: StubRequest) => StubReply | Promise<StubReply>;
@@ -69,8 +71,14 @@ export async function startStub(): Promise<Stub> {
           return;
         }
         const json = reply.status >= 400 ? "application/problem+json" : "application/json";
+        const text = reply.body === undefined ? "" : JSON.stringify(reply.body);
+        if (reply.truncate) {
+          res.writeHead(reply.status, { "content-type": json, "content-length": Buffer.byteLength(text) });
+          res.write(text.slice(0, text.length >> 1), () => req.socket.destroy());
+          return;
+        }
         res.writeHead(reply.status, { "content-type": json });
-        res.end(reply.body === undefined ? "" : JSON.stringify(reply.body));
+        res.end(text);
       });
     });
   });

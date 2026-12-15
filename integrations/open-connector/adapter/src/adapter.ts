@@ -52,6 +52,12 @@ const breakerOpenMs = 10_000;
 const reportBackoffMs = (attempt: number): number => Math.min(1_000 * 2 ** (attempt - 1), 30_000);
 /** On top of `wait`: how long open-approval may take to answer. */
 const answerAllowanceMs = 5_000;
+/**
+ * How long past its due time a write is still remembered. A late definitive
+ * Outcome settles one open-approval recorded as unknown; a run still going a
+ * day later is taken never to end, which keeps the memory bounded.
+ */
+const lateOutcomeMs = 24 * 60 * 60 * 1_000;
 
 /** The adapter; it throws if `options` can't work, so a misconfiguration never means "approval off". */
 export function createOpenApprovalAdapter(options: OpenApprovalAdapterOptions): OpenApprovalAdapter {
@@ -214,10 +220,10 @@ export function createOpenApprovalAdapter(options: OpenApprovalAdapterOptions): 
     });
   }
 
-  /** Forgets writes whose Outcome was due already, which Open Connector never reported back. */
+  /** Forgets writes whose Outcome was due a day ago or more, which Open Connector never reported back. */
   function forgetLapsed(): void {
     const now = Date.now();
-    for (const [executionId, write] of awaited) if (!(write.dueBy > now)) awaited.delete(executionId);
+    for (const [executionId, write] of awaited) if (!(write.dueBy + lateOutcomeMs > now)) awaited.delete(executionId);
   }
 }
 

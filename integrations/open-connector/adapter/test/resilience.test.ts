@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it, mock } from "node:test";
+import { connect } from "node:net";
 import { setImmediate as turn } from "node:timers/promises";
 import { createOpenApprovalAdapter, type OpenApprovalAdapter } from "../src/adapter.ts";
 import { context } from "./fixtures.ts";
@@ -20,6 +21,21 @@ function inTurn(stub: Stub, replies: StubReply[]): void {
 
 async function until(condition: () => boolean): Promise<void> {
   while (!condition()) await turn();
+}
+
+/** Whether connecting to the address fails within half a second rather than hanging. */
+function refusedAtOnce(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect(port, host);
+    const done = (refused: boolean): void => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(refused);
+    };
+    const timer = setTimeout(() => done(false), 500);
+    socket.once("error", () => done(true));
+    socket.once("connect", () => done(false));
+  });
 }
 
 describe("calls to open-approval", () => {
@@ -71,7 +87,9 @@ describe("calls to open-approval", () => {
     assert.deepEqual(decision, unavailable);
   });
 
-  it("give up on a connection not made within 2 s, after one retry", async () => {
+  it("give up on a connection not made within 2 s, after one retry", async (t) => {
+    // TEST-NET-1 never answers, unless this network refuses it at once.
+    if (await refusedAtOnce("192.0.2.1", 8081)) return t.skip("this network refuses 192.0.2.1 at once");
     const unreachable = createOpenApprovalAdapter({ url: "http://192.0.2.1:8081", token: "t", wait: 2 });
     const started = Date.now();
 
@@ -123,6 +141,15 @@ describe("calls to open-approval", () => {
     mock.timers.tick(1);
     assert.deepEqual(await adapter.authorizeAction(context()), { allowed: true });
     assert.equal(stub.requests.length, 11);
+  });
+
+  it("never retry a 4xx, even one whose answer was cut off", async () => {
+    inTurn(stub, [{ ...problem(400, "invalid_request"), truncate: true }]);
+
+    const decision = await adapter.authorizeAction(context());
+
+    assert.deepEqual(decision, unavailable);
+    assert.equal(stub.requests.length, 1);
   });
 
   it("count any 5xx as a failure", async () => {

@@ -86,7 +86,8 @@ function reveal(value: unknown, path: readonly string[]): unknown {
     return items.includes(hidden) ? hidden : items;
   }
   if (isRecord(value)) {
-    const shown: Record<string, unknown> = {};
+    // No prototype, so a field named __proto__ is a field like any other.
+    const shown: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const [key, item] of Object.entries(value)) {
       const revealed = isSensitiveKey(key) ? hidden : reveal(item, [...path, key]);
       if (revealed === hidden) return hidden;
@@ -99,17 +100,42 @@ function reveal(value: unknown, path: readonly string[]): unknown {
 
 function revealString(value: string, path: readonly string[]): string | typeof hidden {
   if (credentialValue.test(value.trim())) return hidden;
-  if (!urlWithAuthority.test(value)) return value;
-  const sensitive = sensitiveUrlContext.test(path.join(".")) || hasUserinfo(value) || hasSensitiveQueryKey(value);
+  // Judge a URL as the URL parser reads it: " https://", "https:\\" and "ht\ttps://" are all URLs.
+  const read = asTheParserReads(value);
+  const protocolRelative = read.startsWith("//");
+  const url = parseUrl(value, protocolRelative);
+  if (!urlWithAuthority.test(read) && !(url !== undefined && url.host !== "")) return value;
+  // A URL that doesn't parse could hide anything after its host.
+  if (url === undefined) return hidden;
+  const sensitive =
+    sensitiveUrlContext.test(path.join(".")) ||
+    url.username !== "" ||
+    url.password !== "" ||
+    hasUserinfo(read) ||
+    hasSensitiveQueryKey(read);
   if (sensitive) return hidden;
-  const protocolRelative = value.startsWith("//");
+  if (protocolRelative) return `//${url.host}`;
+  // Non-special schemes such as s3 have a null origin.
+  return url.origin === "null" ? `${url.protocol}//${url.host}` : url.origin;
+}
+
+/**
+ * The string as the URL parser sees it: without leading or trailing C0
+ * controls and spaces, without tabs and newlines, and with backslashes as
+ * the slashes they are in special URLs.
+ */
+function asTheParserReads(value: string): string {
+  return value
+    .replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "")
+    .replace(/[\t\n\r]/g, "")
+    .replaceAll("\\", "/");
+}
+
+function parseUrl(value: string, protocolRelative: boolean): URL | undefined {
   try {
-    const url = new URL(value, protocolRelative ? "relative://preview.invalid" : undefined);
-    if (protocolRelative) return `//${url.host}`;
-    // Non-special schemes such as s3 have a null origin.
-    return url.origin === "null" ? `${url.protocol}//${url.host}` : url.origin;
+    return new URL(value, protocolRelative ? "https://preview.invalid" : undefined);
   } catch {
-    return value;
+    return undefined;
   }
 }
 

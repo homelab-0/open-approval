@@ -103,6 +103,24 @@ describe("Outcomes", () => {
     assert.deepEqual(new Set(reports().map((report) => report.headers["idempotency-key"])).size, 1);
   });
 
+  it("reports a write that ends after its Outcome was due, which settles one recorded as unknown", async () => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-15T10:00:00Z") });
+    const dueSoon = authorized();
+    (dueSoon.body as { outcome_due_by: string }).outcome_due_by = "2026-12-15T10:00:05Z";
+    stub.answer(() => dueSoon);
+    await adapter.authorizeAction(context());
+    mock.timers.tick(60_000);
+    // Another write meanwhile.
+    stub.answer(() => authorized("44444444-4444-4444-8444-444444444444"));
+    await adapter.authorizeAction(context({ executionId: "55555555-5555-4555-8555-555555555555" }));
+    stub.answer(() => ({ status: 200, body: { id: authorizationId, outcome: "executed" } }));
+
+    await adapter.onResult(completion());
+
+    assert.equal(reports().length, 1);
+    assert.equal(reports()[0]?.path, `/v1/authorizations/${authorizationId}/outcome`);
+  });
+
   it("stops retrying when the claim window ends, and on an answer it can't change", async () => {
     mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-15T10:00:00Z") });
     const dueSoon = authorized();
