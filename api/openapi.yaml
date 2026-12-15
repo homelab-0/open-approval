@@ -497,3 +497,8 @@ components:
         denied_until:
           type: string
           format: date-time
+        settle_url:
+          type: string
+          description: |
+            For `outcome_unsettled`: the inbox page where the unknown Outcome
+            of the earlier identical Invocation can be settled.

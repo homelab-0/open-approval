@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -8,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
+	"github.com/homelab-0/open-approval/internal/testsupport/pgtest"
 )
 
 const (
@@ -357,6 +361,39 @@ func TestIdempotencyKey_ReplaysOrConflicts(t *testing.T) {
 		t.Fatal("a 24-hour-old key was replayed")
 	}
 	pendingRef(t, fresh)
+}
+
+func TestIdempotencyKey_AnswerThatCouldNotBeStoredIsUnavailable(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, pgtest.SuperuserURL(t, oa.DatabaseURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx) //nolint:errcheck // a test connection
+	// Storing the answer for this one key fails, which rolls back its work.
+	if _, err := admin.Exec(ctx, `
+		CREATE FUNCTION fail_storing() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'storage failed'; END $$;
+		CREATE TRIGGER fail_storing BEFORE UPDATE ON idempotency_keys
+		FOR EACH ROW WHEN (NEW.key = 'unstored') EXECUTE FUNCTION fail_storing();`); err != nil {
+		t.Fatal(err)
+	}
+
+	res := authorize(gw, "alice-assistant", "call", "unstored")
+	if res.Status != http.StatusServiceUnavailable || res.Problem(t).Code != "unavailable" {
+		t.Fatalf("answer that wasn't stored = %d: %s", res.Status, res.Body)
+	}
+	// Nothing was kept, so the same key runs again rather than replaying.
+	if _, err := admin.Exec(ctx, `DROP TRIGGER fail_storing ON idempotency_keys`); err != nil {
+		t.Fatal(err)
+	}
+	retry := authorize(gw, "alice-assistant", "call", "unstored")
+	if retry.Header.Get("Idempotent-Replayed") != "" {
+		t.Fatal("an answer that wasn't stored was replayed")
+	}
+	pendingRef(t, retry)
 }
 
 func TestApprovalRequests_ExpireAfterTheirPendingLifetime(t *testing.T) {

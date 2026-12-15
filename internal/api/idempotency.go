@@ -123,8 +123,10 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 			}
 			cancel()
 			if err != nil {
-				// The response still goes out; a retry runs again.
-				s.Log.Error("idempotency store failed", "request_id", httpx.RequestID(ctx), "error", err.Error())
+				// The handler's work rolled back with the key, so its answer
+				// would describe what never happened. A retry runs again.
+				s.unavailable(w, r, "idempotency store failed", err)
+				return
 			}
 		}
 		for k, v := range rec.header {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Joshua Engelbrecht <jlengelbrecht96@gmail.com>
 Date: Mon, 14 Dec 2026 14:51:04 -0500
-Subject: [PATCH 3/5] fix(runtime): do not replay a declined authorization
+Subject: [PATCH 3/4] fix(runtime): do not replay a declined authorization
  under its Idempotency-Key
 
 A run that `authorizeAction` declined, that failed closed because the hook
@@ -27,7 +27,7 @@ positional arguments.
  5 files changed, 181 insertions(+), 62 deletions(-)
 
 diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
-index f0cee40..cd18a14 100644
+index 6e438f5..d6e90ec 100644
 --- a/src/server/actions/action-runner.test.ts
 +++ b/src/server/actions/action-runner.test.ts
 @@ -6,6 +6,7 @@ import type { Logger } from "../logger.ts";
@@ -38,7 +38,7 @@ index f0cee40..cd18a14 100644
    ActionResultCallback,
    ActionRunCompletion,
    AuthorizeActionHook,
-@@ -698,6 +699,49 @@ describe("ActionRunner authorizeAction", () => {
+@@ -704,6 +705,49 @@ describe("ActionRunner authorizeAction", () => {
      }
    });
  
@@ -89,7 +89,7 @@ index f0cee40..cd18a14 100644
      const authorizeAction = vi.fn(async () => ({ allowed: true as const }));
      const catalog = createCatalogStore(
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index 6b64ad9..96883fc 100644
+index bc3f069..d63dd84 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -68,6 +68,8 @@ export interface ActionRunResult {
@@ -109,7 +109,7 @@ index 6b64ad9..96883fc 100644
      if (!policy.allowed) {
        result = { ok: false, error: { code: policy.code, message: policy.message } };
      } else if (input.signal?.aborted) {
-@@ -170,6 +173,8 @@ export class ActionRunner {
+@@ -176,6 +179,8 @@ export class ActionRunner {
                  connection: { summary: target.summary },
                  signal: input.signal,
                };
@@ -118,7 +118,7 @@ index 6b64ad9..96883fc 100644
                const decision: ActionAuthorizationDecision = this.options.authorizeAction
                  ? await this.authorize({ ...context, input: structuredClone(context.input) })
                  : { allowed: true };
-@@ -177,6 +182,7 @@ export class ActionRunner {
+@@ -183,6 +188,7 @@ export class ActionRunner {
                  throw new ExecutionError(decision.code, decision.message, decision.kind ?? "forbidden");
                cleared = context;
                input.signal?.throwIfAborted();
@@ -126,7 +126,7 @@ index 6b64ad9..96883fc 100644
              }
              dispatched = true;
              return measureExecutionPhase("providerMs", () =>
-@@ -309,6 +315,7 @@ export class ActionRunner {
+@@ -315,6 +321,7 @@ export class ActionRunner {
        auditPersisted,
        result,
        connection: connection?.summary,

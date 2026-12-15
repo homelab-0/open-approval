@@ -1,9 +1,11 @@
 name: Open Connector patch
 
 # The patch series in integrations/open-connector adds the hook open-approval
-# plugs into. On a change to it, it must apply to the pinned release and pass
-# upstream's own checks. Weekly, it is tried on upstream's latest release, and
-# a conflict or a failing check opens an issue.
+# plugs into, and the adapter implements it. On a change to either, the series
+# must apply to the pinned release and pass upstream's own checks, the adapter
+# must pass its tests, and its hooks must fit the patched types. Weekly, the
+# series is tried on upstream's latest release, and a conflict or a failing
+# check opens an issue.
 
 on:
   pull_request:
@@ -56,6 +58,26 @@ jobs:
           npm run typecheck
           npx vitest run --testTimeout="$TEST_TIMEOUT"
           npx vitest run --config vitest.probe.config.ts
+      - name: The adapter's hooks against the patched types
+        run: integrations/open-connector/adapter/upstream-check/run.sh "$RUNNER_TEMP/open-connector"
+
+  adapter:
+    name: Adapter
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/open-connector/adapter
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
 
   latest:
     name: Latest release
@@ -100,6 +122,7 @@ jobs:
           npm run typecheck
           npx vitest run --testTimeout="$TEST_TIMEOUT"
           npx vitest run --config vitest.probe.config.ts
+          "$GITHUB_WORKSPACE/integrations/open-connector/adapter/upstream-check/run.sh" "$PWD"
       - name: Open an issue
         if: failure() && (steps.apply.outputs.status == '2' || steps.checks.outcome == 'failure')
         env:
@@ -117,7 +140,7 @@ jobs:
           \`\`\`"
           else
             title="Open Connector patch fails upstream's checks on $TAG"
-            finding="applied the Open Connector patch series to upstream's latest release, $TAG, but upstream's typecheck or tests then failed. The run's log has the failures."
+            finding="applied the Open Connector patch series to upstream's latest release, $TAG, but upstream's typecheck or tests, or the adapter's type check against it, then failed. The run's log has the failures."
           fi
           if gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '.[].title' | grep -Fx "$title" >/dev/null; then
             echo "An issue is already open: $title"

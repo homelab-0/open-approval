@@ -1,16 +1,15 @@
 # Open Connector patch
 
-[Open Connector](https://github.com/oomol-lab/open-connector) is a Tool Gateway. open-approval plugs into it through a small, generic hook that runs immediately before an action is dispatched. Until upstream merges it, the hook is carried here as a patch series on a pinned upstream release, [`UPSTREAM`](UPSTREAM). The patches contain no open-approval code: the Open Connector adapter, which implements the hook with open-approval's Integration API, is separate.
+[Open Connector](https://github.com/oomol-lab/open-connector) is a Tool Gateway. open-approval plugs into it through a small, generic hook that runs immediately before an action is dispatched. Until upstream merges it, the hook is carried here as a patch series on a pinned upstream release, [`UPSTREAM`](UPSTREAM). The patches contain no open-approval code: the [Open Connector adapter](adapter/README.md), which implements the hook with open-approval's Integration API, is in `adapter/`.
 
 Each patch is one change, meant to go upstream as its own pull request, in order:
 
 | Patch | Change |
 |---|---|
-| 0001 | An opt-in `authorizeAction` hook, which `ActionRunner` asks after action policy, input validation and connection resolution, immediately before dispatch. A run it declines fails with its code and isn't dispatched. A hook that throws fails the run closed. |
+| 0001 | An opt-in `authorizeAction` hook, which `ActionRunner` asks after action policy, input validation and connection resolution, immediately before dispatch. It is given the action with its description and required scopes. A run it declines fails with its code and isn't dispatched. A hook that throws fails the run closed. |
 | 0002 | An `onResult` callback for every run cleared to dispatch, with the result and whether the provider call was started. |
-| 0003 | A run the hook declined, or that was cancelled before the hook answered, isn't replayed under the HTTP `Idempotency-Key`, so a retry is authorized afresh. |
-| 0004 | The hook is given the hash of the request's `Idempotency-Key`. |
-| 0005 | The hook's connection context says whether the provider verified the account (`providerAccountVerified`). |
+| 0003 | A run the hook declined, or that was cancelled before dispatch, isn't replayed under the HTTP `Idempotency-Key`, so a retry is authorized afresh. |
+| 0004 | The hook's connection context says whether the provider verified the account (`providerAccountVerified`). |
 
 Every patch carries its own tests, beside upstream's.
 
@@ -23,7 +22,7 @@ integrations/open-connector/apply.sh /tmp/open-connector v1.12.0  # another rele
 
 The script exits 2 when a patch doesn't apply. It names the patch and prints the conflicting hunks.
 
-CI applies the series to the pinned release whenever it changes, and runs upstream's lint, format check, typecheck, tests and storage probes. Every Monday it tries upstream's latest release instead, and opens an issue if the series no longer applies, or applies but upstream's typecheck, tests or probes then fail.
+CI applies the series to the pinned release whenever it or the adapter changes. It runs upstream's lint, format check, typecheck, tests and storage probes, then type-checks the adapter's hooks against the patched types. Every Monday it tries upstream's latest release instead, and opens an issue if the series no longer applies, or applies but upstream's typecheck, tests or probes, or the adapter's type check, then fail.
 
 ## Changing it, or moving to a new release
 

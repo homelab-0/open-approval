@@ -31,7 +31,8 @@ func unsettled(t *testing.T, res *oatest.Response, ref *gen.ApprovalRequestRef) 
 	t.Helper()
 	refusedWith(t, res, "outcome_unsettled")
 	p := res.Problem(t)
-	if p.Detail == nil || !strings.Contains(*p.Detail, oatest.PublicURL+requestPath(ref)) || p.ApprovalRequest != nil {
+	want := oatest.PublicURL + requestPath(ref)
+	if p.Detail == nil || !strings.Contains(*p.Detail, want) || p.SettleUrl == nil || *p.SettleUrl != want || p.ApprovalRequest != nil {
 		t.Fatalf("outcome_unsettled: %s", res.Body)
 	}
 }
