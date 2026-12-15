@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Joshua Engelbrecht <jlengelbrecht96@gmail.com>
 Date: Mon, 14 Dec 2026 13:19:43 -0500
-Subject: [PATCH 5/5] feat(runtime): tell authorizeAction whether the provider
+Subject: [PATCH 4/4] feat(runtime): tell authorizeAction whether the provider
  verified the account
 
 A connection's profile.accountId is either reported by the provider when the
@@ -19,10 +19,10 @@ no-auth connections report false.
  4 files changed, 43 insertions(+), 2 deletions(-)
 
 diff --git a/src/server/actions/action-authorization.ts b/src/server/actions/action-authorization.ts
-index b2dacd6..64be60a 100644
+index cc8454d..71b0c26 100644
 --- a/src/server/actions/action-authorization.ts
 +++ b/src/server/actions/action-authorization.ts
-@@ -36,6 +36,11 @@ export interface ActionAuthorizationAction {
+@@ -34,6 +34,11 @@ export interface ActionAuthorizationAction {
  export interface ActionAuthorizationConnection {
    /** Absent for an action that runs without a stored connection. */
    summary?: ConnectionSummary;
@@ -35,10 +35,10 @@ index b2dacd6..64be60a 100644
  
  /** An `authorizeAction` hook's answer. A declined run fails with the given code and is not dispatched. */
 diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
-index cd18a14..e513bda 100644
+index d6e90ec..65c8143 100644
 --- a/src/server/actions/action-runner.test.ts
 +++ b/src/server/actions/action-runner.test.ts
-@@ -593,6 +593,28 @@ describe("ActionRunner authorizeAction", () => {
+@@ -599,6 +599,28 @@ describe("ActionRunner authorizeAction", () => {
      expect(run?.result).toEqual({ ok: true, output: { received: { message: "hello" } } });
    });
  
@@ -68,13 +68,13 @@ index cd18a14..e513bda 100644
      const execute = vi.fn(async () => ({ ok: true, output: {} }));
      const runs = new MemoryRunLogStore();
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index c25b23f..dac40ff 100644
+index d63dd84..83dbe75 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
-@@ -173,7 +173,10 @@ export class ActionRunner {
+@@ -176,7 +176,10 @@ export class ActionRunner {
+                 caller: input.caller,
                  runtimeTokenId: input.runtimeTokenId,
                  scope: input.scope,
-                 idempotencyKeyHash: input.idempotencyKeyHash,
 -                connection: { summary: target.summary },
 +                connection: {
 +                  summary: target.summary,
@@ -83,7 +83,7 @@ index c25b23f..dac40ff 100644
                  signal: input.signal,
                };
                // Until the run is about to be dispatched, a retry may be authorized afresh: it was declined, or cancelled first.
-@@ -402,6 +405,17 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined):
+@@ -405,6 +408,17 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined):
    });
  }
  
@@ -102,10 +102,10 @@ index c25b23f..dac40ff 100644
    return {
      ok: false,
 diff --git a/src/server/connector-runtime.test.ts b/src/server/connector-runtime.test.ts
-index 8519c68..2800826 100644
+index c312adc..02deed4 100644
 --- a/src/server/connector-runtime.test.ts
 +++ b/src/server/connector-runtime.test.ts
-@@ -340,7 +340,7 @@ describe("headless runtime", () => {
+@@ -339,7 +339,7 @@ describe("headless runtime", () => {
      expect(authorizeAction).toHaveBeenCalledWith(
        expect.objectContaining({
          action: expect.objectContaining({ id: "github.get_current_user", service: "github" }),

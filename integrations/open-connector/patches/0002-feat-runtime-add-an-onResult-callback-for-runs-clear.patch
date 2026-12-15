@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Joshua Engelbrecht <jlengelbrecht96@gmail.com>
 Date: Mon, 14 Dec 2026 13:17:18 -0500
-Subject: [PATCH 2/5] feat(runtime): add an onResult callback for runs cleared
+Subject: [PATCH 2/4] feat(runtime): add an onResult callback for runs cleared
  to dispatch
 
 Embedders can pass `onResult` to `createConnectorRuntime`. ActionRunner calls
@@ -28,7 +28,7 @@ written (auditPersisted).
  6 files changed, 260 insertions(+), 9 deletions(-)
 
 diff --git a/src/server/actions/action-authorization.ts b/src/server/actions/action-authorization.ts
-index ff1eb78..3090fbf 100644
+index 36d09b7..cc8454d 100644
 --- a/src/server/actions/action-authorization.ts
 +++ b/src/server/actions/action-authorization.ts
 @@ -1,6 +1,6 @@
@@ -39,7 +39,7 @@ index ff1eb78..3090fbf 100644
  import type { RunLogCaller } from "../storage/runtime-store.ts";
  
  /**
-@@ -43,3 +43,28 @@ export type ActionAuthorizationDecision =
+@@ -46,3 +46,28 @@ export type ActionAuthorizationDecision =
   * `{ allowed: true }`; a rejection fails the run closed.
   */
  export type AuthorizeActionHook = (context: ActionAuthorizationContext) => Promise<ActionAuthorizationDecision>;
@@ -69,7 +69,7 @@ index ff1eb78..3090fbf 100644
 + */
 +export type ActionResultCallback = (completion: ActionRunCompletion) => void | Promise<void>;
 diff --git a/src/server/actions/action-runner.test.ts b/src/server/actions/action-runner.test.ts
-index 24c7bf4..f0cee40 100644
+index be134e8..6e438f5 100644
 --- a/src/server/actions/action-runner.test.ts
 +++ b/src/server/actions/action-runner.test.ts
 @@ -4,7 +4,12 @@ import type { ActionDefinition, ActionExecutor, ProviderDefinition, ResolvedCred
@@ -86,7 +86,7 @@ index 24c7bf4..f0cee40 100644
  
  import { afterEach, describe, expect, it, vi } from "vitest";
  import { createCatalogStore } from "../../catalog-store.ts";
-@@ -725,9 +730,158 @@ describe("ActionRunner authorizeAction", () => {
+@@ -731,9 +736,158 @@ describe("ActionRunner authorizeAction", () => {
    });
  });
  
@@ -245,7 +245,7 @@ index 24c7bf4..f0cee40 100644
    runs: IRunLogStore;
    logger: Logger;
    providerLoader?: IProviderLoader;
-@@ -750,6 +904,7 @@ function createRunner(options: {
+@@ -756,6 +910,7 @@ function createRunner(options: {
      runs: options.runs,
      logger: options.logger,
      authorizeAction: options.authorizeAction,
@@ -254,7 +254,7 @@ index 24c7bf4..f0cee40 100644
  }
  
 diff --git a/src/server/actions/action-runner.ts b/src/server/actions/action-runner.ts
-index e27b766..6b64ad9 100644
+index ec499e5..bc3f069 100644
 --- a/src/server/actions/action-runner.ts
 +++ b/src/server/actions/action-runner.ts
 @@ -12,6 +12,8 @@ import type { IRunLogStore, RunLog, RunLogCaller, RunLogListInput, RunLogPage }
@@ -293,9 +293,9 @@ index e27b766..6b64ad9 100644
 +            if (this.options.authorizeAction || this.options.onResult) {
 +              const context: ActionAuthorizationContext = {
                  executionId,
-                 action: { id: action.id, service: action.service, operationType: action.operationType },
-                 input: structuredClone(actionInput),
-@@ -163,11 +169,16 @@ export class ActionRunner {
+                 action: {
+                   id: action.id,
+@@ -169,11 +175,16 @@ export class ActionRunner {
                  scope: input.scope,
                  connection: { summary: target.summary },
                  signal: input.signal,
@@ -314,7 +314,7 @@ index e27b766..6b64ad9 100644
              return measureExecutionPhase("providerMs", () =>
                withProviderHttpDispatchResult(
                  {
-@@ -269,6 +280,9 @@ export class ActionRunner {
+@@ -275,6 +286,9 @@ export class ActionRunner {
        this.options.logger?.warn({ ...logContext, auditPersisted }, "run audit persistence failed");
      }
  
@@ -324,7 +324,7 @@ index e27b766..6b64ad9 100644
      const completedLogContext = {
        ...logContext,
        remoteExecutionId,
-@@ -320,6 +334,22 @@ export class ActionRunner {
+@@ -326,6 +340,22 @@ export class ActionRunner {
      }
    }
  

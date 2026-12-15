@@ -1,0 +1,20 @@
+{
+  "name": "@open-approval/open-connector-adapter",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Open Connector's authorizeAction and onResult hooks, implemented with open-approval's Integration API.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": "./src/adapter.ts",
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.0.2"
+  }
+}

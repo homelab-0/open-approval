@@ -330,7 +330,9 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		}
 		detail := refusal.Detail
 		if refusal.SettleAt != nil {
-			detail += " Settle it at " + s.requestURL(*refusal.SettleAt) + "."
+			settle := s.requestURL(*refusal.SettleAt)
+			detail += " Settle it at " + settle + "."
+			extra["settle_url"] = settle
 		}
 		httpx.AddLogAttrs(r.Context(), "code", string(refusal.Code))
 		httpx.WriteProblem(w, status, string(refusal.Code), detail, extra)
