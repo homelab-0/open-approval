@@ -48,6 +48,6 @@ export interface RunCompletion {
 
 export interface RunResult {
   ok: boolean;
-  /** When the provider answered with an HTTP error, its status is in `details.status`. */
+  /** Not read: a run that failed after dispatch may have written, whatever its error says. */
   error?: { code: string; details?: unknown };
 }

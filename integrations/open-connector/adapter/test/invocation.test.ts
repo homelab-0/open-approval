@@ -55,13 +55,13 @@ describe("the Invocation", () => {
   });
 
   it("digests the JCS form: key order by UTF-16 code units, ES number and string forms", async () => {
-    const input = { z: 1.5e-7, a: [-0, 100.0, 2 ** 53, 0.1, "é\u2028\u000f😀\"\\"], "ｚ": 1, "😀": 2, é: 3 };
+    const input = { z: 1.5e-7, a: [-0, 100.0, 2 ** 53 - 1, 0.1, "é\u2028\u000f😀\"\\"], "ｚ": 1, "😀": 2, é: 3 };
     await adapter.authorizeAction(context({ input }));
 
     // Worked out with gowebpki/jcs.
     assert.deepEqual(sentInvocation(stub).digest, {
       version: 1,
-      value: "bdf2524748e4bf75e1ceffad1222f894a3eca01a14da663c8ec7974d7811d83e",
+      value: "6b58daadf5082f819895dd207e921ab55fb357a9f65e28ef0fdf306e313680e6",
     });
   });
 
@@ -82,11 +82,12 @@ describe("the Invocation", () => {
     assert.deepEqual(unverified, { id: "crm:work", label: "work", account: { id: "acct-9", verified: false } });
   });
 
-  it("refuses an integer beyond ±2^53 without asking, and takes 2^53 itself", async () => {
-    const tooBig = await adapter.authorizeAction(context({ input: { amount: 2 ** 53 + 2 } }));
+  it("refuses an integer that may have been rounded, from ±2^53 on, without asking", async () => {
+    // 2^53 + 1 parses to 2^53, so 2^53 itself can't be told from a rounded value.
+    const tooBig = await adapter.authorizeAction(context({ input: { amount: 2 ** 53 } }));
     const tooSmall = await adapter.authorizeAction(context({ input: { amount: [-(2 ** 53) - 2] } }));
     assert.equal(stub.requests.length, 0);
-    const exact = await adapter.authorizeAction(context({ input: { amount: 2 ** 53 } }));
+    const exact = await adapter.authorizeAction(context({ input: { amount: 2 ** 53 - 1 } }));
 
     assert.deepEqual(tooBig, notPermitted);
     assert.deepEqual(tooSmall, notPermitted);

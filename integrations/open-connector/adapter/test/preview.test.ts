@@ -68,6 +68,35 @@ describe("the preview", () => {
     assert.deepEqual(sentPreview(), [{ label: "/name", value: "Dana" }]);
   });
 
+  it("shows a URL only as its origin, and never one that carries a secret", async () => {
+    const adapter = createOpenApprovalAdapter({
+      url: stub.url,
+      token: "t",
+      preview: {
+        "crm.update_contact": ["/site", "/login", "/download", "/callbackUrl", "/webhook", "/links", "/relative"],
+      },
+    });
+
+    await adapter.authorizeAction(
+      context({
+        input: {
+          site: "https://crm.example/contacts/42?tab=notes",
+          login: "https://dana:hunter2@crm.example/",
+          download: "https://files.example/export?access_token=abc",
+          callbackUrl: "https://agent.example/cb",
+          webhook: "https://hooks.example/T0/B0/xyz",
+          links: ["https://ok.example/a", "https://x.example/?api_key=1"],
+          relative: "//cdn.example/asset.js",
+        },
+      }),
+    );
+
+    assert.deepEqual(sentPreview(), [
+      { label: "/site", value: "https://crm.example" },
+      { label: "/relative", value: "//cdn.example" },
+    ]);
+  });
+
   it("sends at most 20 entries of at most 200 characters, and none for an action not listed", async () => {
     const pointers = Array.from({ length: 25 }, (_, i) => `/f${i}`);
     const input = Object.fromEntries(pointers.map((pointer, i) => [pointer.slice(1), i === 0 ? "é".repeat(250) : i]));

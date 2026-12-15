@@ -52,15 +52,16 @@ describe("Outcomes", () => {
     assert.deepEqual(report?.body, { outcome: "executed" });
   });
 
-  it("maps how a run ended to an Outcome, and assumes nothing it can't tell", async () => {
+  it("maps how a run ended to an Outcome: a failure after dispatch may still have written", async () => {
     const provider = (status?: number) => ({
       ok: false,
       error: { code: "provider_error", details: status === undefined ? undefined : { status } },
     });
     const cases: [Partial<RunCompletion>, string][] = [
       [{ dispatched: false, result: { ok: false, error: { code: "execution_cancelled" } } }, "not-executed"],
-      [{ result: provider(404) }, "not-executed"],
-      [{ result: provider(429) }, "not-executed"],
+      // Open Connector raises its own 4xx too, e.g. 413 for a provider's answer too large to read.
+      [{ result: provider(404) }, "unknown"],
+      [{ result: provider(413) }, "unknown"],
       [{ result: provider(500) }, "unknown"],
       [{ result: provider(503) }, "unknown"],
       [{ result: provider() }, "unknown"],

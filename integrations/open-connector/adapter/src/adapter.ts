@@ -40,7 +40,7 @@ export interface OpenApprovalAdapter {
 }
 
 /** A write open-approval authorized, whose Outcome is due by `dueBy`. */
-interface Claim {
+interface AwaitedOutcome {
   authorizationId: string;
   dueBy: number;
 }
@@ -65,46 +65,50 @@ export function createOpenApprovalAdapter(options: OpenApprovalAdapterOptions): 
   checkPreviewConfig(preview);
   const client = createApiClient(options.url, options.token);
   const breaker = createCircuitBreaker(breakerThreshold, breakerOpenMs);
-  /** By execution id: the Authorization of each write whose Outcome isn't reported yet. */
-  const claims = new Map<string, Claim>();
+  /** By execution id: each write whose Outcome isn't reported yet. */
+  const awaited = new Map<string, AwaitedOutcome>();
   const closed = new AbortController();
 
   /**
    * Posts once, and once more with the same key after a network error or a
-   * 503. Resolves to "unavailable" when open-approval couldn't answer, and
-   * rejects with the signal's reason when the run is cancelled.
+   * 503, within one deadline for both. Resolves to "unavailable" when
+   * open-approval couldn't answer, or answered with a 5xx; rejects with the
+   * signal's reason when the signal aborts.
    */
   async function postWithRetry(request: PostRequest): Promise<ApiResponse | { unavailable: string }> {
+    const deadline = Date.now() + request.deadlineMs;
     for (let attempt = 1; ; attempt++) {
+      const left = deadline - Date.now();
+      if (left <= 0) return { unavailable: "no time left to retry" };
       let response: ApiResponse;
       try {
-        response = await client.post(request);
+        response = await client.post({ ...request, deadlineMs: left });
       } catch (error) {
         if (request.signal?.aborted) throw request.signal.reason;
         if (!(error instanceof NetworkError || error instanceof DeadlineExceeded)) throw error;
         if (error instanceof NetworkError && attempt === 1) continue;
         return { unavailable: error.message };
       }
-      if (response.status !== 503) return response;
-      if (attempt > 1) return { unavailable: "503" };
+      if (response.status < 500) return response;
+      if (response.status !== 503 || attempt > 1) return { unavailable: `answered ${response.status}` };
     }
   }
 
   return {
     async authorizeAction(context: AuthorizationContext): Promise<AuthorizationDecision> {
       const fields = { actionId: context.action.id, executionId: context.executionId };
-      if (!context.runtimeTokenId) {
-        options.logger?.warn({ ...fields, reason: "no runtime token id" }, "open-approval: call refused");
+      const refuse = (reason: string): AuthorizationDecision => {
+        options.logger?.warn({ ...fields, reason }, "open-approval: call refused");
         return notPermitted;
-      }
+      };
+      if (!context.runtimeTokenId) return refuse("no runtime token id");
       let invocation: Invocation;
       try {
         invocation = buildInvocation(context, context.runtimeTokenId, preview[context.action.id]);
       } catch (error) {
-        if (!(error instanceof LocalRefusal || error instanceof UnsupportedInput)) throw error;
-        const reason = error instanceof UnsupportedInput ? `unsupported_input: ${error.message}` : error.message;
-        options.logger?.warn({ ...fields, reason }, "open-approval: call refused");
-        return notPermitted;
+        if (error instanceof UnsupportedInput) return refuse(`unsupported_input: ${error.message}`);
+        if (error instanceof LocalRefusal) return refuse(error.message);
+        throw error;
       }
       if (breaker.isOpen()) return approvalUnavailable;
       const response = await postWithRetry({
@@ -125,15 +129,15 @@ export function createOpenApprovalAdapter(options: OpenApprovalAdapterOptions): 
       switch (answer.kind) {
         case "authorized":
           if (answer.outcomeDueBy !== undefined) {
-            forgetLapsedClaims();
-            claims.set(context.executionId, {
+            forgetLapsed();
+            awaited.set(context.executionId, {
               authorizationId: answer.authorizationId,
               dueBy: Date.parse(answer.outcomeDueBy),
             });
           }
           return { allowed: true };
         case "refused":
-          return answer.decision;
+          return answer.refusal;
         case "unexpected":
           options.logger?.warn({ ...fields, reason: answer.reason }, "open-approval: unexpected answer");
           return approvalUnavailable;
@@ -142,34 +146,37 @@ export function createOpenApprovalAdapter(options: OpenApprovalAdapterOptions): 
 
     async onResult(completion: RunCompletion): Promise<void> {
       const { executionId } = completion.context;
-      const claim = claims.get(executionId);
-      if (!claim) return;
-      claims.delete(executionId);
-      await report(executionId, claim, outcomeOf(completion));
+      const write = awaited.get(executionId);
+      if (!write) return;
+      awaited.delete(executionId);
+      await report(executionId, write, outcomeOf(completion));
     },
 
     close(): void {
       closed.abort();
-      claims.clear();
+      awaited.clear();
     },
   };
 
-  /** Reports an Outcome, retrying while open-approval can't take it, until its claim window ends. */
-  async function report(executionId: string, claim: Claim, outcome: Outcome): Promise<void> {
-    const fields = { executionId, authorizationId: claim.authorizationId, outcome };
+  /** Reports an Outcome, retrying while open-approval can't take it, until it is due. */
+  async function report(executionId: string, write: AwaitedOutcome, outcome: Outcome): Promise<void> {
+    const fields = { executionId, authorizationId: write.authorizationId, outcome };
     for (let attempt = 1; ; attempt++) {
       let response: ApiResponse | { unavailable: string };
       try {
         response = await postWithRetry({
-          path: `/v1/authorizations/${encodeURIComponent(claim.authorizationId)}/outcome`,
+          path: `/v1/authorizations/${encodeURIComponent(write.authorizationId)}/outcome`,
           idempotencyKey: `${executionId}:outcome`,
           body: { outcome },
           deadlineMs: answerAllowanceMs,
           connectTimeoutMs,
           signal: closed.signal,
         });
-      } catch {
-        return; // closed
+      } catch (error) {
+        if (!closed.signal.aborted) {
+          options.logger?.warn({ ...fields, reason: String(error) }, "open-approval: Outcome not reported");
+        }
+        return;
       }
       if (!("unavailable" in response)) {
         // 409: it was settled already. Anything else won't change on a retry.
@@ -179,7 +186,7 @@ export function createOpenApprovalAdapter(options: OpenApprovalAdapterOptions): 
         return;
       }
       const delay = reportBackoffMs(attempt);
-      if (!(Date.now() + delay < claim.dueBy)) {
+      if (!(Date.now() + delay < write.dueBy)) {
         options.logger?.warn({ ...fields, reason: response.unavailable }, "open-approval: Outcome not reported");
         return;
       }
@@ -207,9 +214,10 @@ export function createOpenApprovalAdapter(options: OpenApprovalAdapterOptions): 
     });
   }
 
-  function forgetLapsedClaims(): void {
+  /** Forgets writes whose Outcome was due already, which Open Connector never reported back. */
+  function forgetLapsed(): void {
     const now = Date.now();
-    for (const [executionId, claim] of claims) if (!(claim.dueBy > now)) claims.delete(executionId);
+    for (const [executionId, write] of awaited) if (!(write.dueBy > now)) awaited.delete(executionId);
   }
 }
 

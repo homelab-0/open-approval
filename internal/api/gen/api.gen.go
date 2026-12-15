@@ -320,7 +320,7 @@ type Problem struct {
 	RetryAfter *int `json:"retry_after,omitempty"`
 
 	// SettleUrl For `outcome_unsettled`: the inbox page where the unknown Outcome
-	// of the earlier identical call can be settled.
+	// of the earlier identical Invocation can be settled.
 	SettleUrl *string `json:"settle_url,omitempty"`
 	Status    int     `json:"status"`
 	Title     string  `json:"title"`

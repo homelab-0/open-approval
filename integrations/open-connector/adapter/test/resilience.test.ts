@@ -53,6 +53,24 @@ describe("calls to open-approval", () => {
     assert.equal(stub.requests.length, 1);
   });
 
+  it("give the retry only what is left of the call's wait + 5 s", async () => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-15T10:00:00Z") });
+    inTurn(stub, [{ status: 200, drop: true, delayMs: 6_000 }, { ...authorized(), delayMs: 60_000 }]);
+
+    let decision: unknown;
+    void adapter.authorizeAction(context()).then((answer) => (decision = answer));
+    await until(() => stub.requests.length === 1);
+    mock.timers.tick(6_000);
+    await until(() => stub.requests.length === 2);
+    mock.timers.tick(999);
+    await turn();
+    assert.equal(decision, undefined);
+    mock.timers.tick(1);
+    await until(() => decision !== undefined);
+
+    assert.deepEqual(decision, unavailable);
+  });
+
   it("give up on a connection not made within 2 s, after one retry", async () => {
     const unreachable = createOpenApprovalAdapter({ url: "http://192.0.2.1:8081", token: "t", wait: 2 });
     const started = Date.now();
@@ -105,6 +123,16 @@ describe("calls to open-approval", () => {
     mock.timers.tick(1);
     assert.deepEqual(await adapter.authorizeAction(context()), { allowed: true });
     assert.equal(stub.requests.length, 11);
+  });
+
+  it("count any 5xx as a failure", async () => {
+    stub.answer(() => problem(502, "bad_gateway"));
+    for (let i = 0; i < 5; i++) assert.deepEqual(await adapter.authorizeAction(context()), unavailable);
+    const asked = stub.requests.length;
+    stub.answer(() => authorized());
+
+    assert.deepEqual(await adapter.authorizeAction(context()), unavailable);
+    assert.equal(stub.requests.length, asked);
   });
 
   it("count only failures in a row: any answer from open-approval, even a refusal, resets the count", async () => {

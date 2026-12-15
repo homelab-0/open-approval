@@ -501,4 +501,4 @@ components:
           type: string
           description: |
             For `outcome_unsettled`: the inbox page where the unknown Outcome
-            of the earlier identical call can be settled.
+            of the earlier identical Invocation can be settled.
