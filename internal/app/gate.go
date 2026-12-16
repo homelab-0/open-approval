@@ -39,7 +39,7 @@ func runGate(ctx context.Context, getenv func(string) string, stderr io.Writer) 
 		fmt.Fprintf(stderr, "open-approval: gate: %v\n", err)
 		return 1
 	}
-	defer g.Close()
+	defer g.Close() // if it never got to Shutdown
 	go g.KeepCatalogs(ctx)
 
 	mux := http.NewServeMux()
@@ -61,7 +61,10 @@ func runGate(ctx context.Context, getenv func(string) string, stderr io.Writer) 
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if err := shutdown(shutdownCtx, servers); err != nil {
+	err = shutdown(shutdownCtx, servers)
+	// Calls that ended may still be reporting their Outcomes.
+	g.Shutdown(shutdownCtx)
+	if err != nil {
 		fmt.Fprintf(stderr, "open-approval: shutdown: %v\n", err)
 		return 1
 	}

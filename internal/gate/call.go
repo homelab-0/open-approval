@@ -46,6 +46,10 @@ func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, server *mcp
 		writeError(w, nil, parseError, "not a JSON-RPC message")
 		return
 	}
+	if err := unambiguousKeys(trimmed, "jsonrpc", "id", "method", "params"); err != nil {
+		writeError(w, nil, invalidRequest, "the message's keys must each appear once, in lowercase")
+		return
+	}
 	request := len(msg.ID) > 0 && !bytes.Equal(msg.ID, []byte("null"))
 	switch {
 	case msg.JSONRPC != "2.0" || msg.Method == "":
@@ -68,6 +72,10 @@ const refusalMeta = "open-approval/refusal"
 
 // handleToolCall lets a `tools/call` through only once open-approval authorizes it.
 func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg message, server *mcpServer, body []byte, runtime string) {
+	if err := unambiguousKeys(msg.Params, "name", "arguments"); err != nil {
+		writeError(w, msg.ID, invalidParams, "tools/call's params must name each key once, in lowercase")
+		return
+	}
 	var params callParams
 	if err := json.Unmarshal(msg.Params, &params); err != nil || params.Name == "" {
 		writeError(w, msg.ID, invalidParams, "tools/call needs a tool name")

@@ -189,12 +189,18 @@ func revealString(value string, path []string) (any, bool) {
 
 // asTheParserReads is the string as a URL parser sees it: without leading
 // or trailing C0 controls and spaces, without tabs and newlines, and with
-// backslashes as the slashes they are in special URLs.
+// backslashes as the slashes they are in special URLs, and a special
+// scheme followed by the two slashes a parser reads there.
 func asTheParserReads(value string) string {
 	s := strings.TrimFunc(value, func(r rune) bool { return r <= 0x20 })
 	s = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(s)
-	return strings.ReplaceAll(s, `\`, "/")
+	s = strings.ReplaceAll(s, `\`, "/")
+	// "https:host", "https:/host" and "https:///host" are all "https://host".
+	return specialAuthority.ReplaceAllString(s, "${1}://")
 }
+
+// specialAuthority is a special scheme and however many slashes follow it.
+var specialAuthority = regexp.MustCompile(`(?i)^(https?|wss?|ftp):/*`)
 
 func parseURL(s string) (*url.URL, bool) {
 	u, err := url.Parse(s)

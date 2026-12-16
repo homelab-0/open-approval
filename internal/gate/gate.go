@@ -122,10 +122,15 @@ func New(cfg Config, opts Options) (*Gate, error) {
 			url:   cfg.Service.URL,
 			token: cfg.Service.Token,
 			wait:  cfg.Service.Wait,
-			http: &http.Client{Transport: &http.Transport{
-				Proxy:       nil,
-				DialContext: (&net.Dialer{Timeout: connectTimeout}).DialContext,
-			}},
+			http: &http.Client{
+				Transport: &http.Transport{
+					Proxy:       nil,
+					DialContext: (&net.Dialer{Timeout: connectTimeout}).DialContext,
+				},
+				// The Integration API never redirects; following one could
+				// take the Integration token elsewhere.
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			},
 		},
 		upstream: &http.Client{
 			Transport: &http.Transport{Proxy: nil, ForceAttemptHTTP2: true},
@@ -170,6 +175,21 @@ func New(cfg Config, opts Options) (*Gate, error) {
 		}
 	}
 	return g, nil
+}
+
+// Shutdown waits for Outcome reports still being sent until ctx ends, then
+// stops them, and releases idle connections.
+func (g *Gate) Shutdown(ctx context.Context) {
+	reported := make(chan struct{})
+	go func() {
+		g.reporting.Wait()
+		close(reported)
+	}()
+	select {
+	case <-reported:
+	case <-ctx.Done():
+	}
+	g.Close()
 }
 
 // Close stops Outcome reports still being retried, and releases idle connections.
@@ -241,11 +261,15 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request, server *mcpServer
 		return
 	}
 	defer res.Body.Close() //nolint:errcheck // a response body
-	copyReplyHeaders(w, res)
-	w.WriteHeader(res.StatusCode)
-	if _, err := readReply(res, id, flushingWriter{w}); err != nil {
+	reply := &replyWriter{w: w, res: res}
+	if _, err := readReply(res, id, reply); err != nil {
 		g.log.Warn("MCP server's answer cut off", "error", err.Error())
+		if !reply.started {
+			http.Error(w, "the MCP server's answer was cut off or too large", http.StatusBadGateway)
+			return
+		}
 	}
+	reply.start()
 }
 
 // send passes the client's request to the server.
@@ -270,11 +294,27 @@ func copyReplyHeaders(w http.ResponseWriter, res *http.Response) {
 	w.Header().Set("Cache-Control", "no-store")
 }
 
-// flushingWriter flushes after each write, so an event stream arrives as it is sent.
-type flushingWriter struct{ w http.ResponseWriter }
+// replyWriter passes a server's reply back to the client as it arrives,
+// flushing each write so an event stream's progress isn't held back. The
+// response starts, with the server's status and headers, at the first write,
+// so a reply that fails before then can still be answered with an error.
+type replyWriter struct {
+	w       http.ResponseWriter
+	res     *http.Response
+	started bool
+}
 
-func (f flushingWriter) Write(p []byte) (int, error) {
-	n, err := f.w.Write(p)
-	_ = http.NewResponseController(f.w).Flush() // a writer that can't flush sends at the end
+func (rw *replyWriter) start() {
+	if !rw.started {
+		copyReplyHeaders(rw.w, rw.res)
+		rw.w.WriteHeader(rw.res.StatusCode)
+		rw.started = true
+	}
+}
+
+func (rw *replyWriter) Write(p []byte) (int, error) {
+	rw.start()
+	n, err := rw.w.Write(p)
+	_ = http.NewResponseController(rw.w).Flush() // a writer that can't flush sends at the end
 	return n, err
 }

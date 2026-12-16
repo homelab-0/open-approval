@@ -1,7 +1,6 @@
 package gate
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,15 +25,16 @@ func (g *Gate) dispatch(w http.ResponseWriter, r *http.Request, server *mcpServe
 		return gen.Unknown
 	}
 	defer res.Body.Close() //nolint:errcheck // a response body
-	var reply bytes.Buffer
-	msg, err := readReply(res, id, &reply)
+	reply := &replyWriter{w: w, res: res}
+	msg, err := readReply(res, id, reply)
 	if err != nil {
-		http.Error(w, "the MCP server's answer was cut off or too large", http.StatusBadGateway)
+		g.log.Warn("MCP server's answer cut off", "error", err.Error())
+		if !reply.started {
+			http.Error(w, "the MCP server's answer was cut off or too large", http.StatusBadGateway)
+		}
 		return gen.Unknown
 	}
-	copyReplyHeaders(w, res)
-	w.WriteHeader(res.StatusCode)
-	_, _ = w.Write(reply.Bytes())
+	reply.start()
 	if res.StatusCode == http.StatusOK && succeeded(msg) {
 		return gen.Executed
 	}

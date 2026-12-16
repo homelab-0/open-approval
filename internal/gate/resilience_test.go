@@ -1,6 +1,7 @@
 package gate_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +34,10 @@ type stubAPI struct {
 	mu      sync.Mutex
 	replies []stubReply
 	keys    []string
+	// outcomeDelay is how long an Outcome report takes; delivered counts
+	// those that weren't given up on meanwhile.
+	outcomeDelay time.Duration
+	delivered    int
 }
 
 func startStubAPI(t *testing.T) *stubAPI {
@@ -45,6 +50,15 @@ func startStubAPI(t *testing.T) *stubAPI {
 		if isOutcomeKey(key) {
 			// Outcome reports run in the background, so they never take a
 			// reply queued for an Authorization.
+			delay := s.outcomeDelay
+			s.mu.Unlock()
+			select {
+			case <-time.After(delay):
+			case <-r.Context().Done():
+				return
+			}
+			s.mu.Lock()
+			s.delivered++
 			s.mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -179,8 +193,13 @@ func TestGate_OnTheStub_GivesTheRetryOnlyWhatIsLeft(t *testing.T) {
 	alice := connect(t, gateURL, "fakecrm", aliceToken)
 
 	started := time.Now()
-	code, _, _ := refusal(t, call(t, alice, "contacts.update", update))
+	res := call(t, alice, "contacts.update", update)
 	elapsed := time.Since(started)
+	if !res.IsError {
+		api.mu.Lock()
+		t.Fatalf("authorized after %v; the stub saw keys %v", elapsed, api.keys)
+	}
+	code, _, _ := refusal(t, res)
 
 	if code != "approval_unavailable" || len(api.authorizations()) != 2 {
 		t.Fatalf("code = %s after %d calls", code, len(api.authorizations()))
@@ -289,5 +308,37 @@ func TestGate_OnTheStub_FailsFastFor10sAfter5CallsInARowFail(t *testing.T) {
 	}
 	if got := len(api.authorizations()); got != asked {
 		t.Fatalf("a failure after the 10 s didn't open the breaker again")
+	}
+}
+
+func TestGate_OnTheStub_ShutsDownOnlyOnceItsOutcomeReportsAreIn(t *testing.T) {
+	api := startStubAPI(t)
+	api.outcomeDelay = 300 * time.Millisecond
+	crm := startCRM(t)
+	g, err := gate.New(gate.Config{
+		Service:  gate.Service{URL: api.URL, Token: gateToken},
+		Servers:  map[string]gate.Server{"fakecrm": {URL: crm.URL, Credential: crmSecret, Account: "household-crm"}},
+		Runtimes: map[string]gate.Runtime{"alice-assistant": {TokenSHA256: []string{oatest.Hash(aliceToken)}}},
+	}, gate.Options{AnswerAllowance: allowance})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(g)
+	alice := connect(t, srv.URL, "fakecrm", aliceToken)
+	if res := call(t, alice, "contacts.update", update); res.IsError {
+		t.Fatalf("the call: %+v", res.Content)
+	}
+
+	// As the command does: the HTTP server first, then the gate.
+	_ = alice.Close()
+	srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	g.Shutdown(ctx)
+
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if api.delivered != 1 {
+		t.Fatalf("%d Outcomes delivered before shutdown, want 1", api.delivered)
 	}
 }

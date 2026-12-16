@@ -68,7 +68,17 @@ func answers(msg []byte, id json.RawMessage) bool {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
 	}
-	return json.Unmarshal(msg, &res) == nil && res.Method == "" && bytes.Equal(res.ID, id)
+	return json.Unmarshal(msg, &res) == nil && res.Method == "" && sameID(res.ID, id)
+}
+
+// sameID compares JSON-RPC ids as values: "a\u0062" is "ab". Numbers are
+// compared as written, never through a float.
+func sameID(a, b json.RawMessage) bool {
+	var as, bs string
+	if json.Unmarshal(a, &as) == nil && json.Unmarshal(b, &bs) == nil {
+		return as == bs
+	}
+	return bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b))
 }
 
 // limitedReader fails, rather than ends, once more than left bytes come.

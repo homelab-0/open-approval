@@ -1,6 +1,7 @@
 package gate_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -66,6 +67,9 @@ type crm struct {
 	methods []string
 	// holdOpen answers tools/call itself, on an event stream it then keeps open.
 	holdOpen bool
+	// progress, when set, makes tools/call send a progress notification
+	// first, and answer only once progress is closed.
+	progress chan struct{}
 }
 
 func startCRM(t *testing.T) *crm {
@@ -115,17 +119,32 @@ func startCRM(t *testing.T) *crm {
 		c.mu.Lock()
 		c.auth = append(c.auth, r.Header.Get("Authorization"))
 		c.methods = append(c.methods, msg.Method)
-		holdOpen := c.holdOpen
+		holdOpen, progress := c.holdOpen, c.progress
 		c.mu.Unlock()
 		if r.Header.Get("Authorization") != "Bearer "+crmSecret {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if holdOpen && msg.Method == "tools/call" {
+		if (holdOpen || progress != nil) && msg.Method == "tools/call" {
+			// Echo the id as a JSON encoder writes it, not as the client did.
+			var id any
+			_ = json.Unmarshal(msg.ID, &id)
+			echoed, _ := json.Marshal(id)
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}\n\n", msg.ID)
+			if progress != nil {
+				fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":1,\"progress\":1}}\n\n")
+				w.(http.Flusher).Flush()
+				select {
+				case <-progress:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}\n\n", echoed)
 			w.(http.Flusher).Flush()
-			<-r.Context().Done()
+			if holdOpen {
+				<-r.Context().Done()
+			}
 			return
 		}
 		handler.ServeHTTP(w, r)
@@ -142,6 +161,15 @@ func (c *crm) HoldStreamsOpen() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.holdOpen = true
+}
+
+// ReportProgress makes the CRM send a progress notification on each tool
+// call, and answer only once the returned func is called.
+func (c *crm) ReportProgress() (finish func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.progress = make(chan struct{})
+	return sync.OnceFunc(func() { close(c.progress) })
 }
 
 func (c *crm) Auth() []string {
@@ -538,6 +566,7 @@ func TestGate_ShowsReviewersOnlyTheAllowlistedArguments_NeverASecret(t *testing.
 	crm := startCRM(t)
 	tools := map[string]gate.Tool{"contacts.update": {Preview: []string{
 		"/id", "/fields", "/tags/1", "/absent", "/apiKey", "/auth/password", "/note", "/site", "/login", "/spaced", "/unparsed",
+		"/slash", "/slashed", "/bare",
 	}}}
 	alice := connect(t, startGate(t, oa.APIURL, crm.URL, tools), "fakecrm", aliceToken)
 
@@ -552,6 +581,9 @@ func TestGate_ShowsReviewersOnlyTheAllowlistedArguments_NeverASecret(t *testing.
 		"login":    "https://dana:hunter2@crm.example/",
 		"spaced":   " https://dana:hunter2@crm.example/p?token=abc",
 		"unparsed": "https://crm.example:bad/private-path",
+		"slash":    "https:/crm.example/p?token=abc",
+		"slashed":  "https:/dana:hunter2@crm.example/x",
+		"bare":     "https:crm.example/private-path",
 		"email":    "dana@example.com", // not listed
 	}))
 
@@ -560,6 +592,7 @@ func TestGate_ShowsReviewersOnlyTheAllowlistedArguments_NeverASecret(t *testing.
 		"/fields": `{"score":7,"vip":true}`,
 		"/tags/1": "b",
 		"/site":   "https://crm.example",
+		"/bare":   "https://crm.example",
 	}
 	if !maps.Equal(shown, want) {
 		t.Fatalf("preview = %v\nwant      %v", shown, want)
@@ -642,5 +675,102 @@ func TestGate_AnswersAToolCallOnceItsResponseArrives_EvenIfTheStreamStaysOpen(t 
 	waitFor(t, "the Outcome", func() bool { return len(outcomes(oa)) == 1 })
 	if got := outcomes(oa); got[0] != "executed" {
 		t.Fatalf("outcomes = %v", got)
+	}
+}
+
+func TestGate_RefusesAMessageWhoseKeysCouldBeReadTwoWays(t *testing.T) {
+	oa := oatest.Start(t, household)
+	crm := startCRM(t)
+	endpoint := startGate(t, oa.APIURL, crm.URL) + "/fakecrm/mcp"
+	call := `"params":{"name":"contacts.update","arguments":{"id":"c-1","email":"x@example.com"}}`
+
+	for _, body := range []string{
+		// Go's decoder matches keys in any case; a server may match them exactly.
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","Method":"ping",` + call + `}`,
+		`{"jsonrpc":"2.0","id":1,"Method":"tools/list",` + call + `}`,
+		`{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/call",` + call + `}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"contacts.list","Name":"contacts.update","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"contacts.list","arguments":{},"Arguments":{"id":"c-1"}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call",` + call + `,"PARAMS":{}}`,
+	} {
+		status, answer := rawPost(t, endpoint, aliceToken, body)
+		if status != http.StatusOK || !strings.Contains(answer, `"error"`) || strings.Contains(answer, `"result"`) {
+			t.Fatalf("%s: %d %s, want a JSON-RPC error", body, status, answer)
+		}
+	}
+	for _, m := range crm.Methods() {
+		if m != "initialize" && m != "notifications/initialized" && m != "tools/list" && m != http.MethodDelete {
+			t.Fatalf("%q reached the CRM", m)
+		}
+	}
+}
+
+// stream posts one JSON-RPC body to a gated server, giving up after d, and
+// returns the answer to read as it arrives. It is closed when the test ends.
+func stream(t *testing.T, d time.Duration, url, token, body string) *bufio.Reader {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := (&http.Client{Timeout: d}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = res.Body.Close() })
+	return bufio.NewReader(res.Body)
+}
+
+func TestGate_KnowsTheResponseToItsCall_HoweverTheServerWritesTheID(t *testing.T) {
+	oa := oatest.Start(t, household)
+	crm := startCRM(t)
+	endpoint := startGate(t, oa.APIURL, crm.URL)
+	alice := connect(t, endpoint, "fakecrm", aliceToken)
+	approve(t, oa, "alice-subject", call(t, alice, "contacts.update", map[string]any{"id": "c-1", "email": "dana@example.com"}))
+	crm.HoldStreamsOpen()
+
+	// "a\u0062" and "ab" are the same id.
+	answer, err := io.ReadAll(stream(t, 5*time.Second, endpoint+"/fakecrm/mcp", aliceToken,
+		`{"jsonrpc":"2.0","id":"a\u0062","method":"tools/call","params":{"name":"contacts.update","arguments":{"id":"c-1","email":"dana@example.com"}}}`))
+	if err != nil || !strings.Contains(string(answer), `"text":"done"`) {
+		t.Fatalf("answer %q: %v", answer, err)
+	}
+	waitFor(t, "the Outcome", func() bool { return len(outcomes(oa)) == 1 })
+	if got := outcomes(oa); got[0] != "executed" {
+		t.Fatalf("outcomes = %v", got)
+	}
+}
+
+func TestGate_PassesProgressOnWhileAnApprovedCallRuns(t *testing.T) {
+	oa := oatest.Start(t, household)
+	crm := startCRM(t)
+	endpoint := startGate(t, oa.APIURL, crm.URL)
+	alice := connect(t, endpoint, "fakecrm", aliceToken)
+	approve(t, oa, "alice-subject", call(t, alice, "contacts.update", map[string]any{"id": "c-1", "email": "dana@example.com"}))
+	finish := crm.ReportProgress()
+	defer finish()
+
+	answer := stream(t, 10*time.Second, endpoint+"/fakecrm/mcp", aliceToken,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"contacts.update","arguments":{"id":"c-1","email":"dana@example.com"}}}`)
+	got := make(chan string, 1)
+	go func() {
+		for {
+			line, err := answer.ReadString('\n')
+			if err != nil || strings.HasPrefix(line, "data:") {
+				got <- line
+				return
+			}
+		}
+	}()
+	select {
+	case line := <-got:
+		if !strings.Contains(line, "notifications/progress") {
+			t.Fatalf("first message: %q", line)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no progress reached the client while the call ran")
 	}
 }
