@@ -1,0 +1,18 @@
+# Integrate through open-approval's own MCP Gate, never by patching or bundling another project
+
+open-approval reaches agents' tools through its own MCP Gate: a subcommand of the open-approval binary that sits in front of each privileged MCP server. It speaks MCP to whatever calls the server, such as a Tool Gateway like Open Connector, an agent harness or an MCP client. It lets a `tools/call` through only once an Authorization covers it, and it reports the Outcome. open-approval never patches, embeds, repackages or republishes another project, so nothing about the Gate depends on a Tool Gateway's internals or its release cycle. The Tool Gateway stays exactly as its authors ship it.
+
+Each Runtime reaches the Gate with its own gate token, so Grants stay bound to one Runtime even when a Tool Gateway is in between. A Tool Gateway in front registers the gated server once per Runtime, each registration with that Runtime's token, and gives each of its agent keys only its own registration. The Gate holds the server's credential itself. It enforces approval only for a server that the Gate alone can reach, and the operator docs require that placement.
+
+What this costs, compared with a hook inside the Tool Gateway:
+
+- **The account.** The Gate can't see which provider account a Tool Gateway's connection resolves to. The operator names the account behind each server's credential, and the Invocation reports it unverified. Changing the name invalidates Grants.
+- **The Permission.** It comes from the Gate's configuration, or else from the server's tool annotations, never from the Tool Gateway's own action metadata. Policy floors still decide the effective Permission.
+- **Dispatch.** The Gate knows a call wasn't dispatched only when it never reached the server. Every other failure is an `unknown` Outcome that someone has to settle.
+- **Bypass.** Bypass protection moves from code into deployment, which means network reachability and custody of the server's credential.
+
+## Considered Options
+
+- **A patched Tool Gateway with the approval hook and an adapter, shipped as our own image of it**: this was specified and partly built, then retired. It puts someone else's code, release cycle and licence inside this product. It needs a drift check against every upstream release. It also only ever serves the one gateway it patches.
+- **One approval per MCP connection, with a receipt the agent carries**: there is no per-Runtime token, so any agent that uses the connection shares the approval. That breaks the Runtime isolation of ADR-0003.
+- **A gate per Tool Gateway, written in that gateway's language**: a second language and toolchain in the product, for every gateway. One MCP Gate serves any MCP client.
