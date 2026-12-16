@@ -122,8 +122,15 @@ func Load(path string) (Config, error) {
 		if !isHTTPURL(s.URL) {
 			fail("%s.url must be an http or https URL", key)
 		}
-		if s.CredentialFile != "" {
+		// The gate enforces approval only for a server that needs a
+		// credential only the gate holds.
+		if s.CredentialFile == "" {
+			fail("%s.credential_file is required", key)
+		} else {
 			server.Credential = secret(key+".credential_file", s.CredentialFile)
+		}
+		if s.Account == "" {
+			fail("%s.account is required: it names the account behind the credential", key)
 		}
 		for _, tool := range slices.Sorted(maps.Keys(s.Tools)) {
 			t := s.Tools[tool]

@@ -39,16 +39,12 @@ func (g *Gate) invocation(ctx context.Context, c toolCall) (gen.Invocation, erro
 	if len(action) > 256 || !actionID.MatchString(action) {
 		return gen.Invocation{}, fmt.Errorf("%w: the action id %q isn't one open-approval takes", errLocalRefusal, action)
 	}
-	account := server.Account
-	if account == "" {
-		account = c.server
-	}
 	inv := gen.Invocation{
 		RuntimeId: c.runtime,
 		Connection: gen.Connection{
 			Id:      c.server,
 			Label:   c.server,
-			Account: gen.Account{Id: account, Verified: false},
+			Account: gen.Account{Id: server.Account, Verified: false},
 		},
 		Action: gen.Action{Id: action, Title: truncate(c.tool, 200)},
 	}

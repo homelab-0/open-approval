@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -205,7 +206,7 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		g.handleMessage(w, r, name, server, body, runtime)
 	case http.MethodDelete:
-		g.forward(w, r, server, nil)
+		g.forward(w, r, server, nil, nil)
 	default:
 		// No standalone event stream: the gate relays only answers to requests.
 		w.Header().Set("Allow", "POST, DELETE")
@@ -233,8 +234,9 @@ func (g *Gate) runtime(r *http.Request) (string, bool) {
 var sessionHeaders = []string{"Mcp-Session-Id", "Mcp-Protocol-Version"}
 
 // forward sends the client's request to the server with the gate's
-// credential, and relays the answer as it is.
-func (g *Gate) forward(w http.ResponseWriter, r *http.Request, server Server, body []byte) {
+// credential, and passes its answer back as it is, up to the response to
+// request id; with no id, all of it.
+func (g *Gate) forward(w http.ResponseWriter, r *http.Request, server Server, body []byte, id json.RawMessage) {
 	res, err := g.send(r, server, body)
 	if err != nil {
 		g.log.Warn("gate: MCP server unreachable", "error", err.Error())
@@ -244,7 +246,9 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request, server Server, bo
 	defer res.Body.Close() //nolint:errcheck // a response body
 	relayHeaders(w, res)
 	w.WriteHeader(res.StatusCode)
-	_, _ = io.Copy(flushingWriter{w}, io.LimitReader(res.Body, maxResponseBytes))
+	if _, err := readReply(res, id, flushingWriter{w}); err != nil {
+		g.log.Warn("MCP server's answer cut off", "error", err.Error())
+	}
 }
 
 func (g *Gate) send(r *http.Request, server Server, body []byte) (*http.Response, error) {

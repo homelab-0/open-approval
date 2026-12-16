@@ -77,6 +77,8 @@ func TestGate_RefusesToStartOnABadConfiguration(t *testing.T) {
 			want: "at least one server"},
 		"a server name unfit for a path": {config: strings.Replace(gateConfig, "  fakecrm:", "  fake/crm:", 1), want: `servers."fake/crm"`},
 		"a server without a URL":         {config: strings.Replace(gateConfig, "    url: http://127.0.0.1:1/mcp\n", "", 1), want: "servers.fakecrm.url"},
+		"a server without a credential":  {config: strings.Replace(gateConfig, "    credential_file: {{dir}}/crm-credential\n", "", 1), want: "servers.fakecrm.credential_file is required"},
+		"a server without an account":    {config: strings.Replace(gateConfig, "    account: household-crm\n", "", 1), want: "servers.fakecrm.account is required"},
 		"a missing credential file":      {config: strings.Replace(gateConfig, "{{dir}}/crm-credential", "{{dir}}/nope", 1), want: "servers.fakecrm.credential_file"},
 		"an unknown Permission":          {config: strings.Replace(gateConfig, "permission: write", "permission: admin", 1), want: "servers.fakecrm.tools.contacts.update.permission"},
 		"a preview that isn't a pointer": {config: strings.Replace(gateConfig, "[/email]", "[email]", 1), want: "servers.fakecrm.tools.contacts.update.preview"},

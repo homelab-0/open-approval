@@ -179,9 +179,10 @@ func (b *breaker) open() bool {
 func (b *breaker) failed() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// The count carries on past the threshold, so once open, the first call
+	// that fails after it reopens opens it again.
 	b.failures++
 	if b.failures >= b.threshold {
-		b.failures = 0
 		b.openUntil = b.clock.Now().Add(b.openFor)
 	}
 }

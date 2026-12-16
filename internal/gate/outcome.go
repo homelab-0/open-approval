@@ -1,13 +1,10 @@
 package gate
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"mime"
 	"net"
 	"net/http"
 	"time"
@@ -36,15 +33,16 @@ func (g *Gate) dispatch(w http.ResponseWriter, r *http.Request, server Server, b
 		return unknown
 	}
 	defer res.Body.Close() //nolint:errcheck // a response body
-	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
-	if err != nil || len(data) > maxResponseBytes {
+	var reply bytes.Buffer
+	msg, err := readReply(res, id, &reply)
+	if err != nil {
 		http.Error(w, "the MCP server's answer was cut off or too large", http.StatusBadGateway)
 		return unknown
 	}
 	relayHeaders(w, res)
 	w.WriteHeader(res.StatusCode)
-	_, _ = w.Write(data)
-	if res.StatusCode == http.StatusOK && succeeded(res.Header.Get("Content-Type"), data, id) {
+	_, _ = w.Write(reply.Bytes())
+	if res.StatusCode == http.StatusOK && succeeded(msg) {
 		return executed
 	}
 	return unknown
@@ -56,54 +54,14 @@ func neverSent(err error) bool {
 	return errors.As(err, &op) && op.Op == "dial"
 }
 
-// succeeded reports whether the server answered call id with a result that isn't an error.
-func succeeded(contentType string, data []byte, id json.RawMessage) bool {
-	body, ok := responseFor(contentType, data, id)
-	if !ok {
-		return false
-	}
+// succeeded reports whether msg, the server's response, is a result that isn't an error.
+func succeeded(msg []byte) bool {
 	var res struct {
 		Result *struct {
 			IsError bool `json:"isError"`
 		} `json:"result"`
 	}
-	return json.Unmarshal(body, &res) == nil && res.Result != nil && !res.Result.IsError
-}
-
-// responseFor finds the server's answer to request id, in a JSON body or an
-// event stream, which may carry notifications and requests before it.
-func responseFor(contentType string, data []byte, id json.RawMessage) ([]byte, bool) {
-	media, _, _ := mime.ParseMediaType(contentType)
-	if media != "text/event-stream" {
-		return data, answers(data, id)
-	}
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64<<10), maxResponseBytes)
-	var event [][]byte
-	for sc.Scan() {
-		line := sc.Bytes()
-		if d, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-			event = append(event, bytes.TrimPrefix(d, []byte(" ")))
-			continue
-		}
-		if len(bytes.TrimSpace(line)) == 0 && len(event) > 0 {
-			if msg := bytes.Join(event, []byte("\n")); answers(msg, id) {
-				return msg, true
-			}
-			event = nil
-		}
-	}
-	msg := bytes.Join(event, []byte("\n"))
-	return msg, len(event) > 0 && answers(msg, id)
-}
-
-// answers reports whether msg is a JSON-RPC response to request id.
-func answers(msg []byte, id json.RawMessage) bool {
-	var res struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
-	}
-	return json.Unmarshal(msg, &res) == nil && res.Method == "" && bytes.Equal(res.ID, id)
+	return msg != nil && json.Unmarshal(msg, &res) == nil && res.Result != nil && !res.Result.IsError
 }
 
 // reportBackoff is the wait before report attempt n: doubling from 1 s, up to 30 s.

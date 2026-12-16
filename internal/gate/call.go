@@ -52,8 +52,10 @@ func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, name string
 		writeError(w, msg.ID, invalidRequest, "the gate takes only JSON-RPC 2.0 requests and notifications")
 	case msg.Method == "tools/call" && request:
 		g.handleToolCall(w, r, msg, name, body, runtime)
-	case passThrough[msg.Method] && request, strings.HasPrefix(msg.Method, "notifications/") && !request:
-		g.forward(w, r, server, body)
+	case passThrough[msg.Method] && request:
+		g.forward(w, r, server, body, msg.ID)
+	case strings.HasPrefix(msg.Method, "notifications/") && !request:
+		g.forward(w, r, server, body, nil)
 	default:
 		writeError(w, msg.ID, methodNotFound, msg.Method+" isn't available through the gate")
 	}

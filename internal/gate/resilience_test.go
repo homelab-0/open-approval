@@ -278,4 +278,16 @@ func TestGate_OnTheStub_FailsFastFor10sAfter5CallsInARowFail(t *testing.T) {
 	if got := api.authorizations(); !slices.Contains(got[asked:], got[len(got)-1]) || len(got) != asked+1 {
 		t.Fatalf("after 10 s the gate didn't ask again: %d calls", len(got)-asked)
 	}
+
+	// Once it has opened, one more failure after the 10 s opens it again.
+	fail(5)
+	fake.Advance(10 * time.Second)
+	fail(1)
+	asked = len(api.authorizations())
+	if code, _, _ := refusal(t, call(t, alice, "contacts.update", update)); code != "approval_unavailable" {
+		t.Fatalf("code = %s", code)
+	}
+	if got := len(api.authorizations()); got != asked {
+		t.Fatalf("a failure after the 10 s didn't open the breaker again")
+	}
 }

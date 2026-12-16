@@ -64,6 +64,8 @@ type crm struct {
 	changes []string
 	auth    []string
 	methods []string
+	// holdOpen answers tools/call itself, on an event stream it then keeps open.
+	holdOpen bool
 }
 
 func startCRM(t *testing.T) *crm {
@@ -103,15 +105,27 @@ func startCRM(t *testing.T) *crm {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		var msg struct {
-			Method string `json:"method"`
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
 		}
 		_ = json.Unmarshal(body, &msg)
+		if r.Method != http.MethodPost {
+			msg.Method = r.Method
+		}
 		c.mu.Lock()
 		c.auth = append(c.auth, r.Header.Get("Authorization"))
 		c.methods = append(c.methods, msg.Method)
+		holdOpen := c.holdOpen
 		c.mu.Unlock()
 		if r.Header.Get("Authorization") != "Bearer "+crmSecret {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if holdOpen && msg.Method == "tools/call" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}\n\n", msg.ID)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
 			return
 		}
 		handler.ServeHTTP(w, r)
@@ -120,6 +134,14 @@ func startCRM(t *testing.T) *crm {
 	c.URL = srv.URL + "/mcp"
 	c.Stop = srv.Close
 	return c
+}
+
+// HoldStreamsOpen makes the CRM answer each tool call on an event stream
+// that it never closes, as a server may.
+func (c *crm) HoldStreamsOpen() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.holdOpen = true
 }
 
 func (c *crm) Auth() []string {
@@ -366,8 +388,9 @@ func TestGate_DeclaresEachToolsPermission_FromItsConfigurationElseTheServersAnno
 	if code, _, text := refusal(t, call(t, alice, "contacts.list", nil)); code != "approval_pending" {
 		t.Fatalf("a read: %s %s", code, text)
 	}
+	// With no level declared, open-approval counts a tool as destructive.
 	if code, _, text := refusal(t, call(t, alice, "contacts.update", map[string]any{"id": "c-1", "email": "x@example.com"})); code != "not_permitted" {
-		t.Fatalf("a tool with no annotations counts as destructive: %s %s", code, text)
+		t.Fatalf("a tool with no annotations: %s %s", code, text)
 	}
 
 	// The operator's word wins over the server's.
@@ -398,7 +421,7 @@ func rawPost(t *testing.T, url, token, body string) (int, string) {
 	return res.StatusCode, string(data)
 }
 
-func TestGate_RefusesUnknownCallersAndEverythingButDiscoveryAndToolCalls(t *testing.T) {
+func TestGate_RefusesRequestsWithoutAKnownGateToken_AndEverythingButDiscoveryAndToolCalls(t *testing.T) {
 	oa := oatest.Start(t, household)
 	crm := startCRM(t)
 	endpoint := startGate(t, oa.APIURL, crm.URL) + "/fakecrm/mcp"
@@ -557,6 +580,67 @@ func TestGate_ReportsAWriteThatNeverReachedTheServerAsNotExecuted(t *testing.T) 
 
 	waitFor(t, "the Outcome", func() bool { return len(outcomes(oa)) == 1 })
 	if got := outcomes(oa); got[0] != "not-executed" {
+		t.Fatalf("outcomes = %v", got)
+	}
+}
+
+func TestGate_AsksAgainForACallWhoseArgumentsChanged(t *testing.T) {
+	oa := oatest.Start(t, household)
+	crm := startCRM(t)
+	alice := connect(t, startGate(t, oa.APIURL, crm.URL), "fakecrm", aliceToken)
+	approved := map[string]any{"id": "c-1", "email": "dana@example.com"}
+	approve(t, oa, "alice-subject", call(t, alice, "contacts.update", approved))
+
+	for _, changed := range []map[string]any{
+		{"id": "c-1", "email": "mallory@example.com"},
+		{"id": "c-2", "email": "dana@example.com"},
+		{"id": "c-1", "email": "dana@example.com", "notify": true},
+	} {
+		if code, _, text := refusal(t, call(t, alice, "contacts.update", changed)); code != "approval_pending" {
+			t.Fatalf("%v: %s %s", changed, code, text)
+		}
+	}
+	// The same arguments in another order are the same call.
+	if res := call(t, alice, "contacts.update", map[string]any{"email": "dana@example.com", "id": "c-1"}); res.IsError {
+		t.Fatalf("the approved call: %+v", res.Content)
+	}
+	if got := crm.Changes(); !slices.Equal(got, []string{"c-1 email=dana@example.com"}) {
+		t.Fatalf("changes = %v", got)
+	}
+}
+
+func TestGate_EndsTheSessionAtTheServerWhenTheClientDoes(t *testing.T) {
+	oa := oatest.Start(t, household)
+	crm := startCRM(t)
+	alice := connect(t, startGate(t, oa.APIURL, crm.URL), "fakecrm", aliceToken)
+	if _, err := alice.ListTools(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := alice.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(crm.Methods(), http.MethodDelete) {
+		t.Fatalf("the CRM saw %v, no DELETE", crm.Methods())
+	}
+}
+
+func TestGate_AnswersAToolCallOnceItsResponseArrives_EvenIfTheStreamStaysOpen(t *testing.T) {
+	oa := oatest.Start(t, household)
+	crm := startCRM(t)
+	alice := connect(t, startGate(t, oa.APIURL, crm.URL), "fakecrm", aliceToken)
+	update := map[string]any{"id": "c-1", "email": "dana@example.com"}
+	approve(t, oa, "alice-subject", call(t, alice, "contacts.update", update))
+	crm.HoldStreamsOpen()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := alice.CallTool(ctx, &mcp.CallToolParams{Name: "contacts.update", Arguments: update})
+	if err != nil || res.IsError {
+		t.Fatalf("the call: %v %+v", err, res)
+	}
+	waitFor(t, "the Outcome", func() bool { return len(outcomes(oa)) == 1 })
+	if got := outcomes(oa); got[0] != "executed" {
 		t.Fatalf("outcomes = %v", got)
 	}
 }

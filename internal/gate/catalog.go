@@ -26,20 +26,22 @@ const (
 type toolInfo struct {
 	Description string `json:"description"`
 	Annotations *struct {
-		ReadOnlyHint    bool  `json:"readOnlyHint"`
+		ReadOnlyHint    *bool `json:"readOnlyHint"`
 		DestructiveHint *bool `json:"destructiveHint"`
 	} `json:"annotations"`
 }
 
-// permission is the level the server's annotations imply. By MCP's
-// defaults, a tool that says nothing is destructive.
+// permission is the level the server's annotations imply, filling in MCP's
+// default for the hint left out. With neither hint the tool declares none,
+// and open-approval counts it as destructive.
 func (t toolInfo) permission() string {
+	a := t.Annotations
 	switch {
-	case t.Annotations == nil:
-		return "destructive"
-	case t.Annotations.ReadOnlyHint:
+	case a == nil || (a.ReadOnlyHint == nil && a.DestructiveHint == nil):
+		return ""
+	case a.ReadOnlyHint != nil && *a.ReadOnlyHint:
 		return "read"
-	case t.Annotations.DestructiveHint != nil && !*t.Annotations.DestructiveHint:
+	case a.DestructiveHint != nil && !*a.DestructiveHint:
 		return "write"
 	default:
 		return "destructive"
@@ -167,13 +169,12 @@ func (s *mcpSession) request(ctx context.Context, method string, params any, res
 	if id := res.Header.Get("Mcp-Session-Id"); id != "" {
 		s.id = id
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
-	if err != nil || len(data) > maxResponseBytes {
-		return fmt.Errorf("%s: answer cut off or too large", method)
-	}
 	id, _ := json.Marshal(s.next)
-	body, ok := responseFor(res.Header.Get("Content-Type"), data, id)
-	if !ok {
+	body, err := readReply(res, id, io.Discard)
+	if err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	if body == nil {
 		return fmt.Errorf("%s: no answer", method)
 	}
 	var msg struct {
