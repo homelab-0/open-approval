@@ -1,6 +1,6 @@
 # Integrate through open-approval's own MCP Gate, never by patching or bundling another project
 
-Status: accepted. The MCP Gate is still to be built (#57); until it lands, the Open Connector patch series and adapter remain in the repository, retired and unused, and #57 removes them.
+Status: accepted. The MCP Gate is `open-approval gate` (#57); the Open Connector patch series and adapter it replaced are removed.
 
 open-approval reaches agents' tools through its own MCP Gate: a subcommand of the open-approval binary that sits in front of each privileged MCP server. It speaks MCP to whatever calls the server, such as a Tool Gateway like Open Connector, an agent harness or an MCP client. It lets a `tools/call` through only once an Authorization covers it, and it reports the Outcome. open-approval never patches, embeds, repackages or republishes another project, so nothing about the Gate depends on a Tool Gateway's internals or its release cycle. The Tool Gateway stays exactly as its authors ship it.
 

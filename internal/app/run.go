@@ -23,6 +23,7 @@ const usage = `Usage: open-approval <command>
 
 Commands:
   serve            Run the service (inbox, Integration API and metrics listeners).
+  gate             Run the MCP Gate in front of the MCP servers named in OA_GATE_CONFIG.
   migrate          Apply pending database migrations, then exit.
   token generate   Print a new Integration token and the SHA-256 hash to put in Policy.
   audit verify [--anchors FILE]
@@ -33,12 +34,14 @@ Commands:
 Configuration is read from OA_* environment variables.
 `
 
-// Run runs one command and returns the process exit code. serve runs until
-// ctx is cancelled.
+// Run runs one command and returns the process exit code. serve and gate run
+// until ctx is cancelled.
 func Run(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch {
 	case len(args) == 1 && args[0] == "serve":
 		return serve(ctx, getenv, stdout, stderr)
+	case len(args) == 1 && args[0] == "gate":
+		return runGate(ctx, getenv, stderr)
 	case len(args) == 1 && args[0] == "migrate":
 		return migrate(ctx, getenv, stderr)
 	case len(args) == 2 && args[0] == "token" && args[1] == "generate":
