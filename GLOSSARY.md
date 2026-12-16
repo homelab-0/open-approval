@@ -15,8 +15,12 @@ An authenticated service client that asks for and checks permission on behalf of
 _Avoid_: Client app, connector, plugin
 
 **Tool Gateway**:
-An **Integration** that dispatches tool calls to providers and enforces **Authorizations** before it does; Open Connector is one.
+Software that dispatches agents' tool calls to providers, such as Open Connector. It either calls the Integration API itself, as an **Integration**, or reaches privileged MCP servers through the **MCP Gate**, unmodified.
 _Avoid_: Gateway (alone), proxy, the approval gateway
+
+**MCP Gate**:
+open-approval's own **Integration** in front of privileged MCP servers: it lets a tool call through to a server only once an **Authorization** covers it, and knows each **Runtime** by its gate token.
+_Avoid_: Proxy, relay, wrapper, approval gateway
 
 **Person**:
 A human known to a **Tenant**, identified by a verified identity-provider issuer and subject.
