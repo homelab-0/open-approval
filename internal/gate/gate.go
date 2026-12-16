@@ -5,7 +5,6 @@
 package gate
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -60,7 +59,7 @@ type Tool struct {
 	Preview []string
 }
 
-// Runtime is an agent the gate knows by its gate token.
+// Runtime is a Runtime as the gate knows it: by its gate token.
 type Runtime struct {
 	// TokenSHA256 holds the hex SHA-256 of the Runtime's gate token; two at once allow rotation.
 	TokenSHA256 []string
@@ -82,8 +81,7 @@ type Options struct {
 // Gate is an http.Handler serving each server at /<server>/mcp.
 type Gate struct {
 	service  *service
-	servers  map[string]Server
-	catalogs map[string]*catalog
+	servers  map[string]*mcpServer
 	runtimes []runtimeToken
 	upstream *http.Client
 	log      *slog.Logger
@@ -129,7 +127,6 @@ func New(cfg Config, opts Options) (*Gate, error) {
 				DialContext: (&net.Dialer{Timeout: connectTimeout}).DialContext,
 			}},
 		},
-		servers: cfg.Servers,
 		upstream: &http.Client{
 			Transport: &http.Transport{Proxy: nil, ForceAttemptHTTP2: true},
 			// A redirect could take the gate's credential elsewhere.
@@ -159,9 +156,9 @@ func New(cfg Config, opts Options) (*Gate, error) {
 		}
 	}
 	g.closing, g.close = context.WithCancel(context.Background())
-	g.catalogs = map[string]*catalog{}
-	for name := range cfg.Servers {
-		g.catalogs[name] = &catalog{}
+	g.servers = map[string]*mcpServer{}
+	for name, server := range cfg.Servers {
+		g.servers[name] = &mcpServer{name: name, Server: server}
 	}
 	for id, rt := range cfg.Runtimes {
 		for _, h := range rt.TokenSHA256 {
@@ -204,11 +201,11 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "the request is too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		g.handleMessage(w, r, name, server, body, runtime)
+		g.handleMessage(w, r, server, body, runtime)
 	case http.MethodDelete:
 		g.forward(w, r, server, nil, nil)
 	default:
-		// No standalone event stream: the gate relays only answers to requests.
+		// No standalone event stream: the gate passes back only answers to requests.
 		w.Header().Set("Allow", "POST, DELETE")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -236,41 +233,26 @@ var sessionHeaders = []string{"Mcp-Session-Id", "Mcp-Protocol-Version"}
 // forward sends the client's request to the server with the gate's
 // credential, and passes its answer back as it is, up to the response to
 // request id; with no id, all of it.
-func (g *Gate) forward(w http.ResponseWriter, r *http.Request, server Server, body []byte, id json.RawMessage) {
+func (g *Gate) forward(w http.ResponseWriter, r *http.Request, server *mcpServer, body []byte, id json.RawMessage) {
 	res, err := g.send(r, server, body)
 	if err != nil {
-		g.log.Warn("gate: MCP server unreachable", "error", err.Error())
+		g.log.Warn("MCP server unreachable", "error", err.Error())
 		http.Error(w, "the MCP server is unavailable", http.StatusBadGateway)
 		return
 	}
 	defer res.Body.Close() //nolint:errcheck // a response body
-	relayHeaders(w, res)
+	copyReplyHeaders(w, res)
 	w.WriteHeader(res.StatusCode)
 	if _, err := readReply(res, id, flushingWriter{w}); err != nil {
 		g.log.Warn("MCP server's answer cut off", "error", err.Error())
 	}
 }
 
-func (g *Gate) send(r *http.Request, server Server, body []byte) (*http.Response, error) {
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, server.URL, reader)
+// send passes the client's request to the server.
+func (g *Gate) send(r *http.Request, server *mcpServer, body []byte) (*http.Response, error) {
+	req, err := server.newRequest(r.Context(), r.Method, body, r.Header)
 	if err != nil {
 		return nil, err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	for _, h := range sessionHeaders {
-		if v := r.Header.Get(h); v != "" {
-			req.Header.Set(h, v)
-		}
-	}
-	if server.Credential != "" {
-		req.Header.Set("Authorization", "Bearer "+server.Credential)
 	}
 	res, err := g.upstream.Do(req) //nolint:gosec // the operator configures each server's URL
 	if err != nil {
@@ -279,7 +261,7 @@ func (g *Gate) send(r *http.Request, server Server, body []byte) (*http.Response
 	return res, nil
 }
 
-func relayHeaders(w http.ResponseWriter, res *http.Response) {
+func copyReplyHeaders(w http.ResponseWriter, res *http.Response) {
 	for _, h := range append([]string{"Content-Type"}, sessionHeaders...) {
 		if v := res.Header.Get(h); v != "" {
 			w.Header().Set(h, v)

@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/clock"
 )
@@ -43,12 +45,12 @@ type apiResponse struct {
 
 // notPermittedCodes are refusals the agent can't change by asking again.
 var notPermittedCodes = map[gen.ProblemCode]bool{
-	"no_matching_rule":     true,
-	"denied_by_rule":       true,
-	"no_eligible_reviewer": true,
-	"unknown_runtime":      true,
-	"runtime_disabled":     true,
-	"too_many_pending":     true,
+	gen.NoMatchingRule:     true,
+	gen.DeniedByRule:       true,
+	gen.NoEligibleReviewer: true,
+	gen.UnknownRuntime:     true,
+	gen.RuntimeDisabled:    true,
+	gen.TooManyPending:     true,
 }
 
 // errBreakerOpen is a call refused at once because open-approval kept failing.
@@ -61,7 +63,7 @@ func (s *service) authorize(ctx context.Context, inv gen.Invocation, key string)
 	if s.breaker.open() {
 		return answer{}, errBreakerOpen
 	}
-	caller := ctx
+	client := ctx
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(s.wait)*time.Second+s.allowance)
 	defer cancel()
 	path := "/v1/authorizations?wait=" + strconv.Itoa(s.wait)
@@ -70,8 +72,8 @@ func (s *service) authorize(ctx context.Context, inv gen.Invocation, key string)
 	if (err != nil && ctx.Err() == nil) || (err == nil && res.status == http.StatusServiceUnavailable) {
 		res, err = s.post(ctx, path, key, body)
 	}
-	if caller.Err() != nil {
-		return answer{}, caller.Err() // the caller went away: no fault of open-approval's
+	if client.Err() != nil {
+		return answer{}, client.Err() // the client went away: no fault of open-approval's
 	}
 	if err != nil || res.status >= 500 {
 		s.breaker.failed()
@@ -89,7 +91,7 @@ func (s *service) authorize(ctx context.Context, inv gen.Invocation, key string)
 func readAnswer(res apiResponse) (answer, error) {
 	if res.status == http.StatusOK {
 		var a gen.Authorization
-		if err := json.Unmarshal(res.body, &a); err != nil || a.Grant.Id.String() == "00000000-0000-0000-0000-000000000000" {
+		if err := json.Unmarshal(res.body, &a); err != nil || a.Grant.Id == uuid.Nil {
 			return answer{}, fmt.Errorf("malformed Authorization")
 		}
 		return answer{authorization: &a}, nil
@@ -99,14 +101,14 @@ func readAnswer(res apiResponse) (answer, error) {
 		return answer{}, fmt.Errorf("answered %d without a problem", res.status)
 	}
 	switch p.Code {
-	case "approval_pending":
+	case gen.ApprovalPending:
 		if p.ApprovalRequest == nil {
 			return answer{refusal: approvalPending("", "")}, nil
 		}
 		return answer{refusal: approvalPending(p.ApprovalRequest.Url, stamp(&p.ApprovalRequest.ExpiresAt))}, nil
-	case "approval_denied":
+	case gen.ApprovalDenied:
 		return answer{refusal: approvalDenied(stamp(p.DeniedUntil))}, nil
-	case "outcome_unsettled":
+	case gen.OutcomeUnsettled:
 		return answer{refusal: outcomeUnsettled(deref(p.SettleUrl))}, nil
 	}
 	if notPermittedCodes[p.Code] {

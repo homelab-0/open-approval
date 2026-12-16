@@ -27,30 +27,30 @@ var errLocalRefusal = errors.New("refused by the gate")
 // toolCall is one `tools/call` as the gate saw it.
 type toolCall struct {
 	runtime   string
-	server    string
+	server    *mcpServer
 	tool      string
 	arguments json.RawMessage
 }
 
 // invocation is the Invocation open-approval is asked to authorize for call.
 func (g *Gate) invocation(ctx context.Context, c toolCall) (gen.Invocation, error) {
-	server := g.servers[c.server]
-	action := c.server + "." + c.tool
+	server := c.server
+	action := server.name + "." + c.tool
 	if len(action) > 256 || !actionID.MatchString(action) {
 		return gen.Invocation{}, fmt.Errorf("%w: the action id %q isn't one open-approval takes", errLocalRefusal, action)
 	}
 	inv := gen.Invocation{
 		RuntimeId: c.runtime,
 		Connection: gen.Connection{
-			Id:      c.server,
-			Label:   c.server,
+			Id:      server.name,
+			Label:   server.name,
 			Account: gen.Account{Id: server.Account, Verified: false},
 		},
 		Action: gen.Action{Id: action, Title: truncate(c.tool, 200)},
 	}
 	// The operator's word on a tool wins over the server's.
 	permission := server.Tools[c.tool].Permission
-	if info, ok := g.tool(ctx, c.server, server, c.tool); ok {
+	if info, ok := g.tool(ctx, server, c.tool); ok {
 		if permission == "" {
 			permission = info.permission()
 		}

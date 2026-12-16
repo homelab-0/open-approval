@@ -48,6 +48,39 @@ func (t toolInfo) permission() string {
 	}
 }
 
+// mcpServer is one server behind the gate, with the tools it last listed.
+type mcpServer struct {
+	Server
+	name    string
+	catalog catalog
+}
+
+// newRequest is a request to the server with the gate's credential,
+// carrying the MCP session headers found in session.
+func (s *mcpServer) newRequest(ctx context.Context, method string, body []byte, session http.Header) (*http.Request, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, s.URL, reader)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if s.Credential != "" {
+		req.Header.Set("Authorization", "Bearer "+s.Credential)
+	}
+	for _, h := range sessionHeaders {
+		if v := session.Get(h); v != "" {
+			req.Header.Set(h, v)
+		}
+	}
+	return req, nil
+}
+
 // catalog is the latest tools/list the gate read from one server itself.
 type catalog struct {
 	mu      sync.Mutex
@@ -59,8 +92,8 @@ type catalog struct {
 
 // tool is what the server said about a tool, reading its list again if it
 // is stale, or if the tool is missing and the last try isn't recent.
-func (g *Gate) tool(ctx context.Context, name string, server Server, tool string) (toolInfo, bool) {
-	c := g.catalogs[name]
+func (g *Gate) tool(ctx context.Context, server *mcpServer, tool string) (toolInfo, bool) {
+	c := &server.catalog
 	c.mu.Lock()
 	info, ok := c.tools[tool]
 	now := g.clock.Now()
@@ -70,7 +103,7 @@ func (g *Gate) tool(ctx context.Context, name string, server Server, tool string
 	if !stale && !retry {
 		return info, ok
 	}
-	g.refresh(ctx, name, server)
+	g.refresh(ctx, server)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	info, ok = c.tools[tool]
@@ -78,15 +111,15 @@ func (g *Gate) tool(ctx context.Context, name string, server Server, tool string
 }
 
 // refresh reads the server's tools, one read at a time.
-func (g *Gate) refresh(ctx context.Context, name string, server Server) {
-	c := g.catalogs[name]
+func (g *Gate) refresh(ctx context.Context, server *mcpServer) {
+	c := &server.catalog
 	c.reading.Lock()
 	defer c.reading.Unlock()
 	c.mu.Lock()
 	fresh := g.clock.Now().Sub(c.tried) < time.Second
 	c.mu.Unlock()
 	if fresh {
-		return // another caller just read it
+		return // another call just read it
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -95,14 +128,14 @@ func (g *Gate) refresh(ctx context.Context, name string, server Server) {
 	defer c.mu.Unlock()
 	c.tried = g.clock.Now()
 	if err != nil {
-		g.log.Warn("gate: couldn't read the server's tools", "server", name, "error", err.Error())
+		g.log.Warn("couldn't read the server's tools", "server", server.name, "error", err.Error())
 		return
 	}
 	c.tools, c.readAt = tools, c.tried
 }
 
 // listTools opens its own MCP session with the server and reads every page of tools/list.
-func (g *Gate) listTools(ctx context.Context, server Server) (map[string]toolInfo, error) {
+func (g *Gate) listTools(ctx context.Context, server *mcpServer) (map[string]toolInfo, error) {
 	s := &mcpSession{gate: g, server: server}
 	var init struct {
 		ProtocolVersion string `json:"protocolVersion"`
@@ -150,7 +183,7 @@ func (g *Gate) listTools(ctx context.Context, server Server) (map[string]toolInf
 // mcpSession is the gate's own session with a server.
 type mcpSession struct {
 	gate    *Gate
-	server  Server
+	server  *mcpServer
 	id      string
 	version string
 	next    int
@@ -233,30 +266,31 @@ func (s *mcpSession) post(ctx context.Context, msg any) (*http.Response, error) 
 }
 
 func (s *mcpSession) newRequest(ctx context.Context, method string, body []byte) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, method, s.server.URL, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	if s.server.Credential != "" {
-		req.Header.Set("Authorization", "Bearer "+s.server.Credential)
-	}
+	session := http.Header{}
 	if s.id != "" {
-		req.Header.Set("Mcp-Session-Id", s.id)
+		session.Set("Mcp-Session-Id", s.id)
 	}
 	if s.version != "" {
-		req.Header.Set("Mcp-Protocol-Version", s.version)
+		session.Set("Mcp-Protocol-Version", s.version)
 	}
-	return req, nil
+	return s.server.newRequest(ctx, method, body, session)
 }
 
-// ReadCatalogs reads each server's tools now, as the gate does at start, so
-// the first call needn't wait for it.
-func (g *Gate) ReadCatalogs(ctx context.Context) {
-	var wg sync.WaitGroup
-	for name, server := range g.servers {
-		wg.Go(func() { g.refresh(ctx, name, server) })
+// KeepCatalogs reads each server's tools at once, then every 5 minutes
+// until ctx ends, so calls seldom wait for a read.
+func (g *Gate) KeepCatalogs(ctx context.Context) {
+	tick := time.NewTicker(catalogRefresh)
+	defer tick.Stop()
+	for {
+		var wg sync.WaitGroup
+		for _, server := range g.servers {
+			wg.Go(func() { g.refresh(ctx, server) })
+		}
+		wg.Wait()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
 	}
-	wg.Wait()
 }

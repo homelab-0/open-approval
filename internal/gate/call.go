@@ -35,7 +35,7 @@ const (
 
 // handleMessage passes discovery and notifications through, gates
 // `tools/call`, and refuses everything else.
-func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, name string, server Server, body []byte, runtime string) {
+func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, server *mcpServer, body []byte, runtime string) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) > 0 && trimmed[0] == '[' {
 		writeError(w, nil, invalidRequest, "the gate doesn't accept batches")
@@ -51,7 +51,7 @@ func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, name string
 	case msg.JSONRPC != "2.0" || msg.Method == "":
 		writeError(w, msg.ID, invalidRequest, "the gate takes only JSON-RPC 2.0 requests and notifications")
 	case msg.Method == "tools/call" && request:
-		g.handleToolCall(w, r, msg, name, body, runtime)
+		g.handleToolCall(w, r, msg, server, body, runtime)
 	case passThrough[msg.Method] && request:
 		g.forward(w, r, server, body, msg.ID)
 	case strings.HasPrefix(msg.Method, "notifications/") && !request:
@@ -67,7 +67,7 @@ func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, name string
 const refusalMeta = "open-approval/refusal"
 
 // handleToolCall lets a `tools/call` through only once open-approval authorizes it.
-func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg message, name string, body []byte, runtime string) {
+func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg message, server *mcpServer, body []byte, runtime string) {
 	var params callParams
 	if err := json.Unmarshal(msg.Params, &params); err != nil || params.Name == "" {
 		writeError(w, msg.ID, invalidParams, "tools/call needs a tool name")
@@ -77,10 +77,10 @@ func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg messag
 	if len(bytes.TrimSpace(args)) == 0 || bytes.Equal(bytes.TrimSpace(args), []byte("null")) {
 		args = json.RawMessage(`{}`)
 	}
-	c := toolCall{runtime: runtime, server: name, tool: params.Name, arguments: args}
+	c := toolCall{runtime: runtime, server: server, tool: params.Name, arguments: args}
 	inv, err := g.invocation(r.Context(), c)
 	if err != nil {
-		g.log.Warn("gate: call refused", "runtime", runtime, "server", name, "tool", params.Name, "reason", err.Error())
+		g.log.Warn("call refused", "runtime", runtime, "server", server.name, "tool", params.Name, "reason", err.Error())
 		writeRefusal(w, msg.ID, notPermitted)
 		return
 	}
@@ -88,10 +88,10 @@ func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg messag
 	ans, err := g.service.authorize(r.Context(), inv, key)
 	if err != nil {
 		if r.Context().Err() != nil {
-			return // the caller went away
+			return // the client went away
 		}
 		g.unavailable.Inc()
-		g.log.Warn("gate: approval unavailable", "runtime", runtime, "action", inv.Action.Id, "reason", err.Error())
+		g.log.Warn("approval unavailable", "runtime", runtime, "action", inv.Action.Id, "reason", err.Error())
 		writeRefusal(w, msg.ID, approvalUnavailable)
 		return
 	}
@@ -99,7 +99,7 @@ func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg messag
 		writeRefusal(w, msg.ID, ans.refusal)
 		return
 	}
-	outcome := g.dispatch(w, r, g.servers[name], body, msg.ID)
+	outcome := g.dispatch(w, r, server, body, msg.ID)
 	if ans.authorization.OutcomeDueBy != nil {
 		g.reporting.Add(1)
 		go g.report(ans.authorization, key, outcome)

@@ -229,7 +229,7 @@ func TestGate_StaysReadyThroughAnOpenApprovalOutage_ButCountsAndLogsIt(t *testin
 	if !strings.Contains(metrics, "open_approval_gate_approval_unavailable_total 1\n") {
 		t.Fatalf("no outage in the metrics:\n%s", metrics)
 	}
-	if !strings.Contains(logs.String(), `"msg":"gate: approval unavailable"`) {
+	if !strings.Contains(logs.String(), `"msg":"approval unavailable"`) {
 		t.Fatalf("no outage in the log:\n%s", logs)
 	}
 }

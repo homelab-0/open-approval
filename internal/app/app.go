@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -190,36 +189,14 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		return nil, err
 	}
 
-	handlers := []struct {
-		name, addr string
-		h          http.Handler
-	}{
+	// Long-polls wait up to 50 s.
+	s.listeners, s.servers, err = listen(log, 75*time.Second, []listener{
 		{"inbox", cfg.InboxAddr, httpx.Wrap(inboxHandler, "inbox", log, metrics)},
 		{"api", cfg.APIAddr, httpx.Wrap(apiHandler, "api", log, metrics)},
 		{"metrics", cfg.MetricsAddr, operations(promhttp.HandlerFor(reg, promhttp.HandlerOpts{}), pool, policies)},
-	}
-	for _, h := range handlers {
-		ln, err := net.Listen("tcp", h.addr)
-		if err != nil {
-			return nil, fmt.Errorf("listen %s on %s: %w", h.name, h.addr, err)
-		}
-		s.listeners[h.name] = ln
-		srv := &http.Server{
-			Handler:           h.h,
-			ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout:       30 * time.Second,
-			// Long-polls wait up to 50 s.
-			WriteTimeout: 75 * time.Second,
-			IdleTimeout:  120 * time.Second,
-			ErrorLog:     slog.NewLogLogger(log.Handler(), slog.LevelWarn),
-		}
-		s.servers = append(s.servers, srv)
-		go func(name string) {
-			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Error("listener stopped", "listener", name, "error", err.Error())
-			}
-		}(h.name)
-		log.Info("listening", "listener", h.name, "addr", ln.Addr().String())
+	})
+	if err != nil {
+		return nil, err
 	}
 	ok = true
 	return s, nil
@@ -239,15 +216,10 @@ func (s *Server) MetricsAddr() string { return s.listeners["metrics"].Addr().Str
 // which cancels their contexts and so returns their database connections
 // before the pool closes.
 func (s *Server) Shutdown(ctx context.Context) error {
-	var errs []error
-	for _, srv := range s.servers {
-		if err := srv.Shutdown(ctx); err != nil {
-			errs = append(errs, err, srv.Close())
-		}
-	}
+	err := shutdown(ctx, s.servers)
 	s.stopBackground()
 	s.pool.Close()
-	return errors.Join(errs...)
+	return err
 }
 
 func (s *Server) close() {

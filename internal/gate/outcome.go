@@ -12,40 +12,33 @@ import (
 	"github.com/homelab-0/open-approval/internal/api/gen"
 )
 
-// What a forwarded call's Outcome can be.
-const (
-	executed    = "executed"
-	notExecuted = "not-executed"
-	unknown     = "unknown"
-)
-
-// dispatch forwards an authorized call, relays the server's answer as it
+// dispatch forwards an authorized call, passes the server's answer back as it
 // is, and says what happened. Only a call that never reached the server is
 // not-executed: a tool that fails may still have written part of its work.
-func (g *Gate) dispatch(w http.ResponseWriter, r *http.Request, server Server, body []byte, id json.RawMessage) string {
+func (g *Gate) dispatch(w http.ResponseWriter, r *http.Request, server *mcpServer, body []byte, id json.RawMessage) gen.ReportedOutcome {
 	res, err := g.send(r, server, body)
 	if err != nil {
-		g.log.Warn("gate: MCP server unreachable", "error", err.Error())
+		g.log.Warn("MCP server unreachable", "error", err.Error())
 		http.Error(w, "the MCP server is unavailable", http.StatusBadGateway)
 		if neverSent(err) {
-			return notExecuted
+			return gen.NotExecuted
 		}
-		return unknown
+		return gen.Unknown
 	}
 	defer res.Body.Close() //nolint:errcheck // a response body
 	var reply bytes.Buffer
 	msg, err := readReply(res, id, &reply)
 	if err != nil {
 		http.Error(w, "the MCP server's answer was cut off or too large", http.StatusBadGateway)
-		return unknown
+		return gen.Unknown
 	}
-	relayHeaders(w, res)
+	copyReplyHeaders(w, res)
 	w.WriteHeader(res.StatusCode)
 	_, _ = w.Write(reply.Bytes())
 	if res.StatusCode == http.StatusOK && succeeded(msg) {
-		return executed
+		return gen.Executed
 	}
-	return unknown
+	return gen.Unknown
 }
 
 // neverSent reports a request that failed before a connection to the server existed.
@@ -76,12 +69,12 @@ func reportBackoff(attempt int) time.Duration {
 // report tells open-approval how an authorized write ended. It retries
 // while open-approval can't take the report, until the Outcome is due; one
 // that ends later still reports once, which settles an `unknown`.
-func (g *Gate) report(auth *gen.Authorization, key, outcome string) {
+func (g *Gate) report(auth *gen.Authorization, key string, outcome gen.ReportedOutcome) {
 	defer g.reporting.Done()
 	path := "/v1/authorizations/" + auth.Id.String() + "/outcome"
 	for attempt := 1; ; attempt++ {
 		ctx, cancel := context.WithTimeout(g.closing, 5*time.Second)
-		res, err := g.service.post(ctx, path, key+":outcome", gen.OutcomeReportRequest{Outcome: gen.ReportedOutcome(outcome)})
+		res, err := g.service.post(ctx, path, key+":outcome", gen.OutcomeReportRequest{Outcome: outcome})
 		cancel()
 		if g.closing.Err() != nil {
 			return
@@ -89,13 +82,13 @@ func (g *Gate) report(auth *gen.Authorization, key, outcome string) {
 		if err == nil && res.status < 500 {
 			// 409: it was settled already. Any other answer won't change on a retry.
 			if res.status >= 300 && res.status != http.StatusConflict {
-				g.log.Warn("gate: Outcome not reported", "authorization", auth.Id.String(), "outcome", outcome, "status", res.status)
+				g.log.Warn("Outcome not reported", "authorization", auth.Id.String(), "outcome", string(outcome), "status", res.status)
 			}
 			return
 		}
 		delay := reportBackoff(attempt)
 		if auth.OutcomeDueBy == nil || !g.clock.Now().Add(delay).Before(*auth.OutcomeDueBy) {
-			g.log.Warn("gate: Outcome not reported before it was due", "authorization", auth.Id.String(), "outcome", outcome)
+			g.log.Warn("Outcome not reported before it was due", "authorization", auth.Id.String(), "outcome", string(outcome))
 			return
 		}
 		select {
