@@ -5,7 +5,7 @@ Each item of the MVP acceptance brief, from the [spec](https://github.com/homela
 Two kinds of test carry the brief:
 
 - **In process**, under `internal/`: the Integration API and the inbox with real Postgres, a fake Clock and a test OIDC issuer. `go test -race ./...` runs them.
-- **End to end**, under `e2e/`: the Compose demo with `e2e/compose.yaml` over it. The demo agent calls through the MCP Gate, people sign in through Dex's login form, and the fake CRM's change log is the evidence of what ran. `go test -tags e2e ./e2e/` runs them.
+- **End to end**, under `e2e/`: the Compose demo with `e2e/compose.yaml` over it. The demo agent calls through the MCP Gate, people sign in through Dex's login form, and the fake CRM's change log is the evidence of what ran. `go test -tags e2e -count=1 ./e2e/` runs them.
 
 | Brief item | Tests |
 | --- | --- |

@@ -47,30 +47,38 @@ func TestMain(m *testing.M) {
 	if flag.Lookup("test.list").Value.String() != "" {
 		os.Exit(m.Run())
 	}
+	os.Exit(run(m))
+}
+
+// run brings the stack up, runs the tests on it and tears it down, unless
+// OA_E2E_KEEP is set, however far it got.
+func run(m *testing.M) int {
 	// A stack left by an earlier run would carry its Grants into this one.
 	if _, err := compose("down", "--volumes"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
+	defer func() {
+		if os.Getenv("OA_E2E_KEEP") != "" {
+			return
+		}
+		if _, err := compose("down", "--volumes"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+	code := 1
 	if _, err := compose("up", "--detach", "--build", "--wait"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	if err := until(time.Minute, inboxReady); err != nil {
+	} else if err := until(time.Minute, inboxReady); err != nil {
 		fmt.Fprintln(os.Stderr, "the stack never became ready:", err)
-		os.Exit(1)
+	} else {
+		code = m.Run()
 	}
-	code := m.Run()
 	if code != 0 {
 		logs, _ := compose("logs", "--no-color", "--timestamps")
 		fmt.Fprintln(os.Stderr, logs)
 	}
-	if os.Getenv("OA_E2E_KEEP") == "" {
-		if _, err := compose("down", "--volumes"); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-		}
-	}
-	os.Exit(code)
+	return code
 }
 
 // compose runs docker compose on the e2e stack and returns its stdout.

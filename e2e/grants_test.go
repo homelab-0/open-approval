@@ -66,7 +66,23 @@ func TestAcceptance_APolicyEditRaisingTheFloorStopsALease(t *testing.T) {
 	})
 	waitForPolicy(t, func(p string) bool { return strings.Contains(p, "fakecrm.contacts.list") })
 
-	asksForApproval(t, "alice-assistant", "contacts.list")
+	stale := asksForApproval(t, "alice-assistant", "contacts.list")
+	// The request offers only write ceilings, and lowering the floor leaves it
+	// pending, so a later run would find it instead of opening its own.
+	t.Cleanup(func() { cancel(t, stale) })
+}
+
+// cancel has Sam the admin cancel a pending request.
+func cancel(t *testing.T, request string) {
+	t.Helper()
+	page := signIn(t, "sam").Get(request)
+	form := page.Form("cancel")
+	if form == nil {
+		t.Fatalf("no cancel form for sam on %s (%d):\n%s", page.URL, page.Status, page.Body)
+	}
+	if done := form.Submit(); done.Status != http.StatusOK {
+		t.Fatalf("cancelling: %d\n%s", done.Status, done.Body)
+	}
 }
 
 // waitForPolicy waits until the Policy in force, as Sam the admin sees it in

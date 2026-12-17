@@ -249,3 +249,14 @@ func TestDemo_TheSeedCanShortenHowLongTheGateWaitsForADecision(t *testing.T) {
 		t.Fatalf("the gate waits %ds (%v), want 1s", cfg.Service.Wait, err)
 	}
 }
+
+func TestDemo_TheSeedRefusesAWaitTheGateWouldRefuse(t *testing.T) {
+	state := t.TempDir()
+	if out, code := runDemo(t, "seed", "--policy-template", "policy.yaml.tmpl", "--out", state, "--gate-wait", "51"); code == 0 {
+		t.Fatalf("seed accepted a 51s wait\n%s", out)
+	}
+
+	if left, _ := os.ReadDir(state); len(left) != 0 {
+		t.Fatalf("the refused seed left %d entries behind, so a corrected seed would be skipped", len(left))
+	}
+}

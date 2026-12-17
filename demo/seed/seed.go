@@ -53,6 +53,9 @@ var Runtimes = []Runtime{
 // It reports false, writing nothing, if o.Out is already seeded, so the
 // running services keep the tokens they started with.
 func Run(o Options) (seeded bool, err error) {
+	if o.GateWait < 0 || o.GateWait > 50 {
+		return false, fmt.Errorf("the gate waits from 0 to 50 seconds, not %d", o.GateWait)
+	}
 	marker := filepath.Join(o.Out, ".seeded")
 	if _, err := os.Stat(marker); err == nil {
 		return false, nil
