@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="5">
+<title>Fake CRM</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1f2328; }
+  h1 { font-size: 1.4rem; margin-bottom: 0; }
+  p.lede { color: #59636e; margin-top: .25rem; }
+  table { border-collapse: collapse; width: 100%; margin-bottom: 2rem; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #d1d9e0; }
+  th { font-weight: 600; background: #f6f8fa; }
+  code { font-size: .9em; }
+  .empty { color: #59636e; }
+</style>
+</head>
+<body>
+<h1>Fake CRM</h1>
+<p class="lede">The household's contacts. Only the MCP Gate can change them; this page shows every change it made. It refreshes every 5 seconds.</p>
+
+<h2>Contacts</h2>
+<table id="contacts">
+  <tr><th>Id</th><th>Name</th><th>Email</th><th>Phone</th></tr>
+  {{range .Contacts}}<tr id="contact-{{.ID}}"><td><code>{{.ID}}</code></td><td>{{.Name}}</td><td>{{.Email}}</td><td>{{.Phone}}</td></tr>
+  {{end}}
+</table>
+
+<h2>Change log</h2>
+{{if .Changes}}
+<table id="changes">
+  <tr><th>When (UTC)</th><th>Contact</th><th>Field</th><th>From</th><th>To</th></tr>
+  {{range .Changes}}<tr><td>{{.At.UTC.Format "2006-01-02 15:04:05"}}</td><td><code>{{.Contact}}</code></td><td>{{.Field}}</td><td>{{.From}}</td><td>{{.To}}</td></tr>
+  {{end}}
+</table>
+{{else}}
+<p class="empty" id="no-changes">No changes yet.</p>
+{{end}}
+</body>
+</html>

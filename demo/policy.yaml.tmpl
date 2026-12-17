@@ -1,0 +1,32 @@
+# The demo household's Tenant Policy. The seed fills in the MCP Gate's
+# Integration token hash and its Runtimes; everything else is as written.
+tenant: household
+people:
+  # The subjects are the ones Dex gives its static users in dex.yaml.
+  alice:
+    subject: CiQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDESBWxvY2Fs
+  bob:
+    subject: CiQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDISBWxvY2Fs
+  sam:
+    subject: CiQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMSBWxvY2Fs
+admins: [sam]
+groups:
+  reviewers: [sam]
+integrations:
+  mcp-gate:
+    token_sha256: ["{{.IntegrationTokenSHA256}}"]
+runtimes:
+  mcp-gate:
+{{- range .Runtimes}}
+    {{.ID}}:
+      person: {{.Person}}
+{{- end}}
+# Updating a contact is a write, whatever the server says about it.
+floors:
+  fakecrm.contacts.update: write
+rules:
+  # The Runtime's Represented User, or one of the reviewers, approves.
+  - match:
+      action: "fakecrm.*"
+    requirements:
+      - [represented_user, group:reviewers]
