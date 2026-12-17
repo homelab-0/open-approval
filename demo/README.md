@@ -60,19 +60,22 @@ docker compose -f demo/compose.yaml run --rm agent alice-assistant contacts.upda
 
 1. As Alice, approve the request with **Just this call**.
 2. The update runs, and <http://localhost:8001> shows it in the change log.
-3. Run the identical command again. That approval has been used, so open-approval asks again, and the change log stays as it was.
+3. Run the identical command again. The Grant was for just one call, and it has been used, so open-approval asks again and the change log stays as it was.
 
 ## Scene 3: Bob's assistant asks for the same update, and Bob denies it
+
+Scene 2 left Alice's repeated update waiting. Approve it as Alice, but don't run her assistant again yet. Alice's Runtime now holds a Grant for exactly this call.
 
 ```sh
 docker compose -f demo/compose.yaml run --rm agent bob-assistant contacts.update '{"id":"c-1","email":"dana.whitfield@example.com"}'
 ```
 
-Alice's approvals are for Alice's assistant only, so a new request opens for Bob.
+Alice's Grant is for her Runtime only. Bob's identical call neither uses it nor joins her request, so a new request opens for Bob.
 
 1. Sign out, or use a private window, and sign in as Bob.
 2. Deny the request.
-3. Run the command again. The agent reads that a reviewer denied the call, and the change log shows only Alice's change.
+3. Run Bob's command again. The agent reads that a reviewer denied the call.
+4. Run Alice's command from scene 2 again. Bob's denial doesn't touch Alice's Grant, so her call goes through.
 
 Sign in as Sam to see every request. As the admin, Sam also sees the Policy and the activity of every Runtime.
 

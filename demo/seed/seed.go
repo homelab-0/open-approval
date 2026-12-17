@@ -5,15 +5,13 @@ package seed
 
 import (
 	"bytes"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"text/template"
+
+	"github.com/homelab-0/open-approval/internal/token"
 )
 
 // Options says where the seed writes and what the gate will reach.
@@ -24,19 +22,19 @@ type Options struct {
 	CRMURL         string // the fake CRM's MCP endpoint, as the gate reaches it
 }
 
-// Data is what the Policy template is rendered with.
-type Data struct {
+// PolicyData is what the Policy template is rendered with.
+type PolicyData struct {
 	IntegrationTokenSHA256 string
 	Runtimes               []Runtime
 }
 
-// Runtime is one of the demo's agents and the Person it acts for.
+// Runtime is one of the demo's Runtimes and its Represented User.
 type Runtime struct {
 	ID     string
 	Person string
 }
 
-// Runtimes are the demo's agents.
+// Runtimes are the demo's Runtimes, one for Alice and one for Bob.
 var Runtimes = []Runtime{
 	{ID: "alice-assistant", Person: "alice"},
 	{ID: "bob-assistant", Person: "bob"},
@@ -54,8 +52,8 @@ var Runtimes = []Runtime{
 // It reports false, writing nothing, if o.Out is already seeded, so the
 // running services keep the tokens they started with.
 func Run(o Options) (seeded bool, err error) {
-	done := filepath.Join(o.Out, ".seeded")
-	if _, err := os.Stat(done); err == nil {
+	marker := filepath.Join(o.Out, ".seeded")
+	if _, err := os.Stat(marker); err == nil {
 		return false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
@@ -66,8 +64,8 @@ func Run(o Options) (seeded bool, err error) {
 	}
 	tmpl.Option("missingkey=error")
 
-	integration, credential := token("oai_"), token("crm_")
-	data := Data{IntegrationTokenSHA256: hash(integration), Runtimes: Runtimes}
+	integration, credential := token.New(token.IntegrationPrefix), token.New("crm_")
+	data := PolicyData{IntegrationTokenSHA256: token.SHA256(integration), Runtimes: Runtimes}
 	var policy bytes.Buffer
 	if err := tmpl.Execute(&policy, data); err != nil {
 		return false, err
@@ -94,9 +92,9 @@ runtimes:
 		"fakecrm/credential":      credential + "\n",
 	}
 	for _, r := range Runtimes {
-		t := token("oag_")
+		t := token.New("oag_")
 		files["agent/"+r.ID+".token"] = t + "\n"
-		gate += fmt.Sprintf("  %s:\n    token_sha256: [%s]\n", r.ID, hash(t))
+		gate += fmt.Sprintf("  %s:\n    token_sha256: [%s]\n", r.ID, token.SHA256(t))
 	}
 	files["gate/gate.yaml"] = gate
 
@@ -109,17 +107,5 @@ runtimes:
 			return false, err
 		}
 	}
-	return true, os.WriteFile(done, nil, 0o600)
-}
-
-// token is a new 256-bit secret with the prefix.
-func token(prefix string) string {
-	b := make([]byte, 32)
-	_, _ = rand.Read(b) // never fails; see crypto/rand
-	return prefix + base64.RawURLEncoding.EncodeToString(b)
-}
-
-func hash(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
+	return true, os.WriteFile(marker, nil, 0o600)
 }

@@ -2,10 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +13,7 @@ import (
 	"github.com/homelab-0/open-approval/internal/config"
 	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
+	"github.com/homelab-0/open-approval/internal/token"
 )
 
 const usage = `Usage: open-approval <command>
@@ -144,19 +141,9 @@ func verifyAudit(ctx context.Context, getenv func(string) string, anchors []audi
 	return 0
 }
 
-// TokenPrefix marks open-approval Integration tokens, so secret scanners can
-// recognize them.
-const TokenPrefix = "oai_"
-
 func generateToken(stdout, stderr io.Writer) int {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		fmt.Fprintf(stderr, "open-approval: %v\n", err)
-		return 1
-	}
-	token := TokenPrefix + base64.RawURLEncoding.EncodeToString(b)
-	sum := sha256.Sum256([]byte(token))
-	if _, err := fmt.Fprintf(stdout, "token:  %s\nsha256: %s\n", token, hex.EncodeToString(sum[:])); err != nil {
+	t := token.New(token.IntegrationPrefix)
+	if _, err := fmt.Fprintf(stdout, "token:  %s\nsha256: %s\n", t, token.SHA256(t)); err != nil {
 		fmt.Fprintf(stderr, "open-approval: writing the token failed: %v\n", err)
 		return 1
 	}

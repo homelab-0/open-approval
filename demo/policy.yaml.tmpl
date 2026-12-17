@@ -25,7 +25,7 @@ runtimes:
 floors:
   fakecrm.contacts.update: write
 rules:
-  # The assistant's own Person, or one of the reviewers, approves.
+  # The Runtime's Represented User, or one of the reviewers, approves.
   - match:
       action: "fakecrm.*"
     requirements:

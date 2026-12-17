@@ -125,8 +125,7 @@ services:
   #   docker compose -f demo/compose.yaml run --rm agent alice-assistant contacts.list
   agent:
     <<: *demo-image
-    entrypoint: [/usr/local/bin/demo, agent, --gate, "http://gate:8090/fakecrm/mcp", --tokens, /etc/agent]
-    command: []
+    entrypoint: [/usr/local/bin/demo, agent]
     volumes:
       - type: volume
         source: state

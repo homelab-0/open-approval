@@ -192,21 +192,26 @@ func TestDemo_Scene2_AlicesUpdateIsApprovedJustThisOnce_ThenAsksAgain(t *testing
 func TestDemo_Scene3_BobsAssistantAsksForTheSameUpdate_AndBobDeniesIt(t *testing.T) {
 	demo := startDemo(t)
 	update := `{"id":"c-1","email":"dana.whitfield@example.com"}`
+	// Alice approves her assistant's update, which hasn't run yet.
 	printed, _ := demo.agent("alice-assistant", "contacts.update", update)
 	alicesRequest := requestURL.FindString(printed)
 	demo.decide(alice, printed, "approve", map[string]string{"shape": "exact"})
-	demo.agent("alice-assistant", "contacts.update", update)
 
-	// Alice's approval is hers: Bob's assistant gets a request of its own.
+	// Alice's Grant is for her Runtime only: Bob's assistant, making the
+	// identical call, neither uses it nor joins her request.
 	printed, res := demo.agent("bob-assistant", "contacts.update", update)
-	if !res.IsError || requestURL.FindString(printed) == alicesRequest {
-		t.Fatalf("Bob's identical update should open a new request:\n%s", printed)
+	if !res.IsError || !requestURL.MatchString(printed) || requestURL.FindString(printed) == alicesRequest {
+		t.Fatalf("Bob's identical update should open a request of its own:\n%s", printed)
 	}
 	demo.decide(bob, printed, "deny", nil)
 
 	printed, res = demo.agent("bob-assistant", "contacts.update", update)
 	if !res.IsError || !strings.Contains(printed, "A reviewer denied this call") {
 		t.Fatalf("Bob's assistant should be told no:\n%s", printed)
+	}
+	// Bob's denial is Bob's: Alice's Grant still lets her call through.
+	if printed, res = demo.agent("alice-assistant", "contacts.update", update); res.IsError {
+		t.Fatalf("Alice's approved update:\n%s", printed)
 	}
 	if n := strings.Count(demo.changeLog(), "<td>email</td>"); n != 1 {
 		t.Fatalf("the change log shows %d email changes, want Alice's one", n)

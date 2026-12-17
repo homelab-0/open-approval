@@ -44,6 +44,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
+	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
 	fs := flag.NewFlagSet("demo "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
@@ -78,7 +82,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = fakecrm.Serve(ctx, *mcpAddr, *pageAddr, *credentialFile, stderr)
 	case "agent":
 		gateURL := fs.String("gate", "http://gate:8090/fakecrm/mcp", "the gated MCP server")
-		tokens := fs.String("tokens", "/state/agent", "the directory holding each Runtime's gate token")
+		tokens := fs.String("tokens", "/etc/agent", "the directory holding each Runtime's gate token")
 		if fs.Parse(args[1:]) != nil || fs.NArg() < 2 || fs.NArg() > 3 {
 			fs.Usage()
 			return 2
