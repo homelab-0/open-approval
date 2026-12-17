@@ -85,7 +85,7 @@ servers:
       contacts.update:
         preview: [/id, /email, /phone]
 runtimes:
-`, o.ServiceURL, wait(o.GateWait), o.CRMURL)
+`, o.ServiceURL, waitSetting(o.GateWait), o.CRMURL)
 	files := map[string]string{
 		"policy/household.yaml":   policy.String(),
 		"gate/integration-token":  integration + "\n",
@@ -111,8 +111,8 @@ runtimes:
 	return true, os.WriteFile(marker, nil, 0o600)
 }
 
-// wait is the gate configuration's wait setting, if there is one to set.
-func wait(seconds int) string {
+// waitSetting is the gate configuration's wait line, if there is one to set.
+func waitSetting(seconds int) string {
 	if seconds == 0 {
 		return ""
 	}

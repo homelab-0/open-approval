@@ -34,7 +34,7 @@ func (i *Instance) Browser(t testing.TB) *Browser {
 
 // NewBrowser returns a new browser with no cookies for an open-approval
 // reached over the network, such as the Compose stack, failing t on errors.
-// It opens only absolute URLs.
+// Give it absolute URLs: a path is resolved against PublicURL.
 func NewBrowser(t testing.TB) *Browser {
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -62,7 +62,7 @@ func (p *publicURLTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	p.visited = append(p.visited, r.URL.String())
 	p.mu.Unlock()
 	public, _ := url.Parse(PublicURL)
-	if r.URL.Host != public.Host {
+	if p.inst == nil || r.URL.Host != public.Host {
 		return http.DefaultTransport.RoundTrip(r)
 	}
 	inbox, _ := url.Parse(p.inst.InboxURL)

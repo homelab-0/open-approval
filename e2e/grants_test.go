@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,13 +15,11 @@ import (
 // Acceptance: a Grant expires. Bob's rule lets reusable Grants last 5s.
 func TestAcceptance_AShortLeaseRunsOutAndTheNextCallAsksAgain(t *testing.T) {
 	revokeEveryGrantAfterwards(t)
-	printed := asksForApproval(t, "bob-assistant", "contacts.list")
-	decide(t, "bob", printed, "approve", map[string]string{"shape": "lease", "lifetime-lease": "5s"})
+	request := asksForApproval(t, "bob-assistant", "contacts.list")
+	decide(t, "bob", request, "approve", map[string]string{"shape": "lease", "lifetime-lease": "5s"})
 	approved := time.Now()
 
-	if printed, res := agent(t, "bob-assistant", "contacts.list"); res.IsError {
-		t.Fatalf("the lease didn't cover a read:\n%s", printed)
-	}
+	goesThrough(t, "bob-assistant", "contacts.list")
 
 	time.Sleep(time.Until(approved.Add(6 * time.Second)))
 	asksForApproval(t, "bob-assistant", "contacts.list")
@@ -30,11 +29,9 @@ func TestAcceptance_AShortLeaseRunsOutAndTheNextCallAsksAgain(t *testing.T) {
 // at the next call.
 func TestAcceptance_ARevokedLeaseStopsAndTheNextCallAsksAgain(t *testing.T) {
 	revokeEveryGrantAfterwards(t)
-	printed := asksForApproval(t, "alice-assistant", "contacts.list")
-	decide(t, "alice", printed, "approve", map[string]string{"shape": "lease"})
-	if printed, res := agent(t, "alice-assistant", "contacts.list"); res.IsError {
-		t.Fatalf("the lease didn't cover a read:\n%s", printed)
-	}
+	request := asksForApproval(t, "alice-assistant", "contacts.list")
+	decide(t, "alice", request, "approve", map[string]string{"shape": "lease"})
+	goesThrough(t, "alice-assistant", "contacts.list")
 
 	grants := signIn(t, "alice").Get(inboxURL + "/grants")
 	revokes := grants.All(func(n *html.Node) bool { return n.Data == "form" && strings.HasPrefix(id(n), "revoke-") })
@@ -52,11 +49,9 @@ func TestAcceptance_ARevokedLeaseStopsAndTheNextCallAsksAgain(t *testing.T) {
 // floor to write puts a read lease below what the call now needs.
 func TestAcceptance_APolicyEditRaisingTheFloorStopsALease(t *testing.T) {
 	revokeEveryGrantAfterwards(t)
-	printed := asksForApproval(t, "alice-assistant", "contacts.list")
-	decide(t, "alice", printed, "approve", map[string]string{"shape": "lease", "ceiling": "read"})
-	if printed, res := agent(t, "alice-assistant", "contacts.list"); res.IsError {
-		t.Fatalf("the lease didn't cover a read:\n%s", printed)
-	}
+	request := asksForApproval(t, "alice-assistant", "contacts.list")
+	decide(t, "alice", request, "approve", map[string]string{"shape": "lease", "ceiling": "read"})
+	goesThrough(t, "alice-assistant", "contacts.list")
 
 	const policyFile = "policy/household.yaml"
 	original := readState(t, policyFile)
@@ -79,16 +74,13 @@ func TestAcceptance_APolicyEditRaisingTheFloorStopsALease(t *testing.T) {
 func waitForPolicy(t *testing.T, check func(document string) bool) {
 	t.Helper()
 	sam := signIn(t, "sam")
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		page := sam.Get(inboxURL + "/policy")
-		if page.Status == http.StatusOK && check(page.Text("document")) {
-			return
+	if err := until(30*time.Second, func() error {
+		if page := sam.Get(inboxURL + "/policy"); page.Status != http.StatusOK || !check(page.Text("document")) {
+			return fmt.Errorf("the Policy in force never changed (%d):\n%s", page.Status, page.Text("document"))
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the Policy in force never changed (%d):\n%s", page.Status, page.Text("document"))
-		}
-		time.Sleep(500 * time.Millisecond)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

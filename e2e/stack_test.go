@@ -36,6 +36,7 @@ import (
 const (
 	project  = "open-approval-e2e"
 	inboxURL = "http://localhost:8080"
+	dexURL   = "http://localhost:5556"
 	apiURL   = "http://localhost:8081"
 	pageURL  = "http://localhost:8001"
 )
@@ -153,12 +154,24 @@ func agent(t *testing.T, runtime, tool string, args ...string) (string, toolResu
 var requestURL = regexp.MustCompile(regexp.QuoteMeta(inboxURL) + `/requests/[0-9a-f-]+`)
 
 // asksForApproval runs the call and fails the test unless it was told to
-// wait for approval. It returns what the agent printed.
+// wait for approval. It returns the Approval Request's link it was given.
 func asksForApproval(t *testing.T, runtime, tool string, args ...string) string {
 	t.Helper()
 	printed, res := agent(t, runtime, tool, args...)
-	if !res.IsError || !requestURL.MatchString(printed) {
+	request := requestURL.FindString(printed)
+	if !res.IsError || request == "" {
 		t.Fatalf("%s's %s should wait for approval:\n%s", runtime, tool, printed)
+	}
+	return request
+}
+
+// goesThrough runs the call and fails the test unless the tool ran. It
+// returns what the agent printed.
+func goesThrough(t *testing.T, runtime, tool string, args ...string) string {
+	t.Helper()
+	printed, res := agent(t, runtime, tool, args...)
+	if res.IsError {
+		t.Fatalf("%s's %s should go through:\n%s", runtime, tool, printed)
 	}
 	return printed
 }
@@ -169,25 +182,21 @@ func signIn(t *testing.T, person string) *oatest.Browser {
 	t.Helper()
 	b := oatest.NewBrowser(t)
 	login := b.Get(inboxURL + "/login")
-	if login.URL.Host != "localhost:5556" || login.Status != http.StatusOK {
+	if !strings.HasPrefix(login.URL.String(), dexURL+"/") || login.Status != http.StatusOK {
 		t.Fatalf("the inbox didn't send %s to Dex's login form: %d at %s", person, login.Status, login.URL)
 	}
 	inbox := b.PostForm(login.URL.String(), url.Values{"login": {person + "@example.com"}, "password": {"demo"}}, login.Origin())
-	if inbox.URL.Host != "localhost:8080" || inbox.Status != http.StatusOK {
+	if !strings.HasPrefix(inbox.URL.String(), inboxURL+"/") || inbox.Status != http.StatusOK {
 		t.Fatalf("signing %s in ended at %d at %s:\n%s", person, inbox.Status, inbox.URL, inbox.Body)
 	}
 	return b
 }
 
-// decide has the person sign in, open the request the call was pointed to
-// and decide it, setting the form's fields first.
-func decide(t *testing.T, person, printed, verdict string, fields map[string]string) {
+// decide has the person sign in, open the Approval Request and decide it,
+// setting the form's fields first.
+func decide(t *testing.T, person, request, verdict string, fields map[string]string) {
 	t.Helper()
-	link := requestURL.FindString(printed)
-	if link == "" {
-		t.Fatalf("the agent was given no request to wait on:\n%s", printed)
-	}
-	page := signIn(t, person).Get(link)
+	page := signIn(t, person).Get(request)
 	form := page.Form("decision")
 	if form == nil {
 		t.Fatalf("no decision form for %s on %s (%d):\n%s", person, page.URL, page.Status, page.Body)

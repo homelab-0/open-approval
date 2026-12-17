@@ -58,4 +58,4 @@ jobs:
       # The Compose demo, built from the checkout, with e2e/compose.yaml over
       # it. On failure the suite prints every service's logs.
       - name: End-to-end suite
-        run: go test -tags e2e -count=1 -timeout 20m ./e2e/
+        run: go test -race -tags e2e -count=1 -timeout 20m ./e2e/
