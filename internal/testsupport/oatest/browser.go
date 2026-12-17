@@ -27,11 +27,20 @@ type Browser struct {
 
 // Browser returns a new browser with no cookies, failing t on errors.
 func (i *Instance) Browser(t testing.TB) *Browser {
+	b := NewBrowser(t)
+	b.inst = i
+	return b
+}
+
+// NewBrowser returns a new browser with no cookies for an open-approval
+// reached over the network, such as the Compose stack, failing t on errors.
+// It opens only absolute URLs.
+func NewBrowser(t testing.TB) *Browser {
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &Browser{t: t, inst: i}
+	b := &Browser{t: t}
 	b.client = &http.Client{Jar: jar, Transport: (*publicURLTransport)(b)}
 	return b
 }

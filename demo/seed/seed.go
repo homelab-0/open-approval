@@ -20,6 +20,7 @@ type Options struct {
 	Out            string
 	ServiceURL     string // the Integration API, as the gate reaches it
 	CRMURL         string // the fake CRM's MCP endpoint, as the gate reaches it
+	GateWait       int    // seconds the gate waits for a decision; 0 leaves its default
 }
 
 // PolicyData is what the Policy template is rendered with.
@@ -74,7 +75,7 @@ func Run(o Options) (seeded bool, err error) {
 	gate := fmt.Sprintf(`# The MCP Gate's configuration, written by the demo seed.
 service:
   url: %s
-  token_file: integration-token
+  token_file: integration-token%s
 servers:
   fakecrm:
     url: %s
@@ -84,7 +85,7 @@ servers:
       contacts.update:
         preview: [/id, /email, /phone]
 runtimes:
-`, o.ServiceURL, o.CRMURL)
+`, o.ServiceURL, wait(o.GateWait), o.CRMURL)
 	files := map[string]string{
 		"policy/household.yaml":   policy.String(),
 		"gate/integration-token":  integration + "\n",
@@ -108,4 +109,12 @@ runtimes:
 		}
 	}
 	return true, os.WriteFile(marker, nil, 0o600)
+}
+
+// wait is the gate configuration's wait setting, if there is one to set.
+func wait(seconds int) string {
+	if seconds == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n  wait: %d", seconds)
 }

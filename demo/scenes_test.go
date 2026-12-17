@@ -236,3 +236,16 @@ func TestDemo_SeedingAgainKeepsTheTokensTheServicesStartedWith(t *testing.T) {
 		t.Fatalf("seeding again: exit %d, %s", code, out)
 	}
 }
+
+func TestDemo_TheSeedCanShortenHowLongTheGateWaitsForADecision(t *testing.T) {
+	state := t.TempDir()
+	if out, code := runDemo(t, "seed", "--policy-template", "policy.yaml.tmpl", "--out", state, "--gate-wait", "1"); code != 0 {
+		t.Fatalf("seed: exit %d\n%s", code, out)
+	}
+
+	cfg, err := gate.Load(filepath.Join(state, "gate", "gate.yaml"))
+
+	if err != nil || cfg.Service.Wait != 1 {
+		t.Fatalf("the gate waits %ds (%v), want 1s", cfg.Service.Wait, err)
+	}
+}

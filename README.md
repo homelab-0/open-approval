@@ -22,9 +22,12 @@ This runs the whole loop on your laptop: an agent calls a fake CRM through the M
 You need Go (see `go.mod`) and Docker: the tests start Postgres in a container and fail, rather than skip, without it.
 
 ```sh
-go test -race ./...     # unit and in-process acceptance tests
-go generate ./...       # regenerate API types (oapi-codegen) and queries (sqlc)
+go test -race ./...           # unit and in-process acceptance tests
+go test -tags e2e ./e2e/      # the end-to-end suite, on the Compose demo
+go generate ./...             # regenerate API types (oapi-codegen) and queries (sqlc)
 go run ./cmd/open-approval token generate
 ```
+
+The end-to-end suite builds and runs the Compose demo, so it can't run while the demo does. [docs/acceptance.md](docs/acceptance.md) maps each item of the MVP acceptance brief to the tests that prove it.
 
 The Integration API's contract is [`api/openapi.yaml`](api/openapi.yaml).

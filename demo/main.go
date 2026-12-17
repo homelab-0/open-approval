@@ -21,6 +21,7 @@ const usage = `Usage: demo <command>
 
 Commands:
   seed --policy-template FILE --out DIR [--service-url URL] [--crm-url URL]
+       [--gate-wait SECONDS]
           Generate the gate tokens, the gate's Integration token and the fake
           CRM's credential, and write the gate configuration and the Tenant
           Policy. Does nothing if DIR is already seeded.
@@ -59,6 +60,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&o.Out, "out", "", "the directory to write into")
 		fs.StringVar(&o.ServiceURL, "service-url", "http://open-approval:8081", "the Integration API, as the gate reaches it")
 		fs.StringVar(&o.CRMURL, "crm-url", "http://fakecrm:8000/mcp", "the fake CRM's MCP endpoint, as the gate reaches it")
+		fs.IntVar(&o.GateWait, "gate-wait", 0, "how many seconds the gate waits for a decision; 0 leaves the gate's default")
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || o.PolicyTemplate == "" || o.Out == "" {
 			fs.Usage()
 			return 2

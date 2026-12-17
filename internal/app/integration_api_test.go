@@ -255,7 +255,9 @@ func TestIntegrationAPI_ValidatesAgainstTheContract(t *testing.T) {
 	})
 }
 
-func TestApprovalRequests_DedupeWhilePending(t *testing.T) {
+// Acceptance: the same call under a new Idempotency-Key joins its pending
+// Approval Request rather than opening another.
+func TestAcceptance_TheSameCallUnderANewKeyJoinsItsPendingRequest(t *testing.T) {
 	oa := oatest.Start(t, household)
 	gw := oa.Integration(gatewayToken)
 
