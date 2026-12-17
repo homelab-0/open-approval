@@ -31,7 +31,7 @@ services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_PASSWORD: demo
+      POSTGRES_PASSWORD: demo-superuser
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "open_approval"]
       interval: 2s
@@ -52,12 +52,24 @@ services:
       - ./policy.yaml.tmpl:/templates/policy.yaml.tmpl:ro
     network_mode: none
 
+  # Migrates the database as the owner role, then exits; the service itself
+  # holds only the service role's credential.
+  migrate:
+    <<: *open-approval-image
+    command: [migrate]
+    environment:
+      OA_DATABASE_URL: postgres://open_approval:demo-service@postgres:5432/open_approval?sslmode=disable
+      OA_MIGRATION_DATABASE_URL: postgres://open_approval_owner:demo-owner@postgres:5432/open_approval?sslmode=disable
+    networks: [database]
+    depends_on:
+      postgres: {condition: service_healthy}
+
   open-approval:
     <<: *open-approval-image
     command: [serve]
     environment:
-      OA_DATABASE_URL: postgres://open_approval:demo@postgres:5432/open_approval?sslmode=disable
-      OA_MIGRATION_DATABASE_URL: postgres://open_approval_owner:demo@postgres:5432/open_approval?sslmode=disable
+      OA_DATABASE_URL: postgres://open_approval:demo-service@postgres:5432/open_approval?sslmode=disable
+      OA_AUTO_MIGRATE: "false"
       OA_PUBLIC_URL: http://localhost:8080
       OA_INSECURE_DEV: "true"
       OA_OIDC_ISSUER: http://localhost:5556/dex
@@ -79,7 +91,7 @@ services:
       - 127.0.0.1:5556:5556 # Dex, which shares this network namespace
     networks: [database, integration-api]
     depends_on:
-      postgres: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
       seed: {condition: service_completed_successfully}
 
   dex:

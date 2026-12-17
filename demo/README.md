@@ -64,7 +64,7 @@ docker compose -f demo/compose.yaml run --rm agent alice-assistant contacts.upda
 
 ## Scene 3: Bob's assistant asks for the same update, and Bob denies it
 
-Scene 2 left Alice's repeated update waiting. Approve it as Alice, but don't run her assistant again yet. Alice's Runtime now holds a Grant for exactly this call.
+Scene 2 left Alice's repeated update waiting. Once that call has stopped waiting and printed its link, approve the request as Alice, but don't run her assistant again yet. If you approve while the call is still waiting, the call goes through and spends the Grant. Alice's Runtime now holds an unspent Grant for exactly this call.
 
 ```sh
 docker compose -f demo/compose.yaml run --rm agent bob-assistant contacts.update '{"id":"c-1","email":"dana.whitfield@example.com"}'
@@ -119,7 +119,13 @@ OA_DISCORD_CLIENT_SECRET=...
 OA_DISCORD_BOT_TOKEN=...
 ```
 
-In the Discord application, add the redirect `http://localhost:8080/linked-accounts/discord/callback`. Then restart the stack, and link your account from the inbox.
+In the Discord application, add the redirect `http://localhost:8080/linked-accounts/discord/callback`. A restart keeps a container's old environment, so recreate open-approval with the keys:
+
+```sh
+docker compose -f demo/compose.yaml up -d
+```
+
+Then link your account from the inbox.
 
 ## A published release
 
@@ -130,6 +136,8 @@ OA_VERSION=X.Y.Z docker compose -f demo/compose.yaml up --build
 ```
 
 The demo's own tools (the seed, the fake CRM and the agent) always build from the checkout.
+
+The fake CRM keeps its contacts and change log in memory, so restarting it starts them afresh.
 
 ## Start again
 
