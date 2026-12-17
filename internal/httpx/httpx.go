@@ -118,6 +118,9 @@ type statusWriter struct {
 	wrote  bool
 }
 
+// Unwrap lets http.ResponseController reach the connection, to flush a stream.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *statusWriter) WriteHeader(code int) {
 	if !w.wrote {
 		w.status, w.wrote = code, true

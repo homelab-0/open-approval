@@ -1,12 +1,12 @@
 # Integrate through open-approval's own MCP Gate, never by patching or bundling another project
 
-Status: accepted. The MCP Gate is still to be built (#57); until it lands, the Open Connector patch series and adapter remain in the repository, retired and unused, and #57 removes them.
+Status: accepted. The MCP Gate is `open-approval gate` (#57); the Open Connector patch series and adapter it replaced are removed.
 
 open-approval reaches agents' tools through its own MCP Gate: a subcommand of the open-approval binary that sits in front of each privileged MCP server. It speaks MCP to whatever calls the server, such as a Tool Gateway like Open Connector, an agent harness or an MCP client. It lets a `tools/call` through only once an Authorization covers it, and it reports the Outcome. open-approval never patches, embeds, repackages or republishes another project, so nothing about the Gate depends on a Tool Gateway's internals or its release cycle. The Tool Gateway stays exactly as its authors ship it.
 
-Each Runtime reaches the Gate with its own gate token, so Grants stay bound to one Runtime even when a Tool Gateway is in between. A Tool Gateway in front registers the gated server once per Runtime, each registration with that Runtime's token, and gives each of its agent keys only its own registration. The Gate holds the server's credential itself. It enforces approval only for a server that the Gate alone can reach, and the operator docs require that placement.
+Each Runtime reaches the Gate with its own gate token, so Grants stay bound to one Runtime even when a Tool Gateway is in between. A Tool Gateway in front registers the gated server once per Runtime, each registration with that Runtime's token, and gives each of its agent keys only its own registration. The Gate holds the server's credential itself. It enforces approval only for a server that the Gate alone can reach, so the operator must place each server where only the Gate can reach it.
 
-A Tool Gateway's built-in provider actions, which it dispatches itself rather than through an MCP server, never pass the Gate, and open-approval doesn't gate them. For each privileged built-in action, the operator either denies it to every Runtime in the Tool Gateway's own policy, or serves that provider through an MCP server behind the Gate instead. The operator docs require one or the other.
+A Tool Gateway's built-in provider actions, which it dispatches itself rather than through an MCP server, never pass the Gate, and open-approval doesn't gate them. For each privileged built-in action, the operator either denies it to every Runtime in the Tool Gateway's own policy, or serves that provider through an MCP server behind the Gate instead. One or the other is required.
 
 What this costs, compared with a hook inside the Tool Gateway:
 

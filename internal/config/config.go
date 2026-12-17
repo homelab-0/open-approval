@@ -1,6 +1,7 @@
 // Package config reads open-approval's deployment configuration from OA_*
 // environment variables. Secrets also accept OA_<NAME>_FILE, naming a file
-// that holds the value. There is no config file.
+// that holds the value. The service has no config file; the MCP Gate reads
+// one, naming the servers it fronts (OA_GATE_CONFIG).
 package config
 
 import (
@@ -180,6 +181,33 @@ func (d Database) MigrationURL() string {
 		return d.OwnerURL
 	}
 	return d.URL
+}
+
+// Gate is the MCP Gate's deployment configuration. What it fronts is in its
+// own file, which the gate package reads.
+type Gate struct {
+	ConfigFile  string
+	Addr        string
+	MetricsAddr string
+	LogLevel    slog.Level
+}
+
+// The MCP Gate's defaults.
+const (
+	DefaultGateConfig = "/etc/open-approval/gate.yaml"
+	DefaultGateAddr   = ":8090"
+)
+
+// LoadGate reads the MCP Gate's settings.
+func LoadGate(getenv func(string) string) (Gate, error) {
+	r := reader{getenv: getenv}
+	g := Gate{
+		ConfigFile:  r.str("OA_GATE_CONFIG", DefaultGateConfig),
+		Addr:        r.str("OA_GATE_ADDR", DefaultGateAddr),
+		MetricsAddr: r.str("OA_METRICS_ADDR", DefaultMetricsAddr),
+		LogLevel:    r.level("OA_LOG_LEVEL"),
+	}
+	return g, errors.Join(r.errs...)
 }
 
 // LoadDatabase reads only the database settings, for commands that need
