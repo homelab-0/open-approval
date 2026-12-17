@@ -1,0 +1,148 @@
+# open-approval's Compose demo. From the repo root:
+#
+#   docker compose -f demo/compose.yaml up --build
+#
+# then follow the scenes in demo/README.md. Only the inbox (8080), Dex (5556)
+# and the fake CRM's page (8001) are published, on localhost. Postgres, the
+# Integration API, the MCP Gate and the fake CRM's MCP endpoint stay inside.
+#
+# OA_VERSION=X.Y.Z runs that published open-approval image instead of
+# building the checkout.
+name: open-approval-demo
+
+x-open-approval-image: &open-approval-image
+  image: ghcr.io/homelab-0/open-approval:${OA_VERSION:-checkout}
+  build:
+    context: ..
+    # The repo's Dockerfile builds the checkout; with OA_VERSION set,
+    # published.Dockerfile takes the published image as it is, and fails if
+    # there is no such version rather than building the checkout instead.
+    dockerfile: ${OA_VERSION:+demo/published.Dockerfile}
+    args:
+      OA_VERSION: ${OA_VERSION:-}
+
+x-demo-image: &demo-image
+  image: open-approval-demo:checkout
+  build:
+    context: ..
+    dockerfile: demo/Dockerfile
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: demo
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "open_approval"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/open-approval.sql:ro
+    networks: [database]
+
+  # Generates the tokens and writes the gate configuration and the Policy,
+  # once; later runs leave them as they are.
+  seed:
+    <<: *demo-image
+    command: [seed, --policy-template, /templates/policy.yaml.tmpl, --out, /state]
+    volumes:
+      - state:/state
+      - ./policy.yaml.tmpl:/templates/policy.yaml.tmpl:ro
+    network_mode: none
+
+  open-approval:
+    <<: *open-approval-image
+    command: [serve]
+    environment:
+      OA_DATABASE_URL: postgres://open_approval:demo@postgres:5432/open_approval?sslmode=disable
+      OA_MIGRATION_DATABASE_URL: postgres://open_approval_owner:demo@postgres:5432/open_approval?sslmode=disable
+      OA_PUBLIC_URL: http://localhost:8080
+      OA_INSECURE_DEV: "true"
+      OA_OIDC_ISSUER: http://localhost:5556/dex
+      OA_OIDC_CLIENT_ID: open-approval
+      OA_OIDC_CLIENT_SECRET: demo-client-secret
+      OA_POLICY_DIR: /etc/open-approval/policy
+      # Discord switches on only when all three are set, in demo/.env.
+      OA_DISCORD_CLIENT_ID: ${OA_DISCORD_CLIENT_ID:-}
+      OA_DISCORD_CLIENT_SECRET: ${OA_DISCORD_CLIENT_SECRET:-}
+      OA_DISCORD_BOT_TOKEN: ${OA_DISCORD_BOT_TOKEN:-}
+    volumes:
+      - type: volume
+        source: state
+        target: /etc/open-approval/policy
+        read_only: true
+        volume: {subpath: policy}
+    ports:
+      - 127.0.0.1:8080:8080 # the inbox
+      - 127.0.0.1:5556:5556 # Dex, which shares this network namespace
+    networks: [database, integration-api]
+    depends_on:
+      postgres: {condition: service_healthy}
+      seed: {condition: service_completed_successfully}
+
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1
+    command: [dex, serve, /etc/dex/config.yaml]
+    volumes:
+      - ./dex.yaml:/etc/dex/config.yaml:ro
+    network_mode: service:open-approval
+    depends_on: [open-approval]
+
+  # The privileged MCP server. Only the gate can reach its MCP endpoint, and
+  # only the gate holds its credential.
+  fakecrm:
+    <<: *demo-image
+    command: [fakecrm, --credential-file, /etc/fakecrm/credential]
+    volumes:
+      - type: volume
+        source: state
+        target: /etc/fakecrm
+        read_only: true
+        volume: {subpath: fakecrm}
+    ports:
+      - 127.0.0.1:8001:8001 # the page with the contacts and the change log
+    networks: [crm]
+    depends_on:
+      seed: {condition: service_completed_successfully}
+
+  gate:
+    <<: *open-approval-image
+    command: [gate]
+    volumes:
+      - type: volume
+        source: state
+        target: /etc/open-approval
+        read_only: true
+        volume: {subpath: gate}
+    networks: [integration-api, crm, agents]
+    depends_on:
+      open-approval: {condition: service_started}
+      fakecrm: {condition: service_started}
+
+  # The scripted agent, run on demand:
+  #   docker compose -f demo/compose.yaml run --rm agent alice-assistant contacts.list
+  agent:
+    <<: *demo-image
+    entrypoint: [/usr/local/bin/demo, agent, --gate, "http://gate:8090/fakecrm/mcp", --tokens, /etc/agent]
+    command: []
+    volumes:
+      - type: volume
+        source: state
+        target: /etc/agent
+        read_only: true
+        volume: {subpath: agent}
+    networks: [agents]
+    depends_on: [gate]
+    profiles: [agent]
+
+networks:
+  database:
+  integration-api:
+  crm:
+  agents:
+
+volumes:
+  postgres:
+  state:

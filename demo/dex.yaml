@@ -1,0 +1,31 @@
+# Dex for the Compose demo: three people, password "demo", fixed user ids.
+# It shares open-approval's network namespace, so http://localhost:5556/dex
+# is the same issuer for your browser and for the service.
+issuer: http://localhost:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+  - id: open-approval
+    name: open-approval
+    secret: demo-client-secret
+    redirectURIs:
+      - http://localhost:8080/auth/callback
+enablePasswordDB: true
+# The subjects in policy.yaml.tmpl are Dex's encoding of these user ids.
+staticPasswords:
+  - email: alice@example.com
+    username: alice
+    userID: 00000000-0000-4000-8000-000000000001
+    hash: "$2a$10$PTv4bLqRZXa30xXe1MsNz.ADJ6RwYVBi9EsrjB1OjqJyzdyRttPR."
+  - email: bob@example.com
+    username: bob
+    userID: 00000000-0000-4000-8000-000000000002
+    hash: "$2a$10$PTv4bLqRZXa30xXe1MsNz.ADJ6RwYVBi9EsrjB1OjqJyzdyRttPR."
+  - email: sam@example.com
+    username: sam
+    userID: 00000000-0000-4000-8000-000000000003
+    hash: "$2a$10$PTv4bLqRZXa30xXe1MsNz.ADJ6RwYVBi9EsrjB1OjqJyzdyRttPR."

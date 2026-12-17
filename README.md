@@ -9,6 +9,14 @@
 
 the AI approval system you have been looking for
 
+## Try it
+
+```sh
+docker compose -f demo/compose.yaml up --build
+```
+
+This runs the whole loop on your laptop: an agent calls a fake CRM through the MCP Gate, and you approve or deny the call in the inbox. [demo/README.md](demo/README.md) walks through the three scenes.
+
 ## Development
 
 You need Go (see `go.mod`) and Docker: the tests start Postgres in a container and fail, rather than skip, without it.

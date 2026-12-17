@@ -1,0 +1,7 @@
+.git
+.github
+.agents
+.claude
+skills-lock.json
+docs
+**/*_test.go

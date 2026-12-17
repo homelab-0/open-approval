@@ -1,0 +1,8 @@
+# Publishes the MCP Gate on localhost:8090, so a real MCP client or a Tool
+# Gateway can call it:
+#
+#   docker compose -f demo/compose.yaml -f demo/compose.mcp-client.yaml up --build
+services:
+  gate:
+    ports:
+      - 127.0.0.1:8090:8090
