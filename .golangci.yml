@@ -1,4 +1,7 @@
 version: "2"
+run:
+  # The end-to-end suite builds only with this tag.
+  build-tags: [e2e]
 linters:
   default: standard
   enable:

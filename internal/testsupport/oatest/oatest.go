@@ -251,7 +251,13 @@ func Hash(token string) string {
 // Integration returns a client that authenticates with the given bearer token.
 // An empty token sends no Authorization header.
 func (i *Instance) Integration(token string) *Client {
-	return &Client{t: i.t, base: i.APIURL, token: token}
+	return NewClient(i.t, i.APIURL, token)
+}
+
+// NewClient returns a client for the Integration API at base, such as the
+// Compose stack's, that authenticates with the bearer token.
+func NewClient(t testing.TB, base, token string) *Client {
+	return &Client{t: t, base: base, token: token}
 }
 
 // Client calls the Integration API.

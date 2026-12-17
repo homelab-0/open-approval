@@ -1,0 +1,44 @@
+# The e2e suite's Tenant Policy: the demo household's, with a rule for each
+# Represented User so the suite can see more than the demo shows. The seed
+# fills in the MCP Gate's Integration token hash and its Runtimes.
+tenant: household
+people:
+  # The subjects are the ones Dex gives its static users in demo/dex.yaml.
+  alice:
+    subject: CiQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDESBWxvY2Fs
+  bob:
+    subject: CiQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDISBWxvY2Fs
+  sam:
+    subject: CiQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMSBWxvY2Fs
+admins: [sam]
+groups:
+  reviewers: [sam]
+integrations:
+  mcp-gate:
+    token_sha256: ["{{.IntegrationTokenSHA256}}"]
+runtimes:
+  mcp-gate:
+{{- range .Runtimes}}
+    {{.ID}}:
+      person: {{.Person}}
+{{- end}}
+# The Scope-change test adds a floor here while the stack runs, making
+# contacts.list a write, and puts this file back afterwards.
+floors:
+  fakecrm.contacts.update: write
+rules:
+  # Alice's assistant: the demo's lifetimes, and reusable Grants a person can
+  # revoke.
+  - match:
+      action: "fakecrm.*"
+      represented_user: alice
+    requirements:
+      - [represented_user, group:reviewers]
+    allow_reusable: true
+  # Bob's assistant: reusable Grants last seconds, so one runs out in a test.
+  - match:
+      action: "fakecrm.*"
+      represented_user: bob
+    requirements:
+      - [represented_user, group:reviewers]
+    reusable_lifetime: 5s

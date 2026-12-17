@@ -86,11 +86,12 @@ services:
         target: /etc/open-approval/policy
         read_only: true
         volume: {subpath: policy}
-    ports:
-      - 127.0.0.1:8080:8080 # the inbox
-      - 127.0.0.1:5556:5556 # Dex, which shares this network namespace
-    networks: [database, integration-api]
+    # open-approval shares Dex's network namespace, so the issuer URL,
+    # http://localhost:5556/dex, is the same for the browser and the service.
+    # Dex holds the namespace, so open-approval can restart on its own.
+    network_mode: service:dex
     depends_on:
+      dex: {condition: service_started}
       migrate: {condition: service_completed_successfully}
       seed: {condition: service_completed_successfully}
 
@@ -99,8 +100,13 @@ services:
     command: [dex, serve, /etc/dex/config.yaml]
     volumes:
       - ./dex.yaml:/etc/dex/config.yaml:ro
-    network_mode: service:open-approval
-    depends_on: [open-approval]
+    # These are open-approval's too, as it shares this network namespace.
+    ports:
+      - 127.0.0.1:8080:8080 # the inbox
+      - 127.0.0.1:5556:5556 # Dex
+    networks:
+      database:
+      integration-api: {aliases: [open-approval]}
 
   # The privileged MCP server. Only the gate can reach its MCP endpoint, and
   # only the gate holds its credential.

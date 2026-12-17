@@ -1,0 +1,22 @@
+# The e2e suite's override of the demo, used as
+#
+#   docker compose -f demo/compose.yaml -f e2e/compose.yaml ...
+#
+# Paths are relative to demo/, the first file's directory. It seeds the e2e
+# Policy, makes the gate answer a pending call after a second, picks up
+# Policy edits within a second, and publishes the Integration API to the
+# suite.
+services:
+  seed:
+    command: [seed, --policy-template, /templates/policy.yaml.tmpl, --out, /state, --gate-wait, "1"]
+    volumes:
+      - ../e2e/policy.yaml.tmpl:/templates/policy.yaml.tmpl:ro
+
+  open-approval:
+    environment:
+      OA_POLICY_RELOAD_INTERVAL: 1s
+
+  # open-approval shares Dex's network namespace, so its ports are here.
+  dex:
+    ports:
+      - 127.0.0.1:8081:8081 # the Integration API
