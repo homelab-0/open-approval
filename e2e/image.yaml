@@ -1,0 +1,14 @@
+# The suite adds this override when OA_E2E_IMAGE names an open-approval image
+# to test, as the release workflow does with the image it is about to publish.
+# The services run that image as it is, pulled if it isn't local, instead of
+# building the checkout.
+services:
+  migrate:
+    image: ${OA_E2E_IMAGE:?}
+    build: !reset null
+  open-approval:
+    image: ${OA_E2E_IMAGE:?}
+    build: !reset null
+  gate:
+    image: ${OA_E2E_IMAGE:?}
+    build: !reset null

@@ -9,7 +9,8 @@
 //
 // It needs Docker Engine 26+ with Compose v2, and the localhost ports the
 // demo publishes, so it can't run beside the demo. OA_E2E_KEEP=1 leaves the
-// stack running afterwards; OA_VERSION tests a published image.
+// stack running afterwards. OA_E2E_IMAGE runs that open-approval image, pulled
+// if it isn't local, instead of building the checkout.
 package e2e
 
 import (
@@ -84,6 +85,9 @@ func run(m *testing.M) int {
 // compose runs docker compose on the e2e stack and returns its stdout.
 func compose(args ...string) (string, error) {
 	files := []string{"-p", project, "-f", filepath.Join("..", "demo", "compose.yaml"), "-f", "compose.yaml"}
+	if os.Getenv("OA_E2E_IMAGE") != "" {
+		files = append(files, "-f", "image.yaml")
+	}
 	cmd := exec.Command("docker", append(append([]string{"compose"}, files...), args...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -1,0 +1,12 @@
+# How GitHub's generated release notes, which GoReleaser uses, group the
+# merged pull requests. Within 0.x a minor release may break configuration,
+# and the notes flag that and every release with a migration: label the pull
+# request breaking-config or migration.
+changelog:
+  categories:
+    - title: Breaking configuration changes
+      labels: [breaking-config]
+    - title: Database migrations
+      labels: [migration]
+    - title: Changes
+      labels: ["*"]
