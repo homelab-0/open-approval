@@ -85,7 +85,7 @@ func run(m *testing.M) int {
 // compose runs docker compose on the e2e stack and returns its stdout.
 func compose(args ...string) (string, error) {
 	files := []string{"-p", project, "-f", filepath.Join("..", "demo", "compose.yaml"), "-f", "compose.yaml"}
-	if os.Getenv("OA_E2E_IMAGE") != "" {
+	if imageUnderTest() != checkoutImage {
 		files = append(files, "-f", "image.yaml")
 	}
 	cmd := exec.Command("docker", append(append([]string{"compose"}, files...), args...)...)

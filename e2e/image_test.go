@@ -22,7 +22,7 @@ func imageUnderTest() string {
 	return checkoutImage
 }
 
-func TestE2E_EveryOpenApprovalServiceRunsTheImageUnderTest(t *testing.T) {
+func TestStack_EveryOpenApprovalServiceRunsTheImageUnderTest(t *testing.T) {
 	want := docker(t, "image", "inspect", "--format", "{{.Id}}", imageUnderTest())
 
 	for _, service := range []string{"migrate", "open-approval", "gate"} {

@@ -18,6 +18,8 @@ type workflow struct {
 	Jobs        map[string]job `yaml:"jobs"`
 }
 
+// job is the part of a job these tests read: its permissions and the Actions
+// or reusable workflow it uses.
 type job struct {
 	Permissions any    `yaml:"permissions"`
 	Uses        string `yaml:"uses"`
@@ -86,9 +88,7 @@ func TestWorkflows_OnlyTheReleaseWorkflowCanWritePackagesOrRequestOIDCTokens(t *
 		if name == "release.yml" {
 			continue
 		}
-		if g := grants(w.Permissions); len(g) > 0 {
-			t.Errorf("%s grants %s to every job", name, strings.Join(g, ", "))
-		}
+		// TestWorkflows_GrantNothingPrivilegedToEveryJob covers the top level.
 		for id, j := range w.Jobs {
 			if g := grants(j.Permissions); len(g) > 0 {
 				t.Errorf("%s's %s job grants %s", name, id, strings.Join(g, ", "))
@@ -97,7 +97,7 @@ func TestWorkflows_OnlyTheReleaseWorkflowCanWritePackagesOrRequestOIDCTokens(t *
 	}
 }
 
-func TestWorkflows_SetLeastPrivilegeForEveryJob(t *testing.T) {
+func TestWorkflows_GrantNothingPrivilegedToEveryJob(t *testing.T) {
 	for name, w := range workflows(t) {
 		if w.Permissions == nil {
 			t.Errorf("%s sets no top-level permissions, so its jobs get the repo default", name)
