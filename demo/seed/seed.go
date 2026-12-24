@@ -31,8 +31,9 @@ type PolicyData struct {
 
 // Runtime is one of the demo's Runtimes and its Represented User.
 type Runtime struct {
-	ID     string
-	Person string
+	ID           string
+	Person       string
+	CredentialID string
 }
 
 // Runtimes are the demo's Runtimes, one for Alice and one for Bob.
@@ -69,7 +70,12 @@ func Run(o Options) (seeded bool, err error) {
 	tmpl.Option("missingkey=error")
 
 	integration, credential := token.New(token.IntegrationPrefix), token.New("crm_")
-	data := PolicyData{IntegrationTokenSHA256: token.SHA256(integration), Runtimes: Runtimes}
+	data := PolicyData{IntegrationTokenSHA256: token.SHA256(integration), Runtimes: append([]Runtime(nil), Runtimes...)}
+	tokens := map[string]string{}
+	for i, r := range data.Runtimes {
+		tokens[r.ID] = token.New("oag_")
+		data.Runtimes[i].CredentialID = token.CredentialID(token.SHA256(tokens[r.ID]))
+	}
 	var policy bytes.Buffer
 	if err := tmpl.Execute(&policy, data); err != nil {
 		return false, err
@@ -96,7 +102,7 @@ runtimes:
 		"fakecrm/credential":      credential + "\n",
 	}
 	for _, r := range Runtimes {
-		t := token.New("oag_")
+		t := tokens[r.ID]
 		files["agent/"+r.ID+".token"] = t + "\n"
 		gate += fmt.Sprintf("  %s:\n    token_sha256: [%s]\n", r.ID, token.SHA256(t))
 	}

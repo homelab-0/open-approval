@@ -1,0 +1,10 @@
+{{- $secrets := list .Values.existingSecret .Values.migration.existingSecret }}
+{{- if .Values.gate.enabled }}
+{{- $secrets = append $secrets .Values.gate.existingSecret }}
+{{- end }}
+{{- with .Values.policy.existingSecret }}
+{{- $secrets = append $secrets . }}
+{{- end }}
+{{- if ne (len $secrets) (len (uniq $secrets)) }}
+{{- fail "Use distinct Secrets for the service, database owner, Policy and Gate" }}
+{{- end }}

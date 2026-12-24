@@ -269,20 +269,12 @@ func TestAcceptance_ConcurrentAuthorizationsNeverUseAGrantAfterItsRevocation(t *
 	}
 }
 
-func TestKillSwitch_TheRuntimesNewRepresentedUserCanCutItOffAfterARemap(t *testing.T) {
+func TestReassignment_RevokesBeforeTheNewPersonCanAct(t *testing.T) {
 	oa := oatest.Start(t, household)
-	gw := oa.Integration(gatewayToken)
-	grant := reusableGrant(t, oa, gw, "alice-assistant", "alice-subject", "a")
-	oa = oa.Restart(strings.Replace(household, "alice-assistant:\n      person: alice", "alice-assistant:\n      person: bob", 1))
-
-	// The Grant is Alice's, so Bob may not revoke it alone, but the Runtime
-	// is now his to cut off.
-	page := grantsPage(t, oa, "bob-subject")
-	if page.Has("revoke-"+grant) || !page.Has("kill-gateway-alice-assistant") || !page.Has("none-alone-gateway-alice-assistant") {
-		t.Fatalf("Bob's Grants page: Revoke %v, Revoke all %v", page.Has("revoke-"+grant), page.Has("kill-gateway-alice-assistant"))
-	}
-	if page = page.Form("kill-gateway-alice-assistant").Submit(); page.Status != http.StatusOK || !page.Has("no-grants") {
-		t.Fatalf("after Revoke all: %d", page.Status)
+	grant := reusableGrant(t, oa, oa.Integration(gatewayToken), "alice-assistant", "alice-subject", "a")
+	oa = oa.Restart(remapAlice())
+	if !grantsPage(t, oa, "bob-subject").Has("no-grants") {
+		t.Fatal("Bob inherited Alice's Grant")
 	}
 	if revoked := eventsOfType(oa.AuditEvents(), "grant.revoked"); len(revoked) != 1 || revoked[0]["grant_id"] != grant {
 		t.Errorf("grant.revoked events = %v", revoked)

@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const consumeLogin = `-- name: ConsumeLogin :one
@@ -28,6 +30,26 @@ func (q *Queries) ConsumeLogin(ctx context.Context, arg ConsumeLoginParams) ([]b
 	var login []byte
 	err := row.Scan(&login)
 	return login, err
+}
+
+const currentPerson = `-- name: CurrentPerson :one
+SELECT person_id FROM people
+WHERE tenant = $1 AND handle = $2 AND binding = $3 AND member AND NOT suspended
+FOR SHARE
+`
+
+type CurrentPersonParams struct {
+	Tenant  string
+	Handle  string
+	Binding string
+}
+
+// Locks the authorized identity until the caller's transaction commits.
+func (q *Queries) CurrentPerson(ctx context.Context, arg CurrentPersonParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, currentPerson, arg.Tenant, arg.Handle, arg.Binding)
+	var person_id uuid.UUID
+	err := row.Scan(&person_id)
+	return person_id, err
 }
 
 const deleteEndedSessions = `-- name: DeleteEndedSessions :exec
@@ -57,7 +79,7 @@ func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
 }
 
 const getSession = `-- name: GetSession :one
-SELECT token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time FROM sessions WHERE token_hash = $1
+SELECT token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id FROM sessions WHERE token_hash = $1
 `
 
 func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (Session, error) {
@@ -72,13 +94,14 @@ func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (Session, er
 		&i.LastSeenAt,
 		&i.ExpiresAt,
 		&i.AuthTime,
+		&i.PersonID,
 	)
 	return i, err
 }
 
 const insertSession = `-- name: InsertSession :exec
-INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time)
-VALUES ($1, $2, $3, $4, $5, $5, $6, $7)
+INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id)
+VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8)
 `
 
 type InsertSessionParams struct {
@@ -89,6 +112,7 @@ type InsertSessionParams struct {
 	CreatedAt time.Time
 	ExpiresAt time.Time
 	AuthTime  *time.Time
+	PersonID  *uuid.UUID
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) error {
@@ -100,8 +124,36 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.CreatedAt,
 		arg.ExpiresAt,
 		arg.AuthTime,
+		arg.PersonID,
 	)
 	return err
+}
+
+const loginEpoch = `-- name: LoginEpoch :one
+SELECT epoch FROM identity_epoch
+`
+
+func (q *Queries) LoginEpoch(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, loginEpoch)
+	var epoch int64
+	err := row.Scan(&epoch)
+	return epoch, err
+}
+
+const loginFresh = `-- name: LoginFresh :one
+SELECT login_epoch <= $1::bigint FROM people WHERE person_id = $2
+`
+
+type LoginFreshParams struct {
+	LoginEpoch int64
+	PersonID   uuid.UUID
+}
+
+func (q *Queries) LoginFresh(ctx context.Context, arg LoginFreshParams) (bool, error) {
+	row := q.db.QueryRow(ctx, loginFresh, arg.LoginEpoch, arg.PersonID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const touchSession = `-- name: TouchSession :exec

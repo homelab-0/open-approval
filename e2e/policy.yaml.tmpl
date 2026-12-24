@@ -16,11 +16,14 @@ groups:
 integrations:
   mcp-gate:
     token_sha256: ["{{.IntegrationTokenSHA256}}"]
+runtime_revision: 1
 runtimes:
   mcp-gate:
 {{- range .Runtimes}}
     {{.ID}}:
       person: {{.Person}}
+      type: personal
+      credential_ids: ["{{.CredentialID}}"]
 {{- end}}
 # The Scope-change test adds a floor here while the stack runs, making
 # contacts.list a write, and puts this file back afterwards.

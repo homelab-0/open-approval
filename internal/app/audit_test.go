@@ -349,7 +349,7 @@ func TestStart_WarnsWhenTheServiceOwnsTheSchema(t *testing.T) {
 	if err := oa.AsDatabaseAdmin("ALTER SCHEMA public OWNER TO " + pgtest.ServiceRole); err != nil {
 		t.Fatal(err)
 	}
-	again := oatest.Start(t, household, oatest.WithDatabase(oa.DatabaseURL),
+	again := oatest.Start(t, household, oatest.WithIssuer(oa.Issuer), oatest.WithDatabase(oa.DatabaseURL),
 		oatest.WithEnv("OA_MIGRATION_DATABASE_URL", pgtest.OwnerURL(t, oa.DatabaseURL)))
 	if logs := again.Logs(); !strings.Contains(logs, "set OA_MIGRATION_DATABASE_URL") {
 		t.Errorf("no warning when the service could drop the schema:\n%s", logs)

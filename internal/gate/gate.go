@@ -23,6 +23,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/homelab-0/open-approval/internal/clock"
+	"github.com/homelab-0/open-approval/internal/token"
 )
 
 // Config is what the gate fronts, and whom it lets in.
@@ -96,8 +97,9 @@ type Gate struct {
 }
 
 type runtimeToken struct {
-	id   string
-	hash []byte
+	credential string
+	id         string
+	hash       []byte
 }
 
 // maxRequestBytes bounds a message from a client; maxResponseBytes one from a server.
@@ -171,7 +173,7 @@ func New(cfg Config, opts Options) (*Gate, error) {
 			if err != nil || len(hash) != sha256.Size {
 				return nil, fmt.Errorf("runtime %s: token_sha256 must be 64 hex characters", id)
 			}
-			g.runtimes = append(g.runtimes, runtimeToken{id: id, hash: hash})
+			g.runtimes = append(g.runtimes, runtimeToken{id: id, hash: hash, credential: token.CredentialID(hex.EncodeToString(hash))})
 		}
 	}
 	return g, nil
@@ -232,19 +234,19 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // runtime is the Runtime whose gate token made the request.
-func (g *Gate) runtime(r *http.Request) (string, bool) {
+func (g *Gate) runtime(r *http.Request) (runtimeToken, bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || token == "" {
-		return "", false
+		return runtimeToken{}, false
 	}
 	sum := sha256.Sum256([]byte(token))
-	found := ""
+	var found runtimeToken
 	for _, rt := range g.runtimes {
 		if subtle.ConstantTimeCompare(sum[:], rt.hash) == 1 {
-			found = rt.id
+			found = rt
 		}
 	}
-	return found, found != ""
+	return found, found.id != ""
 }
 
 // sessionHeaders pass between client and server in both directions.

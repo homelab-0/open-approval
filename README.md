@@ -17,51 +17,88 @@ docker compose -f demo/compose.yaml up --build
 
 This runs the whole loop on your laptop: an agent calls a fake CRM through the MCP Gate, and you approve or deny the call in the inbox. [demo/README.md](demo/README.md) walks through the three scenes.
 
-## Releases
+## Deploy on Kubernetes
 
-Each `vX.Y.Z` tag publishes:
+[Deploy Open Approval and the MCP Gate](docs/deployment.md) covers a clean Helm installation, OIDC enrollment, shared chat routing and how to verify who can approve each request. Use a [completed release](https://github.com/homelab-0/open-approval/releases/latest) for installation.
+
+## Build a local image and Helm chart
+
+With Docker Buildx and Helm installed, run `scripts/build-local.sh`. It loads a development image into Docker and writes a matching chart package under `dist/`. Nothing is pushed. See the [chart guide](charts/open-approval/README.md) for the database, Policy, OIDC and optional MCP Gate setup.
+
+[Register Runtimes and upgrade existing installations](docs/runtime-registration.md) before enabling traffic. The service requires a verified credential ID on each Invocation. Read [Identity Recovery](docs/identity-recovery.md) for existing membership adoption, operator authorization and safe retries.
+
+<a id="releases"></a>
+
+## Release targets
+
+The [release pipeline](docs/releases.md) prepares the following artifacts for a `vX.Y.Z` tag. Local builds are unsigned. Publication requires the Kubernetes acceptance suite.
 
 - the image `ghcr.io/homelab-0/open-approval`, tagged `X.Y.Z` and `X.Y`, for linux/amd64 and linux/arm64. It runs the service (`serve`) and the MCP Gate (`gate`).
-- raw linux and darwin binaries, with `checksums.txt`, on the [GitHub release](https://github.com/homelab-0/open-approval/releases).
+- the matching Helm chart `oci://ghcr.io/homelab-0/charts/open-approval`, version `X.Y.Z`.
+- raw linux and darwin binaries for amd64 and arm64, with `checksums.txt`, on the [GitHub release](https://github.com/homelab-0/open-approval/releases).
 
-Every push to `main` also publishes an edge image tagged `sha-<short commit>`. No image is ever tagged `latest`. The end-to-end suite runs on each image before it is pushed.
+Each push to `main` targets an edge image tagged `sha-<short commit>`. The workflow avoids the `latest` tag. Both native Linux runners must pass the end-to-end suite before publication.
 
-Everything is signed by the release workflow, keyless, through Sigstore. To check that an image came from this repo's release workflow, verify its signature and its SLSA provenance:
+After publication, use Bash on Linux with ORAS, Cosign, GitHub CLI, jq, Helm and GNU coreutils. Start in a new private directory. Use a GitHub CLI login that can read the attestations. Keep registry credentials separate. Copy the full tag commit and both OCI digests from the trusted release workflow run, including the `sha256:` prefixes on the digests. Stop on any error or missing evidence. The example uses v0.1.0.
 
-```sh
-cosign verify ghcr.io/homelab-0/open-approval:0.1.0 \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/homelab-0/open-approval/.github/workflows/release.yml@refs/tags/v0.1.0
-
-gh attestation verify oci://ghcr.io/homelab-0/open-approval:0.1.0 \
-  --repo homelab-0/open-approval \
-  --signer-workflow homelab-0/open-approval/.github/workflows/release.yml
+```bash
+set -euo pipefail
+umask 077
+version=0.1.0
+repo=homelab-0/open-approval
+workflow=$repo/.github/workflows/release.yml
+ref=refs/tags/v$version
+image=ghcr.io/$repo
+chart=ghcr.io/homelab-0/charts/open-approval
+read -rp 'Release commit SHA > ' commit
+read -rp 'Image index digest > ' image_digest
+read -rp 'Chart manifest digest > ' chart_digest
+[[ $commit =~ ^[0-9a-f]{40}$ ]]
+[[ $image_digest =~ ^sha256:[0-9a-f]{64}$ && $chart_digest =~ ^sha256:[0-9a-f]{64}$ ]]
+test "$(oras resolve "$image:$version")" = "$image_digest"
+test "$(oras resolve "$chart:$version")" = "$chart_digest"
+signer=(--certificate-oidc-issuer https://token.actions.githubusercontent.com
+        --certificate-identity "https://github.com/$workflow@$ref")
+provenance=(--repo "$repo" --signer-workflow "$workflow" --source-ref "$ref" --source-digest "$commit")
+for artifact in "$image@$image_digest" "$chart@$chart_digest"; do
+  cosign verify "$artifact" "${signer[@]}"
+  gh attestation verify "oci://$artifact" "${provenance[@]}"
+done
 ```
 
-Each platform's image has an SPDX SBOM attested on it. Take the image's digest from `docker buildx imagetools inspect ghcr.io/homelab-0/open-approval:0.1.0`, then:
+Verify the two signed platform manifests and the SPDX attestations. Check the downloaded chart bytes against the signed manifest's content layer. Keep the verified package for installation.
 
-```sh
-gh attestation verify oci://ghcr.io/homelab-0/open-approval@sha256:<digest> \
-  --repo homelab-0/open-approval \
-  --signer-workflow homelab-0/open-approval/.github/workflows/release.yml \
-  --predicate-type https://spdx.dev/Document/v2.3
+```bash
+oras manifest fetch "$image@$image_digest" > index.json
+for arch in amd64 arm64; do
+  platform=$(jq -er --arg arch "$arch" '
+    [.manifests[] | select(.platform.os=="linux" and .platform.architecture==$arch)]
+    | select(length==1) | .[0].digest' index.json)
+  cosign verify "$image@$platform" "${signer[@]}"
+  gh attestation verify "oci://$image@$platform" "${provenance[@]}" \
+    --predicate-type https://spdx.dev/Document/v2.3
+done
+package="open-approval-$version.tgz"
+helm pull "oci://$chart" --version "$version"
+layer=$(oras manifest fetch "$chart@$chart_digest" | jq -er '
+  [.layers[] | select(.mediaType=="application/vnd.cncf.helm.chart.content.v1.tar+gzip")]
+  | select(length==1) | .[0].digest')
+test "sha256:$(sha256sum "$package" | cut -d' ' -f1)" = "$layer"
+helm show chart "$package"
 ```
 
-For a binary, verify the checksums' signature, then the binary's checksum and provenance:
+Confirm both `version` and `appVersion` match the image version. Download the operator binary for your machine. Change the suffix to `linux_arm64` for ARM Linux. Verify the signature on the checksum list, the selected file's checksum and its provenance before executing it.
 
-```sh
-cosign verify-blob checksums.txt \
-  --bundle checksums.txt.sigstore.json \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/homelab-0/open-approval/.github/workflows/release.yml@refs/tags/v0.1.0
-sha256sum --check --ignore-missing checksums.txt
-
-gh attestation verify open-approval_0.1.0_linux_amd64 \
-  --repo homelab-0/open-approval \
-  --signer-workflow homelab-0/open-approval/.github/workflows/release.yml
+```bash
+binary=open-approval_${version}_linux_amd64
+gh release download "v$version" --repo "$repo" --pattern "$binary" --pattern 'checksums.txt*'
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json "${signer[@]}"
+expected=$(awk -v file="$binary" '$2==file {print $1}' checksums.txt)
+test "$(sha256sum "$binary" | cut -d' ' -f1)" = "$expected"
+gh attestation verify "$binary" "${provenance[@]}"
 ```
 
-An edge image is signed from `main` instead, so its identity ends in `@refs/heads/main`.
+Continue with [database and cluster setup](docs/deployment.md#obtain-the-release). Edge images use the signing ref `refs/heads/main` and the corresponding push commit. They have no matching published chart.
 
 ## Development
 

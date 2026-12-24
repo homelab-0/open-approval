@@ -22,6 +22,7 @@ var ErrGrantNotActive = errors.New("grant no longer active")
 type RuntimeGrants struct {
 	Integration string
 	RuntimeID   string
+	RuntimeName string
 	// RepresentedUser is who the Runtime acts for; empty for no one.
 	RepresentedUser string
 	// CanKill is whether the Person may use the Runtime's Kill Switch.
@@ -62,6 +63,7 @@ func (s *Service) Grants(ctx context.Context, tenant *policy.Tenant, handle stri
 			rg := RuntimeGrants{Integration: g.Integration, RuntimeID: g.RuntimeID, CanKill: mayKill(tenant, g.Integration, g.RuntimeID, handle)}
 			if rt, ok := tenant.Runtime(g.Integration, g.RuntimeID); ok {
 				rg.RepresentedUser = rt.Person
+				rg.RuntimeName = rt.Name
 			}
 			out = append(out, rg)
 		}
@@ -100,6 +102,18 @@ func mayKill(tenant *policy.Tenant, integration, runtime, handle string) bool {
 // no longer active is ErrGrantNotActive.
 func (s *Service) Revoke(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID) error {
 	return s.inTx(ctx, func(q *db.Queries) error {
+		current, err := tenant.CurrentRegistration(ctx, q)
+		if err != nil {
+			return err
+		}
+		if _, active, err := tenant.CurrentPerson(ctx, q, handle); err != nil {
+			return err
+		} else if !active {
+			return ErrNotPermitted
+		}
+		if !current {
+			return ErrNotPermitted
+		}
 		// The Runtime's lock first, as Authorization takes it: one already
 		// running finishes with the Grant, and the next sees it revoked.
 		rt, err := q.TenantGrantRuntime(ctx, db.TenantGrantRuntimeParams{ID: id, Tenant: tenant.Slug})
@@ -190,6 +204,18 @@ func (s *Service) KillSwitch(ctx context.Context, tenant *policy.Tenant, handle,
 		return ErrNotFound
 	}
 	return s.inTx(ctx, func(q *db.Queries) error {
+		current, err := tenant.CurrentRegistration(ctx, q)
+		if err != nil {
+			return err
+		}
+		if _, active, err := tenant.CurrentPerson(ctx, q, handle); err != nil {
+			return err
+		} else if !active {
+			return ErrNotPermitted
+		}
+		if !current {
+			return ErrNotPermitted
+		}
 		// One Authorization of the Runtime at a time: the next one sees
 		// every Grant revoked.
 		if err := q.LockRuntime(ctx, db.LockRuntimeParams{Integration: integration, RuntimeID: runtime}); err != nil {

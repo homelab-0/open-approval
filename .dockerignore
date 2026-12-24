@@ -6,3 +6,6 @@ skills-lock.json
 docs
 **/*_test.go
 **/.env
+charts
+dist
+scripts

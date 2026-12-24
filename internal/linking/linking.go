@@ -128,7 +128,8 @@ func (s *Service) Undeliverable(ctx context.Context, tenant, person string) ([]s
 // Link binds the account a Person proved on a Channel to them. The link is
 // made only once the Channel has delivered its confirmation to the account.
 // A refused link is recorded, and returned as one of the Err values.
-func (s *Service) Link(ctx context.Context, tenant, person string, ch channel.Channel, acct channel.Account) error {
+func (s *Service) Link(ctx context.Context, t *policy.Tenant, person string, ch channel.Channel, acct channel.Account) error {
+	tenant := t.Slug
 	if s.requireMFA[ch.Name()] && !acct.MFA {
 		return s.refuse(ctx, tenant, person, ch, acct, ErrMFARequired)
 	}
@@ -138,7 +139,7 @@ func (s *Service) Link(ctx context.Context, tenant, person string, ch channel.Ch
 	case err != nil:
 		return err
 	}
-	err := s.link(ctx, tenant, person, ch, acct)
+	err := s.link(ctx, t, person, ch, acct)
 	var failed deliveryError
 	switch {
 	case errors.Is(err, channel.ErrUndeliverable):
@@ -171,10 +172,16 @@ func (s *Service) alreadyLinked(ctx context.Context, tenant, person string, ch c
 	}
 }
 
-func (s *Service) link(ctx context.Context, tenant, person string, ch channel.Channel, acct channel.Account) error {
+func (s *Service) link(ctx context.Context, t *policy.Tenant, person string, ch channel.Channel, acct channel.Account) error {
+	tenant := t.Slug
 	now := s.clock.Now()
 	return store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
+		if _, active, err := t.CurrentPerson(ctx, q, person); err != nil {
+			return err
+		} else if !active {
+			return ErrNotFound
+		}
 		id := uuid.New()
 		if err := q.InsertLinkedAccount(ctx, db.InsertLinkedAccountParams{
 			ID: id, Tenant: tenant, Person: person, Channel: ch.Name(),
@@ -214,6 +221,11 @@ func (s *Service) Unlink(ctx context.Context, tenant *policy.Tenant, actor strin
 	now := s.clock.Now()
 	return store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
+		if _, active, err := tenant.CurrentPerson(ctx, q, actor); err != nil {
+			return err
+		} else if !active {
+			return ErrNotFound
+		}
 		row, err := q.LockLinkedAccount(ctx, db.LockLinkedAccountParams{ID: id, Tenant: tenant.Slug})
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):

@@ -398,16 +398,19 @@ people:
 integrations:
   allotment-gateway:
     token_sha256: [%q]
+runtime_revision: 1
 runtimes:
   allotment-gateway:
     erin-assistant:
       person: erin
+      type: personal
+      credential_ids: [%q]
 rules:
   - match:
       action: "fakecrm.*"
     requirements:
       - [represented_user]
-`, oatest.Hash(allotmentToken))
+`, oatest.Hash(allotmentToken), oatest.Hash("erin-assistant"))
 
 func TestPolicy_AnIntegrationNeverMovesToAnotherTenant(t *testing.T) {
 	cm := newConfigMap(t, map[string]string{"household.yaml": household, "neighbours.yaml": neighbours})
@@ -418,7 +421,7 @@ func TestPolicy_AnIntegrationNeverMovesToAnotherTenant(t *testing.T) {
 	// In one swap, the household gives up its gateway and the neighbours
 	// take it, with the same token.
 	without := strings.Replace(household, fmt.Sprintf("integrations:\n  gateway:\n    token_sha256: [%q]\n", oatest.Hash(gatewayToken)), "", 1)
-	without = strings.Replace(without, "runtimes:\n  gateway:\n    alice-assistant:\n      person: alice\n    bob-assistant:\n      person: bob\n    retired-assistant:\n      person: bob\n      enabled: false\n", "", 1)
+	without = revision(without[:strings.Index(without, "runtimes:")]+without[strings.Index(without, "rules:"):], 2)
 	taking := strings.Replace(neighbours, "integrations:\n", fmt.Sprintf("integrations:\n  gateway:\n    token_sha256: [%q]\n", oatest.Hash(gatewayToken)), 1)
 	cm.update(map[string]string{"household.yaml": without, "neighbours.yaml": taking})
 
@@ -499,7 +502,7 @@ func rollBackTo(t *testing.T, oa *oatest.Instance, version int) {
 // migrating it as its owner.
 func upgradeEnv(t *testing.T, oa *oatest.Instance, opts ...oatest.Option) map[string]string {
 	t.Helper()
-	return oatest.Env(t, "", append([]oatest.Option{oatest.WithDatabase(oa.DatabaseURL),
+	return oatest.Env(t, "", append([]oatest.Option{oatest.WithIssuer(oa.Issuer), oatest.WithDatabase(oa.DatabaseURL),
 		oatest.WithEnv("OA_MIGRATION_DATABASE_URL", pgtest.OwnerURL(t, oa.DatabaseURL))}, opts...)...)
 }
 

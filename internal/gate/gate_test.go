@@ -11,6 +11,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -43,18 +45,23 @@ admins: [alice]
 integrations:
   gate:
     token_sha256: [%q]
+runtime_revision: 1
 runtimes:
   gate:
     alice-assistant:
       person: alice
+      type: personal
+      credential_ids: [%q]
     bob-assistant:
       person: bob
+      type: personal
+      credential_ids: [%q]
 rules:
   - match:
       action: "fakecrm.*"
     requirements:
       - [represented_user]
-`, oatest.Hash(gateToken))
+`, oatest.Hash(gateToken), oatest.Hash("open-approval/gate-credential/v1:"+oatest.Hash(aliceToken)), oatest.Hash("open-approval/gate-credential/v1:"+oatest.Hash(bobToken)))
 
 // crm is a fake CRM MCP server. Its change log is what really happened.
 type crm struct {
@@ -193,6 +200,11 @@ func (c *crm) Changes() []string {
 // startGate runs a gate in front of the CRM, asking the service at apiURL.
 func startGate(t *testing.T, apiURL string, crmURL string, tools ...map[string]gate.Tool) string {
 	t.Helper()
+	return gateWithTokens(t, apiURL, crmURL, []string{oatest.Hash(aliceToken)}, tools...)
+}
+
+func gateWithTokens(t *testing.T, apiURL, crmURL string, hashes []string, tools ...map[string]gate.Tool) string {
+	t.Helper()
 	server := gate.Server{URL: crmURL, Credential: crmSecret, Account: "household-crm"}
 	if len(tools) > 0 {
 		server.Tools = tools[0]
@@ -201,7 +213,7 @@ func startGate(t *testing.T, apiURL string, crmURL string, tools ...map[string]g
 		Service: gate.Service{URL: apiURL, Token: gateToken, Wait: 0},
 		Servers: map[string]gate.Server{"fakecrm": server},
 		Runtimes: map[string]gate.Runtime{
-			"alice-assistant": {TokenSHA256: []string{oatest.Hash(aliceToken)}},
+			"alice-assistant": {TokenSHA256: hashes},
 			"bob-assistant":   {TokenSHA256: []string{oatest.Hash(bobToken)}},
 		},
 	}, gate.Options{})
@@ -772,5 +784,45 @@ func TestGate_PassesProgressOnWhileAnApprovedCallRuns(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("no progress reached the client while the call ran")
+	}
+}
+
+func TestGate_RetiredCredentialCannotSpendAGrantDuringRollout(t *testing.T) {
+	oa := oatest.Start(t, household, oatest.WithEnv("OA_POLICY_RELOAD_INTERVAL", "50ms"))
+	crm := startCRM(t)
+	old := connect(t, startGate(t, oa.APIURL, crm.URL), "fakecrm", aliceToken)
+	const replacement = "gate_replacement-for-alice-012345678901234"
+	updated := gateWithTokens(t, oa.APIURL, crm.URL, []string{oatest.Hash(aliceToken), oatest.Hash(replacement)})
+	current := connect(t, updated, "fakecrm", replacement)
+	args := map[string]any{"id": "c-1", "email": "dana@example.com"}
+	// Gate first. The new credential has no authority yet.
+	if code, _, _ := refusal(t, call(t, current, "contacts.update", args)); code != "not_permitted" {
+		t.Fatalf("premature rotation: %s", code)
+	}
+	approve(t, oa, "alice-subject", call(t, old, "contacts.update", args))
+	id := func(token string) string {
+		return oatest.Hash("open-approval/gate-credential/v1:" + oatest.Hash(token))
+	}
+	doc := strings.Replace(household, id(aliceToken), id(replacement), 1)
+	doc = strings.Replace(doc, "runtime_revision: 1", "runtime_revision: 2", 1)
+	if err := os.WriteFile(filepath.Join(oa.PolicyDir, "tenant.yaml"), []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for strings.Count(oa.Logs(), `"msg":"policy loaded"`) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("reload: %s", oa.Logs())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Both the stale Gate and a Gate accepting both credentials must report
+	// which token actually matched, even when the other token is valid.
+	for _, client := range []*mcp.ClientSession{old, connect(t, updated, "fakecrm", aliceToken)} {
+		if code, _, _ := refusal(t, call(t, client, "contacts.update", args)); code != "not_permitted" {
+			t.Fatalf("old credential: %s", code)
+		}
+	}
+	if done := call(t, current, "contacts.update", args); done.IsError || len(crm.Changes()) != 1 {
+		t.Fatal("current credential did not spend the original Grant exactly once")
 	}
 }

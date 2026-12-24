@@ -75,6 +75,7 @@ type Authorization struct {
 	SettledAt      *time.Time
 	SettledByKind  *string
 	SettledBy      *string
+	ReplayBlocked  bool
 }
 
 type ChannelCursor struct {
@@ -160,17 +161,42 @@ type Grant struct {
 	ConnectionLabel   string
 	AccountVerified   bool
 	RevokedAt         *time.Time
+	RuntimeRevision   int64
 }
 
 type IdempotencyKey struct {
 	Integration string
-	Key         string
+	RetryKey    string
 	RequestHash []byte
 	Status      *int32
 	ContentType *string
 	Body        []byte
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
+}
+
+type IdentityBaseline struct {
+	Tenant   string
+	Approved string
+}
+
+type IdentityEpoch struct {
+	Singleton bool
+	Epoch     int64
+}
+
+type IdentityHistory struct {
+	Binding  string
+	PersonID uuid.UUID
+}
+
+type IdentityRecovery struct {
+	Operation  uuid.UUID
+	PersonID   uuid.UUID
+	Revision   int64
+	Intent     string
+	Authorizer string
+	Completed  bool
 }
 
 type IntegrationTenant struct {
@@ -199,6 +225,17 @@ type PendingLink struct {
 	ExpiresAt   time.Time
 }
 
+type Person struct {
+	LoginEpoch int64
+	PersonID   uuid.UUID
+	Tenant     string
+	Handle     string
+	Binding    string
+	Revision   int64
+	Member     bool
+	Suspended  bool
+}
+
 type PolicyRejection struct {
 	Source     string
 	Hash       string
@@ -214,6 +251,30 @@ type PolicyVersion struct {
 	LoadedAt time.Time
 }
 
+type RuntimeBinding struct {
+	Integration string
+	RuntimeID   string
+	Person      string
+	Enabled     bool
+	Retired     bool
+	Suspended   bool
+}
+
+type RuntimeCredential struct {
+	CredentialID string
+	Integration  string
+	RuntimeID    string
+	ExpiresAt    *time.Time
+	Retired      bool
+	Compromised  bool
+}
+
+type RuntimeSet struct {
+	Tenant      string
+	Revision    int64
+	Fingerprint string
+}
+
 type Session struct {
 	TokenHash  []byte
 	Issuer     *string
@@ -223,4 +284,5 @@ type Session struct {
 	LastSeenAt time.Time
 	ExpiresAt  time.Time
 	AuthTime   *time.Time
+	PersonID   *uuid.UUID
 }

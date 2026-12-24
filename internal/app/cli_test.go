@@ -14,9 +14,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/homelab-0/open-approval/internal/app"
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
+	"github.com/homelab-0/open-approval/internal/testsupport/oidctest"
 	"github.com/homelab-0/open-approval/internal/testsupport/pgtest"
 )
 
@@ -328,12 +330,13 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 
 func TestStart_ReplicasMigrateTheSameDatabaseConcurrently(t *testing.T) {
 	dbURL := pgtest.NewEmptyDatabase(t)
+	issuer := oidctest.Start(t, time.Now)
 	var wg sync.WaitGroup
 	for range 3 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			oa := oatest.Start(t, household, oatest.WithDatabase(dbURL))
+			oa := oatest.Start(t, household, oatest.WithDatabase(dbURL), oatest.WithIssuer(issuer))
 			pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "x", fmt.Sprint(&oa)))
 		}()
 	}

@@ -167,6 +167,18 @@ func (o origin) linkedAccount() *uuid.UUID {
 func (s *Service) decide(ctx context.Context, tenant *policy.Tenant, reviewer string, id uuid.UUID, verdict Verdict, choice Choice, from origin) error {
 	var refusal error
 	err := s.inTx(ctx, func(q *db.Queries) error {
+		current, err := tenant.CurrentRegistration(ctx, q)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return errors.New("stale Runtime registration")
+		}
+		if _, active, err := tenant.CurrentPerson(ctx, q, reviewer); err != nil {
+			return err
+		} else if !active {
+			return ErrNotEligible
+		}
 		// A Channel's Linked Account first, before the request, as
 		// unlinking takes it before the Runtimes it revokes Grants under.
 		linked := true
@@ -188,6 +200,11 @@ func (s *Service) decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		}
 		if err != nil {
 			return err
+		}
+		if active, err := tenant.RuntimeAvailable(ctx, q, row.Integration, row.RuntimeID); err != nil {
+			return err
+		} else if !active && row.State == "pending" {
+			return ErrNotEligible
 		}
 		decisions, err := q.ListDecisions(ctx, id)
 		if err != nil {
@@ -298,7 +315,9 @@ func approve(ctx context.Context, q *db.Queries, tenant *policy.Tenant, row db.A
 	if err := audit.Append(ctx, q, event(audit.ApprovalRequestApproved)); err != nil {
 		return err
 	}
-	g, err := q.InsertGrant(ctx, grantFor(row, chosen, now, policyVersion(tenant)))
+	params := grantFor(row, chosen, now, policyVersion(tenant))
+	params.RuntimeRevision = tenant.RuntimeRevision
+	g, err := q.InsertGrant(ctx, params)
 	if err != nil {
 		return err
 	}

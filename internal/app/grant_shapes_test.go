@@ -184,7 +184,17 @@ func TestDecide_AnUpgradeKeepsEarlierDecisions(t *testing.T) {
 	approveAs(t, oa, ref, nil)
 	// Back to before Decisions recorded more than their shape.
 	rollBackTo(t, oa, 6)
-	if code, _, stderr := run(t, upgradeEnv(t, oa, oatest.WithPolicyFile("tenant.yaml", household)), "serve"); code != 0 {
+	env := upgradeEnv(t, oa, oatest.WithPolicyFile("tenant.yaml", household))
+	if code, _, msg := run(t, env, "migrate"); code != 0 {
+		t.Fatal(msg)
+	}
+	if code, _, msg := run(t, env, "runtime", "adopt", "household", oatest.Hash(household)); code != 0 {
+		t.Fatal(msg)
+	}
+	if code, _, msg := run(t, env, "identity", "adopt", "household", oatest.Hash(household)); code != 0 {
+		t.Fatal(msg)
+	}
+	if code, _, stderr := run(t, env, "serve"); code != 0 {
 		t.Fatalf("serve after the upgrade: exit %d\n%s", code, stderr)
 	}
 }

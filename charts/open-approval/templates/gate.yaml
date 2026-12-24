@@ -1,0 +1,34 @@
+{{- if .Values.gate.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oa-{{ .Release.Name }}-gate
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "oa.labels" . | nindent 6 }}
+      app.kubernetes.io/component: gate
+  template:
+    metadata:
+      labels:
+        {{- include "oa.labels" . | nindent 8 }}
+        app.kubernetes.io/component: gate
+    spec:
+      {{- include "oa.pod" . | nindent 6 }}
+      terminationGracePeriodSeconds: 70
+      containers:
+        - name: gate
+          {{- include "oa.container" . | nindent 10 }}
+          args: ["gate"]
+          ports:
+            - {name: mcp, containerPort: 8090}
+            - {name: metrics, containerPort: 9090}
+          {{- include "oa.probes" . | nindent 10 }}
+          volumeMounts:
+            - {name: gate, mountPath: /etc/open-approval, readOnly: true}
+      volumes:
+        - name: gate
+          secret:
+            secretName: {{ .Values.gate.existingSecret | quote }}
+{{- end }}

@@ -234,7 +234,7 @@ func TestRetention_KeepsEachRequestNinetyDaysFromWhenAllOfItIsFinal(t *testing.T
 func TestRetention_ConcurrentReplicasPruneOnce(t *testing.T) {
 	opts := []oatest.Option{oatest.WithEnv("OA_AUDIT_RETENTION", "30d"), retaining()}
 	oa := oatest.Start(t, household, opts...)
-	replica := oatest.Start(t, household, append(opts, oatest.WithDatabase(oa.DatabaseURL))...)
+	replica := oatest.Start(t, household, append(opts, oatest.WithIssuer(oa.Issuer), oatest.WithDatabase(oa.DatabaseURL))...)
 	gw := oa.Integration(gatewayToken)
 	ref := pendingRef(t, authorize(gw, "alice-assistant", "old", "k1"))
 	decide(t, oa, "alice-subject", ref, "deny")
@@ -288,7 +288,7 @@ func TestRetention_PrunesOnlyAStartOfTheChainThatIsAllOld(t *testing.T) {
 	oa := oatest.Start(t, household, opts...)
 	// A replica whose clock runs 20 days ahead stamps an event between two
 	// of the other's.
-	replica := oatest.Start(t, household, append(opts, oatest.WithDatabase(oa.DatabaseURL))...)
+	replica := oatest.Start(t, household, append(opts, oatest.WithIssuer(oa.Issuer), oatest.WithDatabase(oa.DatabaseURL))...)
 	replica.Clock.Advance(20 * 24 * time.Hour)
 	gw := oa.Integration(gatewayToken)
 	authorize(gw, "alice-assistant", "first", "k1")
@@ -330,7 +330,7 @@ func TestRetention_KeepsEventsNotYetCopiedToStdout(t *testing.T) {
 	if _, err := holder.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended('audit-export', 0))`); err != nil {
 		t.Fatal(err)
 	}
-	replica := oatest.Start(t, household, oatest.WithDatabase(oa.DatabaseURL), retaining(),
+	replica := oatest.Start(t, household, oatest.WithIssuer(oa.Issuer), oatest.WithDatabase(oa.DatabaseURL), retaining(),
 		oatest.WithEnv("OA_AUDIT_STDOUT", "true"), oatest.WithEnv("OA_AUDIT_RETENTION", "30d"))
 	replica.Clock.Advance(31 * 24 * time.Hour)
 	time.Sleep(300 * time.Millisecond)

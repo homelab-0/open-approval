@@ -75,7 +75,7 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 		// A key already answered replays at once, without waiting or acting.
 		if stored, err := db.New(s.Pool).GetIdempotencyKey(ctx, db.GetIdempotencyKeyParams{Integration: integ, Key: key}); err == nil &&
 			stored.Status != nil && s.Clock.Now().Before(stored.ExpiresAt) {
-			replay(w, stored, hash)
+			s.replay(w, r, stored, hash, body, nil)
 			return
 		}
 		s.awaitBeforeClaim(r, body, key, hash)
@@ -102,7 +102,7 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 			s.unavailable(w, r, "idempotency store failed", err)
 			return
 		case !claimed:
-			replay(w, stored, hash)
+			s.replay(w, r, stored, hash, body, tx)
 			return
 		}
 
@@ -139,10 +139,56 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 
 // replay answers with a completed request's stored response, or 409 if the
 // key was used for a different request.
-func replay(w http.ResponseWriter, stored db.IdempotencyKey, hash []byte) {
+func (s *server) replay(w http.ResponseWriter, r *http.Request, stored db.IdempotencyKey, hash, body []byte, tx pgx.Tx) {
 	if !bytes.Equal(stored.RequestHash, hash) {
 		httpx.WriteProblem(w, http.StatusConflict, "idempotency_conflict", "This Idempotency-Key was already used for a different request.", nil)
 		return
+	}
+	// A retry can recover an already consumed one-time Grant, but a
+	// previously issued success cannot bypass later revocation.
+	ctx := r.Context()
+	if *stored.Status == http.StatusOK && ctx.Value(routeKey{}).(matchedRoute).route.Operation.OperationID == "authorize" {
+		var req gen.AuthorizeRequest
+		var auth gen.Authorization
+		if json.Unmarshal(body, &req) != nil || json.Unmarshal(stored.Body, &auth) != nil {
+			s.unavailable(w, r, "invalid replay data", errors.New("cannot decode Authorization"))
+			return
+		}
+		if tx != nil {
+			ctx = store.WithTx(ctx, tx)
+		}
+		var allowed bool
+		err := store.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			q := db.New(tx)
+			integ := integrationFrom(ctx)
+			current, err := integ.Tenant.CurrentRegistration(ctx, q)
+			if err != nil || !current {
+				return err
+			}
+			id := req.Invocation.RuntimeId
+			active, err := integ.Tenant.RuntimeAvailable(ctx, q, integ.ID, id)
+			if err != nil || !active {
+				return err
+			}
+			if err := q.LockRuntime(ctx, db.LockRuntimeParams{Integration: integ.ID, RuntimeID: id}); err != nil {
+				return err
+			}
+			now := s.Clock.Now()
+			active, err = q.CredentialActive(ctx, db.CredentialActiveParams{Integration: integ.ID, RuntimeID: id, CredentialID: req.Invocation.CredentialId, Now: now})
+			if err != nil || !active {
+				return err
+			}
+			allowed, err = q.ReplayAllowed(ctx, db.ReplayAllowedParams{Integration: integ.ID, RuntimeID: id, ID: auth.Id, Now: now})
+			return err
+		})
+		if err != nil {
+			s.unavailable(w, r, "replay check failed", err)
+			return
+		}
+		if !allowed {
+			httpx.WriteProblem(w, http.StatusForbidden, "runtime_disabled", "The earlier Authorization is no longer usable.", nil)
+			return
+		}
 	}
 	if stored.ContentType != nil {
 		w.Header().Set("Content-Type", *stored.ContentType)

@@ -161,7 +161,7 @@ func (s *server) completeLink(w http.ResponseWriter, r *http.Request, v *viewer)
 		s.linkFailed(w, ch, "code exchange: "+err.Error())
 		return
 	}
-	switch err := s.Linking.Link(ctx, v.tenant.Slug, v.person.Handle, ch, acct); {
+	switch err := s.Linking.Link(ctx, v.tenant, v.person.Handle, ch, acct); {
 	case errors.Is(err, linking.ErrMFARequired):
 		s.refused(w, http.StatusForbidden, "mfa-required", "Turn on multi-factor authentication first",
 			"This "+ch.Title()+" account has no multi-factor authentication, and only accounts with it can be linked. "+

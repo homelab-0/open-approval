@@ -162,7 +162,7 @@ func TestRules_ARequestNoOneCanReviewIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			policy := withGroups("  just-alice: [alice]\n  just-bob: [bob]\n  nobody: []\n", "  - match: {action: \"fakecrm.*\"}\n    requirements:\n      - [represented_user, bob, sam]\n  - match: {action: \"fakecrm.*\"}\n    requirements:\n"+tc.requirements)
-			policy = strings.Replace(policy, "runtimes:\n  gateway:\n", "runtimes:\n  gateway:\n    house-assistant: {}\n", 1)
+			policy = strings.Replace(policy, "runtimes:\n  gateway:\n", "runtimes:\n  gateway:\n    house-assistant: {type: automation, credential_ids: ["+oatest.Hash("house-assistant")+"]}\n", 1)
 			oa := oatest.Start(t, policy)
 			gw := oa.Integration(gatewayToken)
 			refusedWith(t, authorize(gw, tc.runtime, "dana-phone", "k1"), "no_eligible_reviewer")
@@ -443,7 +443,7 @@ func TestRules_ARepresentedUserRemovedFromThePolicyCancelsTheirRequests(t *testi
 	// Alice leaves the household; her Runtime now acts for no one.
 	gone := strings.Replace(policy, "  alice:\n    subject: alice-subject\n", "", 1)
 	gone = strings.Replace(gone, "admins: [alice]", "admins: [bob]", 1)
-	gone = strings.Replace(gone, "    alice-assistant:\n      person: alice\n", "    alice-assistant: {}\n", 1)
+	gone = revision(strings.Replace(strings.Replace(gone, "person: alice\n      type: personal", "type: automation", 1), oatest.Hash("alice-assistant"), oatest.Hash("auto"), 1), 2)
 	writePolicy(t, oa, "tenant.yaml", gone)
 	waitFor(t, func() bool { return status(t, gw, ref).State == gen.Cancelled })
 	cancelled(t, gw, ref, "The Runtime's Represented User changed.")

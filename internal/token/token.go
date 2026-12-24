@@ -25,3 +25,8 @@ func SHA256(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
+
+// CredentialID identifies the Gate credential without disclosing its verifier.
+func CredentialID(verifier string) string {
+	return SHA256("open-approval/gate-credential/v1:" + verifier)
+}

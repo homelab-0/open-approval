@@ -1,15 +1,5 @@
 name: Release
 
-# A vX.Y.Z tag publishes the image as X.Y.Z and X.Y, then the binaries and
-# the GitHub release. Every push to main publishes a sha-<short> edge image.
-# Either way the image is built once, the end-to-end suite runs on it, and
-# only then are those exact bytes pushed, signed and attested. A pull request
-# that changes the release runs the build and the suite, and publishes
-# nothing.
-#
-# This is the only workflow that can write packages, request OIDC tokens or
-# write attestations (internal/ci checks it), and only its publishing jobs do.
-
 on:
   push:
     branches: [main]
@@ -19,32 +9,39 @@ on:
       - .github/workflows/release.yml
       - .github/release.yml
       - .goreleaser.yaml
+      - .dockerignore
       - Dockerfile
-      - e2e/image.yaml
+      - charts/**
+      - e2e/**
+      - scripts/release/**
+      - internal/ci/**
 
 permissions:
   contents: read
 
-# A pull request's runs replace each other. Every push gets a group of its
-# own, so no commit on main misses its edge image and no release is
-# cancelled halfway through publishing.
 concurrency:
-  group: release-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   IMAGE: ghcr.io/homelab-0/open-approval
+  CHART: ghcr.io/homelab-0/charts/open-approval
   ORAS: oras.land/oras/cmd/oras@v1.5.0
+  KIND: sigs.k8s.io/kind@v0.32.0
 
 jobs:
   build:
-    name: Build the image and binaries
+    name: Prepare one immutable candidate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     outputs:
-      digest: ${{ steps.image.outputs.digest }}
-      amd64: ${{ steps.image.outputs.amd64 }}
-      arm64: ${{ steps.image.outputs.arm64 }}
+      version: ${{ steps.prepare.outputs.version }}
+      digest: ${{ steps.prepare.outputs.digest }}
+      amd64: ${{ steps.prepare.outputs.amd64 }}
+      arm64: ${{ steps.prepare.outputs.arm64 }}
+      chart_digest: ${{ steps.prepare.outputs.chart_digest }}
+      chart_sha: ${{ steps.prepare.outputs.chart_sha }}
+      checksums_sha: ${{ steps.prepare.outputs.checksums_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,51 +50,46 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-
-      # The Dockerfile cross-compiles, so both platforms build natively.
-      - name: Build the image
-        id: image
-        run: |
-          docker buildx create --use --driver docker-container
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --provenance=false --sbom=false \
-            --annotation "index,manifest:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --annotation "index,manifest:org.opencontainers.image.revision=$GITHUB_SHA" \
-            --annotation "index,manifest:org.opencontainers.image.licenses=Apache-2.0" \
-            --output type=oci,dest=image.tar .
-          mkdir layout
-          tar -xf image.tar -C layout
-          digest=$(jq -r '.manifests[0].digest' layout/index.json)
-          index="layout/blobs/sha256/${digest#sha256:}"
-          {
-            echo "digest=$digest"
-            echo "amd64=$(jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest' "$index")"
-            echo "arm64=$(jq -r '.manifests[] | select(.platform.architecture == "arm64") | .digest' "$index")"
-          } >> "$GITHUB_OUTPUT"
-
-      # The release job builds the binaries again for real; this catches a
-      # broken GoReleaser configuration before anything is published.
-      - name: Build the binaries
+      - name: Cross-compile and checksum raw binaries
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.6
-          args: release --snapshot --clean --skip=sign
-
+          args: release --clean --skip=publish,changelog ${{ !startsWith(github.ref, 'refs/tags/') && '--snapshot' || '' }}
+      - name: Package Linux images, SPDX inventories and OCI chart
+        id: prepare
+        run: |
+          go install "$ORAS"
+          docker buildx create --use --driver docker-container
+          scripts/release/prepare.sh
+          cat dist/candidate/metadata.txt >> "$GITHUB_OUTPUT"
+          echo "Candidate for $GITHUB_SHA in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (attempt $GITHUB_RUN_ATTEMPT)" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' dist/candidate/metadata.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: image
-          path: image.tar
-          retention-days: 1
+          name: candidate
+          path: dist/candidate/
+          retention-days: 14
+          if-no-files-found: error
+      # The public runner gets only the acceptance tools. Never pass the
+      # candidate, registry credentials or a source checkout to that runner.
+      - name: Require the Kubernetes verifier for version tags
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          test -x e2e/kubernetes/verify || { echo "::error::Missing Kubernetes acceptance suite. Publication blocked."; exit 1; }
+          tar -cf verifier.tar scripts/release/verify-public.sh e2e/kubernetes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          name: verifier
+          path: verifier.tar
+          retention-days: 14
           if-no-files-found: error
 
-  # The suite runs on each platform's image, on a runner of that platform. It
-  # pulls the image by digest from a registry local to the job, so it runs
-  # exactly what the image job pushes.
   e2e:
-    name: End-to-end suite on linux/${{ matrix.arch }}
-    needs: build
+    name: Exercise linux/${{ matrix.arch }}
+    needs: [build]
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
@@ -105,9 +97,12 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 55
     env:
       DIGEST: ${{ needs.build.outputs.digest }}
+      VERSION: ${{ needs.build.outputs.version }}
+      CHART_DIGEST: ${{ needs.build.outputs.chart_digest }}
+      CHART_SHA: ${{ needs.build.outputs.chart_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,25 +110,24 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Install oras
-        run: go install "$ORAS"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: image
-      - name: Serve the image from a local registry
+          name: candidate
+          path: dist/candidate
+      - name: Test both archives and run Compose, then Kubernetes on amd64
+        env:
+          MODE: ${{ matrix.arch == 'amd64' && 'candidate' || 'compose' }}
         run: |
-          docker run --detach --publish 127.0.0.1:5000:5000 registry@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
-          mkdir layout
-          tar -xf image.tar -C layout
-          oras cp --from-oci-layout "layout@$DIGEST" localhost:5000/open-approval:under-test
-      - name: End-to-end suite on the image
-        run: OA_E2E_IMAGE="localhost:5000/open-approval@$DIGEST" go test -tags e2e -count=1 -timeout 20m ./e2e/
+          go install "$ORAS"
+          if [[ "$MODE" == candidate ]]; then go install "$KIND"; fi
+          scripts/release/test-images.sh dist/candidate "$MODE"
 
-  image:
-    name: Push, sign and attest the image
+  publish:
+    name: Promote, sign and attest tested OCI artifacts
     needs: [build, e2e]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
@@ -142,6 +136,8 @@ jobs:
       artifact-metadata: write
     env:
       DIGEST: ${{ needs.build.outputs.digest }}
+      CHART_DIGEST: ${{ needs.build.outputs.chart_digest }}
+      VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,106 +145,139 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Install oras
-        run: go install "$ORAS"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: image
+          name: candidate
+          path: dist/candidate
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - run: go install "$ORAS"
       - name: Sign in to GHCR
         env:
           TOKEN: ${{ github.token }}
         run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-
-      - name: Push the tested image
+      - name: Copy tested OCI manifests and sign by digest
         run: |
-          case "$GITHUB_REF" in
-            refs/tags/v*) version=${GITHUB_REF_NAME#v}; tags="$version,${version%.*}" ;;
-            refs/heads/main) tags="sha-${GITHUB_SHA::7}" ;;
-            *) echo "nothing to publish for $GITHUB_REF"; exit 1 ;;
-          esac
-          mkdir layout
-          tar -xf image.tar -C layout
-          oras cp --from-oci-layout "layout@$DIGEST" "$IMAGE:$tags"
-          for tag in ${tags//,/ }; do
-            pushed=$(oras resolve "$IMAGE:$tag")
-            if [ "$pushed" != "$DIGEST" ]; then
-              echo "$IMAGE:$tag is $pushed, not the tested $DIGEST"
-              exit 1
-            fi
-          done
-
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      # --recursive signs the index and each platform's image.
-      - name: Sign the image
-        run: cosign sign --yes --recursive "$IMAGE@$DIGEST"
-      - name: Attest its provenance
+          scripts/release/promote.sh
+          cosign sign --yes --recursive "$IMAGE@$DIGEST"
+          if [[ $GITHUB_REF == refs/tags/* ]]; then cosign sign --yes "$CHART@$CHART_DIGEST"; fi
+      - name: Image provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ env.DIGEST }}
           push-to-registry: true
-
-  sbom:
-    name: SBOM for linux/${{ matrix.arch }}
-    needs: [build, image]
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        arch: [amd64, arm64]
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-      artifact-metadata: write
-    env:
-      DIGEST: ${{ needs.build.outputs[matrix.arch] }}
-    steps:
-      - name: Generate the SPDX SBOM
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - name: Chart provenance
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          image: ${{ env.IMAGE }}@${{ env.DIGEST }}
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ github.token }}
-          format: spdx-json
-          output-file: sbom-${{ matrix.arch }}.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-      - name: Attest it
+          subject-name: ${{ env.CHART }}
+          subject-digest: ${{ env.CHART_DIGEST }}
+          push-to-registry: true
+      - name: Attest amd64 inventory
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ env.DIGEST }}
-          sbom-path: sbom-${{ matrix.arch }}.spdx.json
+          subject-digest: ${{ needs.build.outputs.amd64 }}
+          sbom-path: dist/candidate/sbom-amd64.spdx.json
+          push-to-registry: true
+      - name: Attest arm64 inventory
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.build.outputs.arm64 }}
+          sbom-path: dist/candidate/sbom-arm64.spdx.json
           push-to-registry: true
 
-  release:
-    name: Release the binaries
-    needs: [image, sbom]
-    if: startsWith(github.ref, 'refs/tags/v')
+  draft:
+    name: Sign checksums and verify GitHub draft assets
+    needs: [build, e2e]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
       attestations: write
       artifact-metadata: write
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
+      asset_ids: ${{ steps.draft.outputs.asset_ids }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          go-version-file: go.mod
+          name: candidate
+          path: dist/candidate
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Build, sign and release
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          version: v2.20.6
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-      - name: Attest the binaries' provenance
+      - name: Binary provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-checksums: dist/checksums.txt
+          subject-checksums: dist/candidate/binaries/checksums.txt
+      - id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          CHECKSUMS_SHA: ${{ needs.build.outputs.checksums_sha }}
+        run: scripts/release/draft.sh
+
+  public:
+    name: Verify anonymous pulls, signatures, provenance and clean installation
+    needs: [build, publish, draft]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      DOCKER_CONFIG: ${{ github.workspace }}/empty-docker-config
+      DIGEST: ${{ needs.build.outputs.digest }}
+      VERSION: ${{ needs.build.outputs.version }}
+      AMD64: ${{ needs.build.outputs.amd64 }}
+      ARM64: ${{ needs.build.outputs.arm64 }}
+      CHART_DIGEST: ${{ needs.build.outputs.chart_digest }}
+      CHART_SHA: ${{ needs.build.outputs.chart_sha }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verifier
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          cache: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - run: |
+          mkdir "$DOCKER_CONFIG"
+          tar -xf verifier.tar
+          go install "$ORAS"
+          go install "$KIND"
+      - name: Verify the public artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/verify-public.sh
+      - name: Exercise public installation
+        run: |
+          export OA_VERSION="$VERSION" OA_IMAGE="$IMAGE@$DIGEST" OA_CHART="$PWD/open-approval-$VERSION.tgz"
+          e2e/kubernetes/verify public
+
+  complete:
+    name: Complete only the verified GitHub draft
+    needs: [draft, public]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish verified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ needs.draft.outputs.release_id }}
+          EXPECTED_ASSETS: ${{ needs.draft.outputs.asset_ids }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$ID"
+          gh api "$endpoint" | jq -e --arg tag "$GITHUB_REF_NAME" '.draft and .tag_name==$tag'
+          test "$(gh api "$endpoint/assets" | jq -r 'map(.id) | sort | join(",")')" = "$EXPECTED_ASSETS"
+          gh api --method PATCH "$endpoint" -F draft=false --jq .html_url >> "$GITHUB_STEP_SUMMARY"

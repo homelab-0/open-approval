@@ -1,6 +1,6 @@
 -- name: InsertSession :exec
-INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time)
-VALUES (@token_hash, @issuer, @subject, @login, @created_at, @created_at, @expires_at, sqlc.narg(auth_time));
+INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id)
+VALUES (@token_hash, @issuer, @subject, @login, @created_at, @created_at, @expires_at, sqlc.narg(auth_time), sqlc.narg(person_id));
 
 -- name: GetSession :one
 SELECT * FROM sessions WHERE token_hash = @token_hash;
@@ -24,3 +24,15 @@ RETURNING login;
 -- before idle_since. A sign-in in progress ends only at its expires_at.
 DELETE FROM sessions
 WHERE expires_at <= @now OR (login IS NULL AND last_seen_at <= @idle_since);
+
+-- name: CurrentPerson :one
+-- Locks the authorized identity until the caller's transaction commits.
+SELECT person_id FROM people
+WHERE tenant = @tenant AND handle = @handle AND binding = @binding AND member AND NOT suspended
+FOR SHARE;
+
+-- name: LoginEpoch :one
+SELECT epoch FROM identity_epoch;
+
+-- name: LoginFresh :one
+SELECT login_epoch <= @login_epoch::bigint FROM people WHERE person_id = @person_id;

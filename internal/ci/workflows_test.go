@@ -21,10 +21,23 @@ type workflow struct {
 // job is the part of a job these tests read: its permissions and the Actions
 // or reusable workflow it uses.
 type job struct {
-	Permissions any    `yaml:"permissions"`
-	Uses        string `yaml:"uses"`
-	Steps       []struct {
-		Uses string `yaml:"uses"`
+	Permissions any      `yaml:"permissions"`
+	Uses        string   `yaml:"uses"`
+	Needs       []string `yaml:"needs"`
+	Condition   string   `yaml:"if"`
+	Continue    any      `yaml:"continue-on-error"`
+	Strategy    struct {
+		Matrix struct {
+			Include []struct{ Arch, Runner string } `yaml:"include"`
+		} `yaml:"matrix"`
+	} `yaml:"strategy"`
+
+	Steps []struct {
+		Uses      string            `yaml:"uses"`
+		Run       string            `yaml:"run"`
+		Condition string            `yaml:"if"`
+		Env       map[string]string `yaml:"env"`
+		Continue  any               `yaml:"continue-on-error"`
 	} `yaml:"steps"`
 }
 

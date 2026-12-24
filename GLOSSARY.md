@@ -23,19 +23,31 @@ open-approval's own **Integration** in front of privileged MCP servers: it lets 
 _Avoid_: Proxy, relay, wrapper, approval gateway
 
 **Person**:
-A human known to a **Tenant**, identified by a verified identity-provider issuer and subject.
+A human known to one **Tenant** who signs in with a verified identity-provider issuer and subject. The same **Person** continues through **Identity Recovery**.
 _Avoid_: User account, member, login
 
+**Enrollment Request**:
+A request for a **Tenant** admin to admit someone with a verified identity as a **Person**. Admission gives access to a personal inbox and confers no **Reviewer** or admin rights on its own.
+_Avoid_: Approval Request, invitation
+
+**Identity Recovery**:
+The authorized replacement of a **Person**’s sign-in identity after verifying that it belongs to the same human. Recovery cancels pending **Approval Requests** and revokes active **Grants** for that **Person**’s **Runtimes** while preserving historical **Decisions**.
+_Avoid_: Handle change, re-enrollment
+
 **Runtime**:
-One agent backend identity within an **Integration**, distinguished by the credential that actually made the call.
+One agent backend identity within an **Integration**, independent of its display name and the credentials used to authenticate it. A personal **Runtime** acts for exactly one **Person** at a time, while an automation **Runtime** acts for nobody and requires explicitly designated **Reviewers**.
 _Avoid_: Agent, bot, session
+
+**Runtime Registration**:
+The association of a **Runtime** with an **Integration**, its accepted credentials and, for a personal **Runtime**, a **Represented User**. A retired registration’s ID remains reserved even if a new **Runtime** takes the same display name.
+_Avoid_: Enrollment, login
 
 **Requester**:
 The **Runtime** that raised an **Approval Request**.
 _Avoid_: Caller, initiator
 
 **Represented User**:
-The person a **Runtime** acts for; resolved by the service, never asserted by the **Integration**.
+The **Person** a **Runtime** acts for, resolved by the service from **Policy** and never asserted by the **Integration**. A **Person** can have several **Runtimes**, each with its own **Grants**.
 _Avoid_: Owner, principal, user (alone)
 
 **Reviewer**:
@@ -65,8 +77,12 @@ A **Reviewer**'s approve or deny of one **Approval Request**; immutable once rec
 _Avoid_: Vote, response, approval
 
 **Grant**:
-The permission an approving **Decision** produces; either **one-time** (spent by exactly one **Authorization**) or **reusable** (valid until it expires or is revoked). It stops applying while its **Runtime** is disabled or acts for another **Represented User**, the connection reaches another provider account, the action's effective **Permission** rises above its ceiling, or the **Policy** no longer allows its shape, and applies again once the cause is undone.
+Permission from an approving **Decision**, either **one-time** (spent by exactly one **Authorization**) or **reusable** until expiry or revocation. A **Grant** can temporarily cease to cover an **Invocation** when the provider account, effective **Permission** or **Policy** changes, but revocation is permanent.
 _Avoid_: Lease, receipt, token, approval
+
+**Revocation**:
+The permanent withdrawal of a **Grant**. Disabling, reassigning or removing a **Runtime**, or suspecting credential compromise, revokes its active **Grants** and cancels its pending **Approval Requests**.
+_Avoid_: Expiry, pause
 
 **Exact-Action Grant**:
 A **Grant** additionally bound to the input digest of exactly one **Invocation**.
@@ -75,6 +91,10 @@ _Avoid_: Pinned grant, argument-bound approval
 **Kill Switch**:
 A **Runtime**'s "Revoke all": it revokes every active **Grant** of that **Runtime** at once. Its **Represented User** can use it on their own **Runtimes**; an admin on any.
 _Avoid_: Panic button, emergency stop
+
+**Emergency Disable**:
+An operator’s immediate suspension of a **Runtime** that also cancels its pending **Approval Requests** and revokes its active **Grants**. The suspension lasts until explicitly lifted.
+_Avoid_: Kill Switch, retirement
 
 **Authorization**:
 An **Integration**'s check, immediately before dispatch, that a valid **Grant** covers the action; it consumes a one-time **Grant**.
@@ -87,7 +107,7 @@ _Avoid_: Result, status, disposition
 ### Policy
 
 **Policy**:
-A **Tenant**'s versioned, declarative definition of its **Persons**, admins, **Integrations** and **Runtimes**, and of which **Scopes** may be requested, who reviews them and the widest **Grant** each may receive.
+A **Tenant**'s versioned, declarative rules for admins, **Reviewer Groups**, **Integrations**, **Runtimes** and manual enrollment. **Policy** determines which **Scopes** may be requested, who reviews them and the widest **Grant** each may receive.
 _Avoid_: Tenant configuration, rules engine, config, ACL
 
 **Review Requirement**:

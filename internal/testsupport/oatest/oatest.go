@@ -93,6 +93,11 @@ func WithoutChannel() Option {
 // told otherwise.
 const DiscordID = channeltest.DefaultAccount
 
+// WithIssuer shares the deployment's issuer between replicas.
+func WithIssuer(issuer *oidctest.Issuer) Option {
+	return func(s *settings) { s.issuer = issuer }
+}
+
 // WithIssuerOptions adjusts the test OIDC issuer.
 func WithIssuerOptions(opts ...oidctest.Option) Option {
 	return func(s *settings) { s.issuerOpts = append(s.issuerOpts, opts...) }
@@ -136,10 +141,10 @@ func prepare(t testing.TB, policyYAML string, opts ...Option) *settings {
 			now = s.clock.Now
 		}
 		s.issuer = oidctest.Start(t, now, s.issuerOpts...)
-		s.env["OA_OIDC_ISSUER"] = s.issuer.URL
-		s.env["OA_OIDC_CLIENT_ID"] = s.issuer.ClientID
-		s.env["OA_OIDC_CLIENT_SECRET"] = s.issuer.ClientSecret
 	}
+	s.env["OA_OIDC_ISSUER"] = s.issuer.URL
+	s.env["OA_OIDC_CLIENT_ID"] = s.issuer.ClientID
+	s.env["OA_OIDC_CLIENT_SECRET"] = s.issuer.ClientSecret
 	return s
 }
 

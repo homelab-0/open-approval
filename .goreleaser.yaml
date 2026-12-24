@@ -1,9 +1,8 @@
-# GoReleaser publishes the raw binaries, their checksums and the checksums'
-# signature, and the GitHub release with generated notes. The container image
-# is built, tested and published by .github/workflows/release.yml, which runs
-# the end-to-end suite on it before anything is pushed.
+# Build once. release.yml stages these exact Linux binaries in the images,
+# then signs the checksums and uploads all four files to a GitHub draft.
 version: 2
 project_name: open-approval
+dist: dist/goreleaser
 
 builds:
   - main: ./cmd/open-approval
@@ -22,20 +21,9 @@ archives:
 checksum:
   name_template: checksums.txt
 
-# cosign signs the checksums keyless, with the workflow's OIDC identity.
-signs:
-  - cmd: cosign
-    artifacts: checksum
-    signature: "${artifact}.sigstore.json"
-    args: [sign-blob, "--bundle=${signature}", "${artifact}", --yes]
-
 snapshot:
-  version_template: "{{ incpatch .Version }}-snapshot+{{ .ShortCommit }}"
+  version_template: "0.0.0-dev.g{{ .ShortCommit }}"
 
-changelog:
-  use: github-native
-
+# Only the release workflow may publish, after the acceptance gates.
 release:
-  github:
-    owner: homelab-0
-    name: open-approval
+  disable: true

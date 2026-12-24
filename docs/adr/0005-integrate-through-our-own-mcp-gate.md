@@ -6,6 +6,8 @@ open-approval reaches agents' tools through its own MCP Gate: a subcommand of th
 
 Each Runtime reaches the Gate with its own gate token, so Grants stay bound to one Runtime even when a Tool Gateway is in between. A Tool Gateway in front registers the gated server once per Runtime, each registration with that Runtime's token, and gives each of its agent keys only its own registration. The Gate holds the server's credential itself. It enforces approval only for a server that the Gate alone can reach, so the operator must place each server where only the Gate can reach it.
 
+[ADR-0007](0007-runtime-registration.md) extends this contract for v0.1.0. The Gate sends a non-secret credential ID alongside the Runtime ID so the service can refuse a retired credential even when a Gate still has its old configuration. The Gate keeps the bearer token private. This check relies on the Gate to identify the credential correctly and the chat backend to select the right connection.
+
 A Tool Gateway's built-in provider actions, which it dispatches itself rather than through an MCP server, never pass the Gate, and open-approval doesn't gate them. For each privileged built-in action, the operator either denies it to every Runtime in the Tool Gateway's own policy, or serves that provider through an MCP server behind the Gate instead. One or the other is required.
 
 What this costs, compared with a hook inside the Tool Gateway:

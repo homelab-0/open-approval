@@ -614,7 +614,7 @@ func TestAcceptance_AnnouncingWorksWithASingleDatabaseConnection(t *testing.T) {
 	if strings.Contains(base.DatabaseURL, "?") {
 		sep = "&"
 	}
-	oa := oatest.Start(t, household, oatest.WithDatabase(base.DatabaseURL+sep+"pool_max_conns=1"))
+	oa := oatest.Start(t, household, oatest.WithIssuer(base.Issuer), oatest.WithDatabase(base.DatabaseURL+sep+"pool_max_conns=1"))
 	linkAs(t, oa, "alice-subject", oatest.DiscordID)
 	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
 	announcement(t, oa, oatest.DiscordID, ref)

@@ -79,6 +79,12 @@ func grantService(ctx context.Context, db *sql.DB, serviceURL string) error {
 		fmt.Sprintf("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %s TO %s", in, role),
 		fmt.Sprintf("REVOKE INSERT, UPDATE, DELETE ON %s.goose_db_version FROM %s", in, role),
 		fmt.Sprintf("REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON %s.audit_events FROM %s", in, role),
+		// Ordinary reconciliation can enroll and remove members. Authorizing
+		// replacements and consuming operations require the operator login.
+		fmt.Sprintf("REVOKE INSERT, UPDATE, DELETE ON %[1]s.identity_recoveries, %[1]s.identity_epoch FROM %[2]s", in, role),
+		fmt.Sprintf("REVOKE UPDATE, DELETE ON %[1]s.identity_history, %[1]s.people FROM %[2]s", in, role),
+		fmt.Sprintf("GRANT UPDATE (member, revision) ON %s.people TO %s", in, role),
+		fmt.Sprintf("REVOKE INSERT, UPDATE ON %s.identity_baselines FROM %s", in, role),
 		// Retention deletes only through the table owner's function.
 		fmt.Sprintf("GRANT EXECUTE ON FUNCTION %s.prune_audit_events(text, bigint) TO %s", in, role),
 	} {
