@@ -3,7 +3,7 @@
 {{define "row"}}
 <tr id="request-{{.ID}}">
   <td><a class="t" href="/requests/{{.ID}}">{{.Title}}</a>
-    <div class="row small muted">{{if .RepresentedUser}}{{template "avatar" .RepresentedUser}}{{end}}<span>{{.RuntimeID}}</span>{{if .RepresentedUser}}<span class="faint">for</span> <span>{{.RepresentedUser}}</span>{{end}}</div></td>
+    <div class="row small muted">{{if .RepresentedUser}}{{template "avatar" .RepresentedUser}}{{end}}<span>{{with .RuntimeName}}{{.}} · {{end}}{{.RuntimeID}}</span>{{if .RepresentedUser}}<span class="faint">for</span> <span>{{.RepresentedUser}}</span>{{end}}</div></td>
   <td class="hide-sm"><code>{{.ActionID}}</code><div class="small faint">{{.ConnectionLabel}}</div></td>
   <td>{{template "permission" .Permission}}</td>
   <td class="hide-sm muted">{{.Approvals}}/{{.Requirements}}</td>

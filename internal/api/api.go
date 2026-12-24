@@ -381,8 +381,8 @@ func (s *server) requestURL(id uuid.UUID) string {
 // suggests for it, if any.
 func toInvocation(in gen.Invocation, suggested *gen.GrantShape) approval.Invocation {
 	inv := approval.Invocation{
-		RuntimeID: in.RuntimeId,
-		Digest:    approval.Digest{Version: int(in.Digest.Version), Value: in.Digest.Value},
+		RuntimeID: in.RuntimeId, CredentialID: in.CredentialId,
+		Digest: approval.Digest{Version: int(in.Digest.Version), Value: in.Digest.Value},
 		Connection: approval.Connection{
 			ID:      in.Connection.Id,
 			Label:   in.Connection.Label,

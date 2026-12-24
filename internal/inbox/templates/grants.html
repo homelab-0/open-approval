@@ -4,7 +4,7 @@
 {{range .Runtimes}}
 <section class="card" aria-labelledby="runtime-{{.Integration}}-{{.RuntimeID}}-h">
   <div class="card-h">
-    <h2 id="runtime-{{.Integration}}-{{.RuntimeID}}-h">{{.RuntimeID}}{{with .RepresentedUser}} <span class="faint">for</span> {{.}}{{end}}</h2>
+    <h2 id="runtime-{{.Integration}}-{{.RuntimeID}}-h">{{with .RuntimeName}}{{.}} · {{end}}{{.RuntimeID}}{{with .RepresentedUser}} <span class="faint">for</span> {{.}}{{end}}</h2>
     {{if .CanKill}}<form id="kill-{{.Integration}}-{{.RuntimeID}}" method="post" action="/runtimes/{{.Integration}}/{{.RuntimeID}}/kill-switch">
       <button class="btn btn-sm btn-danger" type="submit">{{icon "x"}}Revoke all</button>
     </form>{{end}}

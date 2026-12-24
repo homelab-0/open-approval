@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/oauth2"
 
@@ -44,6 +45,7 @@ var issuerClient = &http.Client{Timeout: issuerTimeout}
 
 // loginState is what a sign-in in progress keeps in its session.
 type loginState struct {
+	Epoch    int64  `json:"epoch"`
 	State    string `json:"state"`
 	Nonce    string `json:"nonce"`
 	Verifier string `json:"verifier"`
@@ -189,7 +191,12 @@ func (s *server) beginSignIn(w http.ResponseWriter, r *http.Request, p *oidc.Pro
 		return
 	}
 	s.endSession(ctx, r)
-	ls := loginState{
+	epoch, err := q.LoginEpoch(ctx)
+	if err != nil {
+		s.unavailable(w, err)
+		return
+	}
+	ls := loginState{Epoch: epoch,
 		State: randomToken(), Nonce: randomToken(), Verifier: oauth2.GenerateVerifier(),
 		Next: next,
 	}
@@ -286,14 +293,25 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	token, hash := newSessionToken()
 	err = store.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
+		var personID uuid.UUID
+		if known {
+			var err error
+			personID, known, err = tenant.CurrentPerson(ctx, q, person.Handle)
+			if err == nil && known {
+				known, err = q.LoginFresh(ctx, db.LoginFreshParams{PersonID: personID, LoginEpoch: ls.Epoch})
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if !known {
 			return audit.Append(ctx, q, audit.Event{
 				Tenant: audit.DeploymentChain, Type: audit.SessionLoginRefused, OccurredAt: now,
-				Actor: audit.Actor{Kind: audit.ActorOIDCSubject, ID: idt.Subject}, Code: "not_in_policy",
+				Actor: audit.Actor{Kind: audit.ActorOIDCSubject, ID: "unrecognized"}, Code: "not_in_policy",
 			})
 		}
 		if err := q.InsertSession(ctx, db.InsertSessionParams{
-			TokenHash: hash, Issuer: &idt.Issuer, Subject: &idt.Subject,
+			TokenHash: hash, PersonID: &personID, Issuer: &idt.Issuer, Subject: &idt.Subject,
 			CreatedAt: now, ExpiresAt: now.Add(s.Sessions.AbsoluteTimeout), AuthTime: authTime,
 		}); err != nil {
 			return err
@@ -408,6 +426,15 @@ func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
 		return nil, false
 	}
 	tenant, person, ok := s.Policies.Current().PersonBySubject(*sess.Issuer, *sess.Subject)
+	if ok && sess.PersonID != nil {
+		id, active, err := tenant.CurrentPerson(ctx, db.New(s.Pool), person.Handle)
+		if err != nil {
+			return nil, false
+		}
+		ok = active && id == *sess.PersonID
+	} else {
+		ok = false
+	}
 	if !ok {
 		s.endSession(ctx, r)
 		return nil, false

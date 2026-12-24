@@ -14,7 +14,7 @@ var EventTypes = []EventType{
 	ApprovalRequestCreated, ApprovalRequestRefused, ApprovalRequestExpired, ApprovalRequestApproved,
 	ApprovalRequestDenied, ApprovalRequestCancelled, AuthorizationDenied, AuthorizationAllowed,
 	DecisionRecorded, DecisionRefused, GrantIssued, GrantConsumed, GrantExpired, GrantRevoked,
-	RuntimeKillSwitch, OutcomeReported, OutcomeTimedOut, OutcomeSettled, SessionLogin,
+	IdentityAdopted, IdentitySuspended, IdentityRecovered, RuntimeKillSwitch, RuntimeChanged, OutcomeReported, OutcomeTimedOut, OutcomeSettled, SessionLogin,
 	SessionLoginRefused, SessionLogout, PolicyLoaded, PolicyRejected, RetentionPruned,
 	LinkedAccountLinked, LinkedAccountUnlinked, LinkedAccountRefused,
 }

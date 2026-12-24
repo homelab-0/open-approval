@@ -36,11 +36,11 @@ WHERE id = @id AND state = 'pending';
 INSERT INTO grants (
     id, tenant, integration, runtime_id, represented_user, approval_request_id,
     shape, connection_id, connection_label, account_id, account_verified, action_pattern, resource, ceiling,
-    digest_version, digest, one_time, state, issued_at, expires_at, policy_version
+    digest_version, digest, one_time, state, issued_at, expires_at, policy_version, runtime_revision
 ) VALUES (
     @id, @tenant, @integration, @runtime_id, @represented_user, @approval_request_id,
     @shape, @connection_id, @connection_label, @account_id, @account_verified, @action_pattern, @resource, @ceiling,
-    @digest_version, @digest, @one_time, 'active', @issued_at, @expires_at, @policy_version
+    @digest_version, @digest, @one_time, 'active', @issued_at, @expires_at, @policy_version, @runtime_revision
 )
 RETURNING *;
 

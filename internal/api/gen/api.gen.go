@@ -275,6 +275,9 @@ type Invocation struct {
 	Action     Action     `json:"action"`
 	Connection Connection `json:"connection"`
 
+	// CredentialId Non-secret ID of the credential matched by the Integration, outside the digest.
+	CredentialId string `json:"credential_id"`
+
 	// Digest SHA-256 over the JCS form of the canonical Invocation, computed by the Integration.
 	Digest Digest `json:"digest"`
 
@@ -346,7 +349,9 @@ type Wait = int
 type CreateApprovalRequestParams struct {
 	// IdempotencyKey Scoped to the Integration and kept for 24 hours. The same key on the
 	// same endpoint with the same body replays the original response, even
-	// if `wait` differs; a concurrent duplicate waits for the original. The
+	// if `wait` differs. Revocation, expiry or an inactive registration or
+	// credential blocks replay of a successful Authorization. A concurrent
+	// duplicate waits for the original. The
 	// same key with a different endpoint or body is rejected with 409.
 	// Request bodies are limited to 1 MiB.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
@@ -362,7 +367,9 @@ type GetApprovalRequestParams struct {
 type CancelApprovalRequestParams struct {
 	// IdempotencyKey Scoped to the Integration and kept for 24 hours. The same key on the
 	// same endpoint with the same body replays the original response, even
-	// if `wait` differs; a concurrent duplicate waits for the original. The
+	// if `wait` differs. Revocation, expiry or an inactive registration or
+	// credential blocks replay of a successful Authorization. A concurrent
+	// duplicate waits for the original. The
 	// same key with a different endpoint or body is rejected with 409.
 	// Request bodies are limited to 1 MiB.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
@@ -375,7 +382,9 @@ type AuthorizeParams struct {
 
 	// IdempotencyKey Scoped to the Integration and kept for 24 hours. The same key on the
 	// same endpoint with the same body replays the original response, even
-	// if `wait` differs; a concurrent duplicate waits for the original. The
+	// if `wait` differs. Revocation, expiry or an inactive registration or
+	// credential blocks replay of a successful Authorization. A concurrent
+	// duplicate waits for the original. The
 	// same key with a different endpoint or body is rejected with 409.
 	// Request bodies are limited to 1 MiB.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
@@ -385,7 +394,9 @@ type AuthorizeParams struct {
 type ReportOutcomeParams struct {
 	// IdempotencyKey Scoped to the Integration and kept for 24 hours. The same key on the
 	// same endpoint with the same body replays the original response, even
-	// if `wait` differs; a concurrent duplicate waits for the original. The
+	// if `wait` differs. Revocation, expiry or an inactive registration or
+	// credential blocks replay of a successful Authorization. A concurrent
+	// duplicate waits for the original. The
 	// same key with a different endpoint or body is rejected with 409.
 	// Request bodies are limited to 1 MiB.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`

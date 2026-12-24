@@ -30,7 +30,7 @@ func stdoutEvents(t *testing.T, out string) []map[string]any {
 func TestAuditStdout_CopiesEachEventOnceAsATaggedJSONLine(t *testing.T) {
 	oa := oatest.Start(t, household, oatest.WithEnv("OA_AUDIT_STDOUT", "true"))
 	// A second replica on the same database also copies the trail.
-	replica := oatest.Start(t, household, oatest.WithDatabase(oa.DatabaseURL), oatest.WithEnv("OA_AUDIT_STDOUT", "true"))
+	replica := oatest.Start(t, household, oatest.WithIssuer(oa.Issuer), oatest.WithDatabase(oa.DatabaseURL), oatest.WithEnv("OA_AUDIT_STDOUT", "true"))
 	gw := oa.Integration(gatewayToken)
 	authorize(gw, "alice-assistant", "one", "k1")
 	authorize(replica.Integration(gatewayToken), "bob-assistant", "two", "k2")

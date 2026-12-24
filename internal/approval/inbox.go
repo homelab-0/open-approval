@@ -43,6 +43,7 @@ type Summary struct {
 	ID              uuid.UUID
 	Title           string
 	RuntimeID       string
+	RuntimeName     string
 	RepresentedUser string // empty when the Runtime acts for no one
 	ActionID        string
 	ConnectionLabel string
@@ -140,6 +141,9 @@ func summarize(tenant *policy.Tenant, row db.ApprovalRequest, decisions []db.Dec
 		Permission:   Permission(row.EffectivePermission),
 		Requirements: int(row.RequirementCount), State: toRequest(row, now).State,
 		ExpiresAt: row.ExpiresAt, DecidedAt: row.DecidedAt, Reason: deref(row.CancelReason),
+	}
+	if rt, ok := tenant.Runtime(row.Integration, row.RuntimeID); ok && sum.State == StatePending {
+		sum.RuntimeName = rt.Name
 	}
 	for _, d := range decisions {
 		sum.Decisions = append(sum.Decisions, toDecision(d))

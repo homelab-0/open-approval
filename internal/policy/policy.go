@@ -49,16 +49,17 @@ type subjectKey struct{ issuer, subject string }
 
 // Tenant is one Tenant's Policy.
 type Tenant struct {
-	Slug         string
-	people       map[string]Person
-	admins       map[string]bool
-	groups       map[string][]string
-	integrations map[string]*Integration
-	runtimes     map[string]map[string]*Runtime
-	rules        []rule
-	floors       []floor
-	hashes       map[string][]string // integration id -> token hashes
-	version      Version
+	Slug            string
+	RuntimeRevision int64
+	people          map[string]Person
+	admins          map[string]bool
+	groups          map[string][]string
+	integrations    map[string]*Integration
+	runtimes        map[string]map[string]*Runtime
+	rules           []rule
+	floors          []floor
+	hashes          map[string][]string // integration id -> token hashes
+	version         Version
 }
 
 // Person is a human known to the Tenant, named in Policy by a handle.
@@ -76,8 +77,10 @@ type Integration struct {
 
 // Runtime is one agent backend identity within an Integration.
 type Runtime struct {
-	ID          string
-	Integration string
+	Name          string
+	CredentialIDs []string
+	ID            string
+	Integration   string
 	// Person is the handle of the Represented User, or empty when the Runtime
 	// acts for no one.
 	Person  string
@@ -531,14 +534,15 @@ func actionMatches(pattern, action string) bool {
 
 // The YAML document. Unknown keys are rejected.
 type document struct {
-	Tenant       string                           `yaml:"tenant"`
-	People       map[string]personDoc             `yaml:"people"`
-	Admins       []string                         `yaml:"admins"`
-	Groups       map[string][]string              `yaml:"groups"`
-	Integrations map[string]integrationDoc        `yaml:"integrations"`
-	Runtimes     map[string]map[string]runtimeDoc `yaml:"runtimes"`
-	Floors       map[string]string                `yaml:"floors"`
-	Rules        []ruleDoc                        `yaml:"rules"`
+	RuntimeRevision int64                            `yaml:"runtime_revision"`
+	Tenant          string                           `yaml:"tenant"`
+	People          map[string]personDoc             `yaml:"people"`
+	Admins          []string                         `yaml:"admins"`
+	Groups          map[string][]string              `yaml:"groups"`
+	Integrations    map[string]integrationDoc        `yaml:"integrations"`
+	Runtimes        map[string]map[string]runtimeDoc `yaml:"runtimes"`
+	Floors          map[string]string                `yaml:"floors"`
+	Rules           []ruleDoc                        `yaml:"rules"`
 }
 
 type personDoc struct {
@@ -551,8 +555,11 @@ type integrationDoc struct {
 }
 
 type runtimeDoc struct {
-	Person  string `yaml:"person"`
-	Enabled *bool  `yaml:"enabled"`
+	Name          string   `yaml:"name"`
+	Type          string   `yaml:"type"`
+	CredentialIDs []string `yaml:"credential_ids"`
+	Person        string   `yaml:"person"`
+	Enabled       *bool    `yaml:"enabled"`
 }
 
 type ruleDoc struct {
@@ -822,6 +829,11 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 		t.hashes[id] = integ.TokenSHA256
 	}
 
+	t.RuntimeRevision = doc.RuntimeRevision
+	if t.RuntimeRevision < 1 {
+		errs = append(errs, fail("runtime_revision must be positive"))
+	}
+	credentials := map[string]bool{}
 	for _, integ := range sortedKeys(doc.Runtimes) {
 		if _, ok := t.integrations[integ]; !ok {
 			errs = append(errs, fail("runtimes: unknown integration %q", integ))
@@ -830,6 +842,19 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 		t.runtimes[integ] = map[string]*Runtime{}
 		for _, id := range sortedKeys(doc.Runtimes[integ]) {
 			r := doc.Runtimes[integ][id]
+			validType := r.Type == "personal" && r.Person != "" || r.Type == "automation" && r.Person == ""
+			if !validType {
+				errs = append(errs, fail("runtimes.%s.%s: require type personal with a person or automation without one", integ, id))
+			}
+			if len(r.CredentialIDs) < 1 || len(r.CredentialIDs) > 2 {
+				errs = append(errs, fail("runtimes.%s.%s: specify one or two credential_ids", integ, id))
+			}
+			for _, c := range r.CredentialIDs {
+				if !hashRe.MatchString(c) || credentials[c] {
+					errs = append(errs, fail("runtimes.%s.%s: invalid or duplicate credential ID", integ, id))
+				}
+				credentials[c] = true
+			}
 			if !idRe.MatchString(id) {
 				errs = append(errs, fail("runtimes.%s: invalid runtime id %q", integ, id))
 			}
@@ -839,7 +864,7 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 				}
 			}
 			enabled := r.Enabled == nil || *r.Enabled
-			t.runtimes[integ][id] = &Runtime{ID: id, Integration: integ, Person: r.Person, Enabled: enabled}
+			t.runtimes[integ][id] = &Runtime{Name: r.Name, CredentialIDs: r.CredentialIDs, ID: id, Integration: integ, Person: r.Person, Enabled: enabled}
 		}
 	}
 

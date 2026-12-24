@@ -35,7 +35,7 @@ const (
 
 // handleMessage passes discovery and notifications through, gates
 // `tools/call`, and refuses everything else.
-func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, server *mcpServer, body []byte, runtime string) {
+func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, server *mcpServer, body []byte, runtime runtimeToken) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) > 0 && trimmed[0] == '[' {
 		writeError(w, nil, invalidRequest, "the gate doesn't accept batches")
@@ -71,7 +71,7 @@ func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, server *mcp
 const refusalMeta = "open-approval/refusal"
 
 // handleToolCall lets a `tools/call` through only once open-approval authorizes it.
-func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg message, server *mcpServer, body []byte, runtime string) {
+func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg message, server *mcpServer, body []byte, runtime runtimeToken) {
 	if err := unambiguousKeys(msg.Params, "name", "arguments"); err != nil {
 		writeError(w, msg.ID, invalidParams, "tools/call's params must name each key once, in lowercase")
 		return
@@ -85,13 +85,14 @@ func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg messag
 	if len(bytes.TrimSpace(args)) == 0 || bytes.Equal(bytes.TrimSpace(args), []byte("null")) {
 		args = json.RawMessage(`{}`)
 	}
-	c := toolCall{runtime: runtime, server: server, tool: params.Name, arguments: args}
+	c := toolCall{runtime: runtime.id, server: server, tool: params.Name, arguments: args}
 	inv, err := g.invocation(r.Context(), c)
 	if err != nil {
-		g.log.Warn("call refused", "runtime", runtime, "server", server.name, "tool", params.Name, "reason", err.Error())
+		g.log.Warn("call refused", "runtime", runtime.id, "server", server.name, "tool", params.Name, "reason", err.Error())
 		writeRefusal(w, msg.ID, notPermitted)
 		return
 	}
+	inv.CredentialId = runtime.credential
 	key := uuid.NewString()
 	ans, err := g.service.authorize(r.Context(), inv, key)
 	if err != nil {
@@ -99,7 +100,7 @@ func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg messag
 			return // the client went away
 		}
 		g.unavailable.Inc()
-		g.log.Warn("approval unavailable", "runtime", runtime, "action", inv.Action.Id, "reason", err.Error())
+		g.log.Warn("approval unavailable", "runtime", runtime.id, "action", inv.Action.Id, "reason", err.Error())
 		writeRefusal(w, msg.ID, approvalUnavailable)
 		return
 	}

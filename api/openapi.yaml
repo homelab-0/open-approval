@@ -198,7 +198,9 @@ components:
       description: |
         Scoped to the Integration and kept for 24 hours. The same key on the
         same endpoint with the same body replays the original response, even
-        if `wait` differs; a concurrent duplicate waits for the original. The
+        if `wait` differs. Revocation, expiry or an inactive registration or
+        credential blocks replay of a successful Authorization. A concurrent
+        duplicate waits for the original. The
         same key with a different endpoint or body is rejected with 409.
         Request bodies are limited to 1 MiB.
       schema:
@@ -251,10 +253,14 @@ components:
       type: object
       additionalProperties: false
       description: The one concrete call the Integration is about to dispatch.
-      required: [digest, runtime_id, connection, action]
+      required: [digest, runtime_id, credential_id, connection, action]
       properties:
         digest:
           $ref: "#/components/schemas/Digest"
+        credential_id:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          description: Non-secret ID of the credential matched by the Integration, outside the digest.
         runtime_id:
           type: string
           minLength: 1

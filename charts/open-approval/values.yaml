@@ -1,0 +1,65 @@
+image:
+  # -- Container repository for the service, migration Job and Gate.
+  repository: ghcr.io/homelab-0/open-approval
+  # -- Image tag. Defaults to the chart's appVersion.
+  tag: ""
+  # -- Pin the image by sha256 digest. Leave tag empty when set.
+  digest: ""
+  # -- Use Never for a preloaded local image.
+  pullPolicy: IfNotPresent
+
+# -- Service replicas. More than one enables a PodDisruptionBudget.
+replicaCount: 1
+# -- HTTPS origin of the approval inbox.
+publicUrl: https://approval.example.invalid
+oidc:
+  # -- Exact HTTPS issuer advertised by the identity provider.
+  issuer: https://identity.example.invalid
+  # -- Optional trusted ConfigMap with ca.crt for a private issuer. Extends trust for all service HTTPS clients.
+  caConfigMap: ""
+  # -- OIDC client ID registered for the inbox.
+  clientId: open-approval
+# -- Service Secret with database-url and oidc-client-secret.
+existingSecret: open-approval-service
+migration:
+  # -- Separate owner Secret with database-url, mounted only by the migration Job.
+  existingSecret: open-approval-owner
+discord:
+  # -- Enable Discord. Requires discord-client-secret and discord-bot-token in the service Secret.
+  clientId: ""
+
+policy:
+  # -- ConfigMap containing Tenant Policy files. Defaults to open-approval-policy when no source is set.
+  existingConfigMap: ""
+  # -- Dedicated Secret containing Tenant Policy files.
+  existingSecret: ""
+  # -- Tenant Policy YAML stored in the release and a ConfigMap. Keep credentials out.
+  inline: ""
+
+gate:
+  # -- Deploy the MCP Gate and its Service.
+  enabled: false
+  # -- Separate Secret with gate.yaml and referenced credential files.
+  existingSecret: open-approval-gate
+networkPolicy:
+  # -- Restrict ingress to the Integration API and any selected MCP servers.
+  enabled: false
+  # -- Also admit pods from this namespace to the Integration API only.
+  integrationNamespace: ""
+  # -- Same-namespace servers to isolate. Set `name`, `podLabels` and `port` (the TCP pod port) for each entry.
+  gatedServers: []
+ingress:
+  # -- Create an Ingress for the inbox.
+  enabled: false
+  # -- Ingress class name. Leave empty for the cluster default.
+  className: ""
+  # -- Existing TLS Secret for the inbox host.
+  tlsSecret: ""
+httpRoute:
+  # -- Create a Gateway API HTTPRoute for the inbox.
+  enabled: false
+  # -- Parent Gateway in the release namespace.
+  gatewayName: ""
+serviceMonitor:
+  # -- Create a metrics Service and Prometheus Operator ServiceMonitor.
+  enabled: false

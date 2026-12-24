@@ -1,0 +1,29 @@
+# Build once. release.yml stages these exact Linux binaries in the images,
+# then signs the checksums and uploads all four files to a GitHub draft.
+version: 2
+project_name: open-approval
+dist: dist/goreleaser
+
+builds:
+  - main: ./cmd/open-approval
+    binary: open-approval
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: [-s -w]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats: [binary]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "0.0.0-dev.g{{ .ShortCommit }}"
+
+# Only the release workflow may publish, after the acceptance gates.
+release:
+  disable: true

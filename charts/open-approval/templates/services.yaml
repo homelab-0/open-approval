@@ -1,0 +1,26 @@
+{{- $ports := dict "inbox" 8080 "api" 8081 }}
+{{- if .Values.gate.enabled }}
+{{- $_ := set $ports "gate" 8090 }}
+{{- end }}
+{{- if .Values.serviceMonitor.enabled }}
+{{- $_ := set $ports "metrics" 9090 }}
+{{- end }}
+{{- range $name, $port := $ports }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "oa-%s-%s" $.Release.Name $name | trunc 63 }}
+  labels:
+    {{- include "oa.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "oa.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ ternary "gate" "service" (eq $name "gate") }}
+  ports:
+    - name: {{ $name }}
+      port: {{ $port }}
+      targetPort: {{ $port }}
+{{- end }}

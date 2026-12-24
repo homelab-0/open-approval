@@ -11,9 +11,9 @@ import (
 )
 
 const claimIdempotencyKey = `-- name: ClaimIdempotencyKey :execrows
-INSERT INTO idempotency_keys (integration, key, request_hash, created_at, expires_at)
+INSERT INTO idempotency_keys (integration, retry_key, request_hash, created_at, expires_at)
 VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (integration, key) DO NOTHING
+ON CONFLICT (integration, retry_key) DO NOTHING
 `
 
 type ClaimIdempotencyKeyParams struct {
@@ -42,7 +42,7 @@ func (q *Queries) ClaimIdempotencyKey(ctx context.Context, arg ClaimIdempotencyK
 const completeIdempotencyKey = `-- name: CompleteIdempotencyKey :exec
 UPDATE idempotency_keys
 SET status = $1, content_type = $2, body = $3
-WHERE integration = $4 AND key = $5
+WHERE integration = $4 AND retry_key = $5
 `
 
 type CompleteIdempotencyKeyParams struct {
@@ -67,7 +67,7 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 const deleteExpiredIdempotencyKey = `-- name: DeleteExpiredIdempotencyKey :exec
 
 DELETE FROM idempotency_keys
-WHERE integration = $1 AND key = $2 AND expires_at <= $3
+WHERE integration = $1 AND retry_key = $2 AND expires_at <= $3
 `
 
 type DeleteExpiredIdempotencyKeyParams struct {
@@ -86,8 +86,8 @@ func (q *Queries) DeleteExpiredIdempotencyKey(ctx context.Context, arg DeleteExp
 }
 
 const getIdempotencyKey = `-- name: GetIdempotencyKey :one
-SELECT integration, key, request_hash, status, content_type, body, created_at, expires_at FROM idempotency_keys
-WHERE integration = $1 AND key = $2
+SELECT integration, retry_key, request_hash, status, content_type, body, created_at, expires_at FROM idempotency_keys
+WHERE integration = $1 AND retry_key = $2
 `
 
 type GetIdempotencyKeyParams struct {
@@ -100,7 +100,7 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 	var i IdempotencyKey
 	err := row.Scan(
 		&i.Integration,
-		&i.Key,
+		&i.RetryKey,
 		&i.RequestHash,
 		&i.Status,
 		&i.ContentType,
@@ -112,8 +112,8 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 }
 
 const lockIdempotencyKey = `-- name: LockIdempotencyKey :one
-SELECT integration, key, request_hash, status, content_type, body, created_at, expires_at FROM idempotency_keys
-WHERE integration = $1 AND key = $2
+SELECT integration, retry_key, request_hash, status, content_type, body, created_at, expires_at FROM idempotency_keys
+WHERE integration = $1 AND retry_key = $2
 FOR UPDATE
 `
 
@@ -128,7 +128,7 @@ func (q *Queries) LockIdempotencyKey(ctx context.Context, arg LockIdempotencyKey
 	var i IdempotencyKey
 	err := row.Scan(
 		&i.Integration,
-		&i.Key,
+		&i.RetryKey,
 		&i.RequestHash,
 		&i.Status,
 		&i.ContentType,

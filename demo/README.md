@@ -8,6 +8,8 @@ demo agent ──MCP──▶ MCP Gate ──MCP──▶ fake CRM
                         └──Integration API──▶ open-approval ◀── you, in the inbox (signed in through Dex)
 ```
 
+A fresh demo generates matching Runtime registrations and Gate credentials. The seed preserves existing state. For older volumes, follow the [registration upgrade](../docs/runtime-registration.md#upgrade-existing-installations) before restarting the demo.
+
 You need Docker Engine 26 or later with Compose v2, for volume subpaths. From the repo root:
 
 ```sh

@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -73,10 +74,10 @@ func NewLive(ctx context.Context, set *Set, opts LiveOptions) (*Live, error) {
 	l := &Live{opts: opts, logged: map[string]string{}, unsettled: map[string]bool{}}
 	var tenants []*Tenant
 	for _, slug := range sortedKeys(set.tenants) {
-		if err := l.record(ctx, set.tenants[slug]); err != nil {
-			return nil, err
-		}
 		tenants = append(tenants, set.tenants[slug])
+	}
+	if _, err := l.recordAll(ctx, tenants); err != nil {
+		return nil, err
 	}
 	l.cur.Store(set)
 	l.loaded(ctx, tenants)
@@ -208,10 +209,10 @@ func (l *Live) reload(ctx context.Context) {
 			return
 		}
 		moved, err := l.recordAll(ctx, loaded)
-		var m movedError
+		var m registrationError
 		switch {
 		case errors.As(err, &m):
-			// Another Tenant took one of its Integrations first.
+			// The binding or revision conflicts with durable state.
 			p := lastGood(moved)
 			l.reject(ctx, moved.version.Source, moved.version.Hash, m, p)
 			if p != nil {
@@ -233,15 +234,33 @@ func (l *Live) reload(ctx context.Context) {
 	}
 }
 
-// recordAll records each Tenant in turn, stopping at the first that fails.
-// Recording a Tenant again changes nothing, so they can be retried.
+// Check all Integration ownership before committing any irreversible
+// changes. Replicas take locks in the same order regardless of file names.
 func (l *Live) recordAll(ctx context.Context, tenants []*Tenant) (*Tenant, error) {
-	for _, t := range tenants {
-		if err := l.record(ctx, t); err != nil {
-			return t, err
+	ordered := slices.Clone(tenants)
+	slices.SortFunc(ordered, func(a, b *Tenant) int { return cmp.Compare(a.Slug, b.Slug) })
+	var failed *Tenant
+	err := store.BeginFunc(ctx, l.opts.Pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		for _, t := range ordered {
+			if err := l.bind(ctx, q, t); err != nil {
+				failed = t
+				return err
+			}
 		}
-	}
-	return nil, nil
+		for _, t := range ordered {
+			if err := l.record(ctx, tx, t); err != nil {
+				failed = t
+				return err
+			}
+			if err := t.reconcilePeople(ctx, tx, l.opts.DeploymentIssuer); err != nil {
+				failed = t
+				return err
+			}
+		}
+		return nil
+	})
+	return failed, err
 }
 
 // assembleChanges builds a Set from the unchanged Tenants and the changed
@@ -313,11 +332,10 @@ func (l *Live) reject(ctx context.Context, source, hash string, errs []error, pr
 	}
 }
 
-// movedError lists a Tenant's Integrations that already belong to another
-// Tenant: the Policy that moves them is rejected.
-type movedError []error
+// registrationError rejects one Tenant document without losing the last good Policy.
+type registrationError []error
 
-func (m movedError) Error() string { return errors.Join(m...).Error() }
+func (m registrationError) Error() string { return errors.Join(m...).Error() }
 
 // flatten lists every Tenant's problems, in source order.
 func flatten(m map[string][]error) []error {
@@ -334,51 +352,53 @@ func hashOf(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// record binds the Tenant's Integrations to it and numbers its document:
-// the version already stored for it, or the next one, recorded as
-// policy.loaded. It returns a movedError, and stores nothing, if another
-// Tenant already has one of its Integrations.
-func (l *Live) record(ctx context.Context, t *Tenant) error {
+func (l *Live) bind(ctx context.Context, q *db.Queries, t *Tenant) error {
 	v := &t.version
-	return store.BeginFunc(ctx, l.opts.Pool, func(tx pgx.Tx) error {
-		q := db.New(tx)
-		if err := q.LockPolicyTenant(ctx, t.Slug); err != nil {
-			return err
-		}
-		var moved movedError
-		for _, id := range sortedKeys(t.integrations) {
-			owner, err := q.BindIntegration(ctx, db.BindIntegrationParams{Integration: id, Tenant: t.Slug, BoundAt: l.opts.Clock.Now()})
-			if err != nil {
-				return err
-			}
-			if owner != t.Slug {
-				moved = append(moved, fmt.Errorf("%s: integration %q belongs to tenant %q; an Integration never moves to another Tenant",
-					filepath.Base(v.Source), id, owner))
-			}
-		}
-		if moved != nil {
-			return moved
-		}
-		row, err := q.FindPolicyVersion(ctx, db.FindPolicyVersionParams{Tenant: t.Slug, Hash: v.Hash})
-		if err == nil {
-			v.Number, v.LoadedAt = row.Version, row.LoadedAt
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		row, err = q.InsertPolicyVersion(ctx, db.InsertPolicyVersionParams{
-			Tenant: t.Slug, Hash: v.Hash, Source: v.Source, Document: v.Document, LoadedAt: l.opts.Clock.Now(),
-		})
+	if err := q.LockPolicyTenant(ctx, t.Slug); err != nil {
+		return err
+	}
+	var moved registrationError
+	for _, id := range sortedKeys(t.integrations) {
+		owner, err := q.BindIntegration(ctx, db.BindIntegrationParams{Integration: id, Tenant: t.Slug, BoundAt: l.opts.Clock.Now()})
 		if err != nil {
 			return err
 		}
+		if owner != t.Slug {
+			moved = append(moved, fmt.Errorf("%s: integration %q belongs to tenant %q; an Integration never moves to another Tenant",
+				filepath.Base(v.Source), id, owner))
+		}
+	}
+	if moved != nil {
+		return moved
+	}
+	return nil
+}
+
+func (l *Live) record(ctx context.Context, tx pgx.Tx, t *Tenant) error {
+	v := &t.version
+	q := db.New(tx)
+	row, err := q.FindPolicyVersion(ctx, db.FindPolicyVersionParams{Tenant: t.Slug, Hash: v.Hash})
+	if err == nil {
 		v.Number, v.LoadedAt = row.Version, row.LoadedAt
-		return audit.Append(ctx, q, audit.Event{
-			Tenant: t.Slug, Type: audit.PolicyLoaded, OccurredAt: row.LoadedAt,
-			Actor:         audit.Actor{Kind: audit.ActorSystem, ID: "policy"},
-			PolicyVersion: &v.Number,
-			Data:          map[string]string{"hash": v.Hash, "source": v.Source},
-		})
+		return t.reconcile(ctx, tx, l.opts.Clock.Now())
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	row, err = q.InsertPolicyVersion(ctx, db.InsertPolicyVersionParams{
+		Tenant: t.Slug, Hash: v.Hash, Source: v.Source, Document: v.Document, LoadedAt: l.opts.Clock.Now(),
+	})
+	if err != nil {
+		return err
+	}
+	v.Number, v.LoadedAt = row.Version, row.LoadedAt
+	if err := t.reconcile(ctx, tx, l.opts.Clock.Now()); err != nil {
+		return err
+	}
+	return audit.Append(ctx, q, audit.Event{
+		Tenant: t.Slug, Type: audit.PolicyLoaded, OccurredAt: row.LoadedAt,
+		Actor:         audit.Actor{Kind: audit.ActorSystem, ID: "policy"},
+		PolicyVersion: &v.Number,
+		Data:          map[string]string{"hash": v.Hash, "source": v.Source},
 	})
 }

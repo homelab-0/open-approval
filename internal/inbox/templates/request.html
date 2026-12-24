@@ -20,7 +20,7 @@
   <section class="card" aria-labelledby="request-h">
     <div class="card-h"><h2 id="request-h">Request</h2></div>
     <dl class="kv">
-      <dt>Asked by</dt><dd id="runtime">{{.RuntimeID}}</dd>
+      <dt>Asked by</dt><dd id="runtime">{{with .RuntimeName}}{{.}} · {{end}}{{.RuntimeID}}</dd>
       <dt>On behalf of</dt><dd>{{if .RepresentedUser}}<span class="row">{{template "avatar" .RepresentedUser}}<span id="represented-user">{{.RepresentedUser}}</span></span>{{else}}<span class="muted" id="represented-user">No one</span>{{end}}</dd>
       <dt>Action</dt><dd><code id="action">{{.ActionID}}</code>{{with .ActionDescription}}<div class="small muted">{{.}}</div>{{end}}</dd>
       <dt>Connection</dt><dd id="connection"><span class="row wrap">{{.ConnectionLabel}} <span class="faint">·</span> <span id="account">{{.AccountID}}</span> {{if .AccountVerified}}<span class="badge b-approved">verified</span>{{else}}<span class="badge b-pending">unverified</span>{{end}}</span></dd>

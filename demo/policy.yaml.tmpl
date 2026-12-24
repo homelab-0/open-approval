@@ -15,11 +15,14 @@ groups:
 integrations:
   mcp-gate:
     token_sha256: ["{{.IntegrationTokenSHA256}}"]
+runtime_revision: 1
 runtimes:
   mcp-gate:
 {{- range .Runtimes}}
     {{.ID}}:
       person: {{.Person}}
+      type: personal
+      credential_ids: ["{{.CredentialID}}"]
 {{- end}}
 # Updating a contact is a write, whatever the server says about it.
 floors:

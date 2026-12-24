@@ -1,0 +1,113 @@
+{{- $policy := .Values.policy }}
+{{- if gt (len (compact (list $policy.existingConfigMap $policy.existingSecret $policy.inline))) 1 }}
+{{- fail "Choose just one Policy source" }}
+{{- end }}
+{{- if $policy.inline }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oa-{{ .Release.Name }}-policy
+data:
+  policy.yaml: |
+    {{- $policy.inline | nindent 4 }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oa-{{ .Release.Name }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "oa.labels" . | nindent 6 }}
+      app.kubernetes.io/component: service
+  template:
+    metadata:
+      labels:
+        {{- include "oa.labels" . | nindent 8 }}
+        app.kubernetes.io/component: service
+    spec:
+      {{- include "oa.pod" . | nindent 6 }}
+      terminationGracePeriodSeconds: 70
+      containers:
+        - name: open-approval
+          {{- include "oa.container" . | nindent 10 }}
+          args: ["serve"]
+          ports:
+            - {name: inbox, containerPort: 8080}
+            - {name: api, containerPort: 8081}
+            - {name: metrics, containerPort: 9090}
+          {{- include "oa.probes" . | nindent 10 }}
+          env:
+            {{- if .Values.oidc.caConfigMap }}
+            - name: SSL_CERT_DIR
+              value: /etc/ssl/certs:/issuer-ca
+            {{- end }}
+            - name: OA_AUTO_MIGRATE
+              value: "false"
+            - name: OA_DATABASE_URL_FILE
+              value: /credentials/database-url
+            - name: OA_OIDC_CLIENT_SECRET_FILE
+              value: /credentials/oidc-client-secret
+            - name: OA_PUBLIC_URL
+              value: {{ .Values.publicUrl | quote }}
+            - name: OA_OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: OA_OIDC_CLIENT_ID
+              value: {{ .Values.oidc.clientId | quote }}
+            {{- if .Values.discord.clientId }}
+            - name: OA_DISCORD_CLIENT_ID
+              value: {{ .Values.discord.clientId | quote }}
+            - name: OA_DISCORD_CLIENT_SECRET_FILE
+              value: /credentials/discord-client-secret
+            - name: OA_DISCORD_BOT_TOKEN_FILE
+              value: /credentials/discord-bot-token
+            {{- end }}
+          volumeMounts:
+            {{- if .Values.oidc.caConfigMap }}
+            - {name: issuer-ca, mountPath: /issuer-ca, readOnly: true}
+            {{- end }}
+            - {name: credentials, mountPath: /credentials, readOnly: true}
+            - {name: policy, mountPath: /etc/open-approval/policy, readOnly: true}
+      volumes:
+        {{- with .Values.oidc.caConfigMap }}
+        - name: issuer-ca
+          configMap:
+            name: {{ . | quote }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
+        - name: credentials
+          secret:
+            secretName: {{ .Values.existingSecret | quote }}
+            items:
+              - {key: database-url, path: database-url}
+              - {key: oidc-client-secret, path: oidc-client-secret}
+              {{- if .Values.discord.clientId }}
+              - {key: discord-client-secret, path: discord-client-secret}
+              - {key: discord-bot-token, path: discord-bot-token}
+              {{- end }}
+        - name: policy
+          {{- if $policy.existingSecret }}
+          secret:
+            secretName: {{ $policy.existingSecret | quote }}
+          {{- else if $policy.inline }}
+          configMap:
+            name: oa-{{ .Release.Name }}-policy
+          {{- else }}
+          configMap:
+            name: {{ default "open-approval-policy" $policy.existingConfigMap | quote }}
+          {{- end }}
+{{- if gt (int .Values.replicaCount) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: oa-{{ .Release.Name }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "oa.labels" . | nindent 6 }}
+      app.kubernetes.io/component: service
+{{- end }}

@@ -1,0 +1,59 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oa-{{ .Release.Name }}-api
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "oa.labels" . | nindent 6 }}
+      app.kubernetes.io/component: service
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {port: 8080}
+        - {port: 9090}
+    {{- if or .Values.gate.enabled .Values.networkPolicy.integrationNamespace }}
+    - ports:
+        - {port: 8081}
+      from:
+        {{- if .Values.gate.enabled }}
+        - podSelector:
+            matchLabels:
+              {{- include "oa.labels" . | nindent 14 }}
+              app.kubernetes.io/component: gate
+        {{- end }}
+        {{- with .Values.networkPolicy.integrationNamespace }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+    {{- end }}
+{{- end }}
+{{- $names := dict }}
+{{- range .Values.networkPolicy.gatedServers }}
+{{- if not (and $.Values.networkPolicy.enabled $.Values.gate.enabled) }}
+{{- fail "gatedServers requires both gate.enabled and networkPolicy.enabled" }}
+{{- end }}
+{{- if hasKey $names .name }}
+{{- fail "Each gated server must have a unique name" }}
+{{- end }}
+{{- $_ := set $names .name true }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oa-{{ $.Release.Name }}-mcp-{{ .name }}
+spec:
+  podSelector:
+    matchLabels: {{ .podLabels | toJson }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {protocol: TCP, port: {{ .port }}}
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "oa.labels" $ | nindent 14 }}
+              app.kubernetes.io/component: gate
+{{- end }}

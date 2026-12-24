@@ -128,7 +128,7 @@ func TestSignIn_AStrangerSeesTheNotAMemberPage(t *testing.T) {
 	if len(refused) != 1 || refused[0]["code"] != "not_in_policy" || refused[0]["tenant"] != "_deployment" {
 		t.Fatalf("session.login_refused = %v", refused)
 	}
-	if actor, _ := refused[0]["actor"].(map[string]any); actor["kind"] != "oidc_subject" || actor["id"] != "stranger-subject" {
+	if actor, _ := refused[0]["actor"].(map[string]any); actor["kind"] != "oidc_subject" || actor["id"] != "unrecognized" {
 		t.Errorf("actor = %v", refused[0]["actor"])
 	}
 }
@@ -451,7 +451,7 @@ func TestSession_EndsWhenPolicyNoLongerNamesThePerson(t *testing.T) {
 	alice.SignIn("alice-subject")
 
 	withoutBob := strings.Replace(household, "  bob:\n    subject: bob-subject\n", "", 1)
-	withoutBob = strings.Replace(withoutBob, "    bob-assistant:\n      person: bob\n    retired-assistant:\n      person: bob\n      enabled: false\n", "", 1)
+	withoutBob = revision(withoutBob[:strings.Index(withoutBob, "    bob-assistant:")]+withoutBob[strings.Index(withoutBob, "rules:"):], 2)
 	oa = oa.Restart(withoutBob)
 	if !signedOut(t, bob.On(oa)) {
 		t.Error("bob's session survived his removal from Policy")
@@ -461,7 +461,7 @@ func TestSession_EndsWhenPolicyNoLongerNamesThePerson(t *testing.T) {
 	}
 	// Removal ends the session for good: putting bob back does not revive
 	// it, even for someone holding a copy of the cookie.
-	oa = oa.Restart(household)
+	oa = oa.Restart(strings.Replace(withoutBob, "admins:", "  bob: {subject: bob-subject}\nadmins:", 1))
 	if !signedOut(t, oa.BrowserWithCookie(t, copied)) {
 		t.Error("bob's ended session came back")
 	}

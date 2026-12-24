@@ -35,7 +35,7 @@ func (q *Queries) CancelRequest(ctx context.Context, arg CancelRequestParams) (i
 }
 
 const getRequestGrant = `-- name: GetRequestGrant :one
-SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at FROM grants WHERE approval_request_id = $1
+SELECT id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at, runtime_revision FROM grants WHERE approval_request_id = $1
 `
 
 func (q *Queries) GetRequestGrant(ctx context.Context, approvalRequestID uuid.UUID) (Grant, error) {
@@ -65,6 +65,7 @@ func (q *Queries) GetRequestGrant(ctx context.Context, approvalRequestID uuid.UU
 		&i.ConnectionLabel,
 		&i.AccountVerified,
 		&i.RevokedAt,
+		&i.RuntimeRevision,
 	)
 	return i, err
 }
@@ -175,13 +176,13 @@ const insertGrant = `-- name: InsertGrant :one
 INSERT INTO grants (
     id, tenant, integration, runtime_id, represented_user, approval_request_id,
     shape, connection_id, connection_label, account_id, account_verified, action_pattern, resource, ceiling,
-    digest_version, digest, one_time, state, issued_at, expires_at, policy_version
+    digest_version, digest, one_time, state, issued_at, expires_at, policy_version, runtime_revision
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11, $12, $13, $14,
-    $15, $16, $17, 'active', $18, $19, $20
+    $15, $16, $17, 'active', $18, $19, $20, $21
 )
-RETURNING id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at
+RETURNING id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at, runtime_revision
 `
 
 type InsertGrantParams struct {
@@ -205,6 +206,7 @@ type InsertGrantParams struct {
 	IssuedAt          time.Time
 	ExpiresAt         time.Time
 	PolicyVersion     *int64
+	RuntimeRevision   int64
 }
 
 func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Grant, error) {
@@ -229,6 +231,7 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Grant
 		arg.IssuedAt,
 		arg.ExpiresAt,
 		arg.PolicyVersion,
+		arg.RuntimeRevision,
 	)
 	var i Grant
 	err := row.Scan(
@@ -255,6 +258,7 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Grant
 		&i.ConnectionLabel,
 		&i.AccountVerified,
 		&i.RevokedAt,
+		&i.RuntimeRevision,
 	)
 	return i, err
 }

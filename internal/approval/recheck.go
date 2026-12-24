@@ -151,6 +151,13 @@ func (s *Service) Recheck(ctx context.Context, tenant *policy.Tenant) error {
 // recheck re-checks one pending request in q's transaction, as Recheck
 // describes.
 func (s *Service) recheck(ctx context.Context, q *db.Queries, tenant *policy.Tenant, id uuid.UUID) error {
+	current, err := tenant.CurrentRegistration(ctx, q)
+	if err != nil {
+		return err
+	}
+	if !current {
+		return errors.New("stale Runtime registration")
+	}
 	row, err := q.LockTenantRequest(ctx, db.LockTenantRequestParams{ID: id, Tenant: tenant.Slug})
 	if err != nil {
 		return err
@@ -162,6 +169,9 @@ func (s *Service) recheck(ctx context.Context, q *db.Queries, tenant *policy.Ten
 	event := func(typ audit.EventType) audit.Event { return requestEvent(row, typ, now, rechecker, tenant) }
 	if reason := invalidity(tenant, row); reason != "" {
 		return cancel(ctx, q, row, reason, now, event)
+	}
+	if active, err := tenant.RuntimeAvailable(ctx, q, row.Integration, row.RuntimeID); err != nil || !active {
+		return err
 	}
 	decisions, err := q.ListDecisions(ctx, id)
 	if err != nil {

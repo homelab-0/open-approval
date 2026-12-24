@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Only inputs are the verified package and immutable image reference.
+set -euo pipefail
+umask 077
+case ${1:-} in candidate|public) ;; *) echo "usage: verify candidate|public" >&2; exit 2;; esac
+export MODE="$1"
+: "${OA_VERSION:?}" "${OA_IMAGE:?}" "${OA_CHART:?}"
+[[ $OA_IMAGE =~ ^[^@]+@sha256:[a-f0-9]{64}$ ]]
+OA_CHART="$(realpath "$OA_CHART")"
+export OA_CHART
+cd "$(dirname "$0")"
+for field in version appVersion; do
+  test "$(helm show chart "$OA_CHART" | awk -v key="$field:" '$1==key {print $2}' | tr -d '"')" = "$OA_VERSION"
+done
+work=$(mktemp -d)
+cluster="oa-$(openssl rand -hex 5)"
+export WORK="$work" KUBECONFIG="$work/kubeconfig"
+cleanup() {
+  status=$?
+  kind delete cluster --name "$cluster" >/dev/null
+  rm -r -- "$work"
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    if ((status)); then result=failed; else result=passed; fi
+    echo "Kubernetes $MODE $OA_VERSION $result ($OA_IMAGE)" >> "$GITHUB_STEP_SUMMARY"
+  fi
+}
+trap cleanup EXIT
+kind create cluster --name "$cluster" --wait 2m --image kindest/node@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5 --config - <<'YAML'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    syncFrequency: 3s
+YAML
+test "$(kubectl config current-context)" = "kind-$cluster"
+if [[ $MODE == candidate ]]; then
+  # Import the whole index, preserving its digest even on single-platform Docker.
+  [[ $OA_IMAGE == 127.0.0.1:*/* ]]
+  oras cp --from-plain-http "$OA_IMAGE" --to-oci-layout "$work/image:verified"
+  tar -C "$work/image" -cf - blobs index.json oci-layout |
+    docker exec -i "$cluster-control-plane" ctr -n k8s.io images import \
+      --all-platforms --digests --base-name "${OA_IMAGE%@*}" - >/dev/null
+  docker exec "$cluster-control-plane" ctr -n k8s.io images tag "${OA_IMAGE%@*}:verified" "$OA_IMAGE"
+fi
+python3 cluster.py install
+go test -mod=readonly -count=1 -timeout 15m -v .
+# A missing or skipped Go test otherwise exits successfully.
+test -s "$work/passed"

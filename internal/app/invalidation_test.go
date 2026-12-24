@@ -47,34 +47,47 @@ func TestAcceptance_AGrantNeverAuthorizesAnotherRuntimeOrConnection(t *testing.T
 	allowed(t, authorize(gw, "alice-assistant", "dana-phone", "alice"))
 }
 
-func TestAcceptance_AGrantStopsWhileItsRuntimeIsRemapped(t *testing.T) {
+func revision(doc string, n int) string {
+	before, after, ok := strings.Cut(doc, "runtime_revision: ")
+	if !ok {
+		panic("missing revision in fixture")
+	}
+	_, rest, _ := strings.Cut(after, "\n")
+	return before + fmt.Sprintf("runtime_revision: %d\n", n) + rest
+}
+func remapAlice() string {
+	s := strings.Replace(household, "person: alice", "person: bob", 1)
+	return revision(strings.Replace(s, oatest.Hash("alice-assistant"), oatest.Hash("new-bob"), 1), 2)
+}
+func disableAlice() string {
+	return revision(strings.Replace(household, "person: alice", "person: alice\n      enabled: false", 1), 2)
+}
+func removeAliceRuntime(doc string) string {
+	return revision(doc[:strings.Index(doc, "    alice-assistant:")]+doc[strings.Index(doc, "    bob-assistant:"):], 2)
+}
+func withCredential(gw *oatest.Client, credential, seed, key string) *oatest.Response {
+	inv := invocation("alice-assistant", seed)
+	inv["credential_id"] = oatest.Hash(credential)
+	return gw.Post("/v1/authorizations", map[string]any{"invocation": inv}, key)
+}
+func TestAcceptance_ReassignmentPermanentlyRevokesGrants(t *testing.T) {
 	oa := oatest.Start(t, household)
+	approvedInvocation(t, oa, oa.Integration(gatewayToken), "write")
+	oa = oa.Restart(remapAlice())
 	gw := oa.Integration(gatewayToken)
-	approvedInvocation(t, oa, gw, "dana-phone")
-
-	remapped := strings.Replace(household, "alice-assistant:\n      person: alice", "alice-assistant:\n      person: bob", 1)
-	oa = oa.Restart(remapped)
-	gw = oa.Integration(gatewayToken)
-	stillPending(t, authorize(gw, "alice-assistant", "dana-phone", "remapped"), "Represented User changed")
-
-	oa = oa.Restart(household)
-	gw = oa.Integration(gatewayToken)
-	allowed(t, authorize(gw, "alice-assistant", "dana-phone", "restored"))
+	refusedWith(t, authorize(gw, "alice-assistant", "write", "old"), "runtime_disabled")
+	pendingRef(t, withCredential(gw, "new-bob", "write", "remapped"))
+	oa = oa.Restart(revision(strings.Replace(household, oatest.Hash("alice-assistant"), oatest.Hash("new-alice"), 1), 3))
+	pendingRef(t, withCredential(oa.Integration(gatewayToken), "new-alice", "write", "back"))
 }
 
-func TestAcceptance_AGrantStopsWhileItsRuntimeIsDisabled(t *testing.T) {
+func TestAcceptance_DisablementPermanentlyRevokesGrants(t *testing.T) {
 	oa := oatest.Start(t, household)
-	gw := oa.Integration(gatewayToken)
-	approvedInvocation(t, oa, gw, "dana-phone")
-
-	disabled := strings.Replace(household, "alice-assistant:\n      person: alice", "alice-assistant:\n      person: alice\n      enabled: false", 1)
-	oa = oa.Restart(disabled)
-	gw = oa.Integration(gatewayToken)
-	refusedWith(t, authorize(gw, "alice-assistant", "dana-phone", "disabled"), "runtime_disabled")
-
-	oa = oa.Restart(household)
-	gw = oa.Integration(gatewayToken)
-	allowed(t, authorize(gw, "alice-assistant", "dana-phone", "enabled"))
+	approvedInvocation(t, oa, oa.Integration(gatewayToken), "write")
+	oa = oa.Restart(disableAlice())
+	refusedWith(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "write", "disabled"), "runtime_disabled")
+	oa = oa.Restart(revision(household, 3))
+	refusedWith(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "write", "enabled"), "approval_pending")
 }
 
 // onAccount is the household's Invocation with the seed through a connection
@@ -236,18 +249,15 @@ func TestRequest_AnotherAccountOnItsConnectionCancelsIt(t *testing.T) {
 }
 
 func TestPolicyLoad_CancelsTheRequestsItMakesInvalid(t *testing.T) {
-	aliceAs := func(entry string) string {
-		return strings.Replace(household, "alice-assistant:\n      person: alice", "alice-assistant:\n"+entry, 1)
-	}
 	for name, tc := range map[string]struct {
 		policy, reason string
 		// aliceOnly marks a change to Alice's Runtime alone: Bob's request
 		// stays pending.
 		aliceOnly bool
 	}{
-		"remapped":     {aliceAs("      person: bob"), "The Runtime's Represented User changed.", true},
-		"disabled":     {aliceAs("      person: alice\n      enabled: false"), "The Runtime is disabled.", true},
-		"unregistered": {strings.Replace(household, "    alice-assistant:\n      person: alice\n", "", 1), "The Runtime is no longer registered to the Integration.", true},
+		"remapped":     {remapAlice(), "The Runtime's Represented User changed.", true},
+		"disabled":     {disableAlice(), "The Runtime is disabled.", true},
+		"unregistered": {removeAliceRuntime(household), "The Runtime is no longer registered to the Integration.", true},
 		"a raised floor": {
 			withFloors("  fakecrm.contacts.update: destructive\n"),
 			"The action's effective Permission rose to destructive.", false,
@@ -286,7 +296,7 @@ func TestPolicyReload_CancelsTheRequestsItMakesInvalid(t *testing.T) {
 	gw := oa.Integration(gatewayToken)
 	ref := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "ask"))
 
-	writePolicy(t, oa, "tenant.yaml", strings.Replace(household, "alice-assistant:\n      person: alice", "alice-assistant:\n      person: bob", 1))
+	writePolicy(t, oa, "tenant.yaml", remapAlice())
 	waitFor(t, func() bool { return status(t, gw, ref).State == gen.Cancelled })
 	cancelled(t, gw, ref, "The Runtime's Represented User changed.")
 	events := eventsOfType(oa.AuditEvents(), "approval_request.cancelled")
@@ -387,6 +397,7 @@ func TestRequest_ADisabledRuntimeShowingAnotherAccountCancelsIt(t *testing.T) {
 	asked := pendingRef(t, authorize(gw, "alice-assistant", "dana-phone", "ask"))
 	inv := onAccount("retired", "Household CRM", "acct-43", true)
 	inv["invocation"].(map[string]any)["runtime_id"] = "retired-assistant"
+	inv["invocation"].(map[string]any)["credential_id"] = oatest.Hash("retired-assistant")
 	refusedWith(t, gw.Post("/v1/authorizations", inv, "retired"), "runtime_disabled")
 	cancelled(t, gw, asked, "The connection's provider account changed.")
 }
@@ -481,4 +492,17 @@ func TestAcceptance_ConcurrentAccountChangeAndDecisionsSettleEachRequest(t *test
 			}
 		}
 	}
+}
+
+func TestRevocation_PreventsReplayOfAnEarlierSuccess(t *testing.T) {
+	oa := oatest.Start(t, household)
+	gw := oa.Integration(gatewayToken)
+	approvedInvocation(t, oa, gw, "transfer")
+	first := allowed(t, authorize(gw, "alice-assistant", "transfer", "retry"))
+	if again := allowed(t, authorize(gw, "alice-assistant", "transfer", "retry")); again.Id != first.Id {
+		t.Fatal("retry consumed another Grant")
+	}
+	oa = oa.Restart(disableAlice())
+	oa = oa.Restart(revision(household, 3))
+	refusedWith(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "transfer", "retry"), "runtime_disabled")
 }

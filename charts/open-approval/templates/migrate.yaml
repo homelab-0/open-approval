@@ -1,0 +1,35 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: oa-{{ .Release.Name }}-db
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      {{- include "oa.pod" . | nindent 6 }}
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          {{- include "oa.container" . | nindent 10 }}
+          args: ["migrate"]
+          env:
+            - name: OA_DATABASE_URL_FILE
+              value: /db/service
+            - name: OA_MIGRATION_DATABASE_URL_FILE
+              value: /db/owner
+          volumeMounts:
+            - {name: database, mountPath: /db, readOnly: true}
+      volumes:
+        - name: database
+          projected:
+            sources:
+              - secret:
+                  name: {{ .Values.existingSecret | quote }}
+                  items: [{key: database-url, path: service}]
+              - secret:
+                  name: {{ .Values.migration.existingSecret | quote }}
+                  items: [{key: database-url, path: owner}]

@@ -131,6 +131,11 @@ func (s *Service) Settle(ctx context.Context, tenant *policy.Tenant, handle stri
 		return errors.New("an Outcome is settled as executed or not executed")
 	}
 	return s.inTx(ctx, func(q *db.Queries) error {
+		if _, active, err := tenant.CurrentPerson(ctx, q, handle); err != nil {
+			return err
+		} else if !active {
+			return ErrNotFound
+		}
 		row, err := q.LockTenantClaim(ctx, db.LockTenantClaimParams{ID: id, Tenant: tenant.Slug})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound

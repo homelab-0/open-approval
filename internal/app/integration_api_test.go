@@ -37,21 +37,28 @@ admins: [alice]
 integrations:
   gateway:
     token_sha256: [%q]
+runtime_revision: 1
 runtimes:
   gateway:
     alice-assistant:
       person: alice
+      type: personal
+      credential_ids: [%q]
     bob-assistant:
       person: bob
+      type: personal
+      credential_ids: [%q]
     retired-assistant:
       person: bob
+      type: personal
+      credential_ids: [%q]
       enabled: false
 rules:
   - match:
       action: "fakecrm.*"
     requirements:
       - [represented_user]
-`, oatest.Hash(gatewayToken))
+`, oatest.Hash(gatewayToken), oatest.Hash("alice-assistant"), oatest.Hash("bob-assistant"), oatest.Hash("retired-assistant"))
 
 // neighbours is a second Tenant with its own Integration.
 var neighbours = fmt.Sprintf(`
@@ -62,16 +69,19 @@ people:
 integrations:
   other-gateway:
     token_sha256: [%q]
+runtime_revision: 1
 runtimes:
   other-gateway:
     carol-assistant:
       person: carol
+      type: personal
+      credential_ids: [%q]
 rules:
   - match:
       action: "fakecrm.*"
     requirements:
       - [represented_user]
-`, oatest.Hash(otherToken))
+`, oatest.Hash(otherToken), oatest.Hash("carol-assistant"))
 
 func TestIntegrationAPI_RejectsMissingOrWrongToken(t *testing.T) {
 	oa := oatest.Start(t, household)
@@ -100,7 +110,7 @@ func TestIntegrationAPI_RejectsMissingOrWrongToken(t *testing.T) {
 func invocation(runtime, seed string) map[string]any {
 	return map[string]any{
 		"digest":     map[string]any{"version": 1, "value": oatest.Hash(seed)},
-		"runtime_id": runtime,
+		"runtime_id": runtime, "credential_id": oatest.Hash(runtime),
 		"connection": map[string]any{
 			"id": "conn-household-crm", "label": "Household CRM",
 			"account": map[string]any{"id": "acct-42", "verified": true},
@@ -379,7 +389,7 @@ func TestIdempotencyKey_AnswerThatCouldNotBeStoredIsUnavailable(t *testing.T) {
 		CREATE FUNCTION fail_storing() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN RAISE EXCEPTION 'storage failed'; END $$;
 		CREATE TRIGGER fail_storing BEFORE UPDATE ON idempotency_keys
-		FOR EACH ROW WHEN (NEW.key = 'unstored') EXECUTE FUNCTION fail_storing();`); err != nil {
+		FOR EACH ROW WHEN (NEW.retry_key = 'unstored') EXECUTE FUNCTION fail_storing();`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -471,7 +481,7 @@ func TestIntegrationAPI_AcceptsTheLargestValidInvocation(t *testing.T) {
 
 func TestPolicy_AcceptsRuntimeIDsAsLongAsTheAPI(t *testing.T) {
 	long := strings.Repeat("r", 256)
-	oa := oatest.Start(t, strings.Replace(household, "    alice-assistant:\n", "    "+long+":\n", 1))
+	oa := oatest.Start(t, strings.Replace(strings.Replace(household, oatest.Hash("alice-assistant"), oatest.Hash(long), 1), "    alice-assistant:\n", "    "+long+":\n", 1))
 	pendingRef(t, authorize(oa.Integration(gatewayToken), long, "x", "k1"))
 }
 

@@ -52,6 +52,10 @@ const (
 	GrantConsumed            EventType = "grant.consumed"
 	GrantExpired             EventType = "grant.expired"
 	GrantRevoked             EventType = "grant.revoked"
+	IdentityAdopted          EventType = "identity.adopted"
+	IdentitySuspended        EventType = "identity.suspended"
+	IdentityRecovered        EventType = "identity.recovered"
+	RuntimeChanged           EventType = "runtime.changed"
 	RuntimeKillSwitch        EventType = "runtime.kill_switch"
 	OutcomeReported          EventType = "outcome.reported"
 	OutcomeTimedOut          EventType = "outcome.timed_out"
@@ -81,9 +85,10 @@ const (
 	ActorRuntime       ActorKind = "runtime"
 	ActorLinkedAccount ActorKind = "linked_account"
 	// ActorSystem is open-approval itself, for example expiring a request.
-	ActorSystem ActorKind = "system"
+	ActorSystem   ActorKind = "system"
+	ActorOperator ActorKind = "operator"
 	// ActorOIDCSubject is someone the deployment's issuer vouched for but no
-	// Policy names; the id is their subject.
+	// Policy names. Its ID is redacted.
 	ActorOIDCSubject ActorKind = "oidc_subject"
 )
 

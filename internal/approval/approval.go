@@ -87,12 +87,13 @@ const (
 
 // Invocation is the one concrete call an Integration is about to dispatch.
 type Invocation struct {
-	RuntimeID  string
-	Digest     Digest
-	Connection Connection
-	Action     Action
-	Resource   *string
-	Preview    []PreviewEntry
+	RuntimeID    string
+	CredentialID string
+	Digest       Digest
+	Connection   Connection
+	Action       Action
+	Resource     *string
+	Preview      []PreviewEntry
 	// SuggestedShape is the Grant shape the Requester suggests, if any:
 	// advice to Reviewers, who may choose any shape the Policy allows.
 	SuggestedShape *Shape
@@ -506,11 +507,32 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 		return refuse(CodeUnknownRuntime, "This Runtime is not registered to the Integration.")
 	}
 	a.rt = rt
+	current, err := tenant.CurrentRegistration(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	if current {
+		current, err = tenant.RuntimeAvailable(ctx, q, integ.ID, rt.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !current {
+		a.now = s.clock.Now()
+		return refuse(CodeRuntimeDisabled, "The registration changed.")
+	}
 	if err := q.LockRuntime(ctx, db.LockRuntimeParams{Integration: integ.ID, RuntimeID: rt.ID}); err != nil {
 		return nil, err
 	}
 	// Read the time only once the lock is held: waiting for it can take a while.
 	a.now = s.clock.Now()
+	active, err := q.CredentialActive(ctx, db.CredentialActiveParams{Integration: integ.ID, RuntimeID: rt.ID, CredentialID: inv.CredentialID, Now: a.now})
+	if err != nil {
+		return nil, err
+	}
+	if !active {
+		return refuse(CodeRuntimeDisabled, "The credential is not active for this Runtime.")
+	}
 	// A disabled Runtime still shows which account the connection reaches.
 	if err := s.settleStale(ctx, q, a); err != nil {
 		return nil, err

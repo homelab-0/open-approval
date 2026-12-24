@@ -1,0 +1,6 @@
+apiVersion: v2
+name: open-approval
+description: Approval inbox, Integration API and optional MCP Gate
+type: application
+version: 0.1.0-dev
+appVersion: "0.1.0-dev"
