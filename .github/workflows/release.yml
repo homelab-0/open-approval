@@ -26,6 +26,8 @@ concurrency:
 env:
   IMAGE: ghcr.io/homelab-0/open-approval
   CHART: ghcr.io/homelab-0/charts/open-approval
+  # ORAS v1.5.0 needs Go >= 1.27.4, newer than the application minimum.
+  RELEASE_GO: "1.27.5"
   ORAS: oras.land/oras/cmd/oras@v1.5.0
   KIND: sigs.k8s.io/kind@v0.32.0
 
@@ -49,7 +51,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.RELEASE_GO }}
       - name: Cross-compile and checksum raw binaries
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
@@ -109,7 +111,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.RELEASE_GO }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate
@@ -144,7 +146,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.RELEASE_GO }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate
@@ -245,7 +247,7 @@ jobs:
           name: verifier
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27'
+          go-version: ${{ env.RELEASE_GO }}
           cache: false
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - run: |

@@ -6,7 +6,7 @@ Helm packages the chart and writes it to an isolated loopback registry. The work
 
 ## Local rehearsal
 
-Use Go, GoReleaser v2.20.6, Docker Buildx, Docker Compose, Helm, ORAS v1.5.0, jq, curl and GNU core utilities. For Kubernetes also install kubectl, Python 3.10+ and OpenSSL. Install kind with `go install sigs.k8s.io/kind@v0.32.0`. Ensure the Go binary directory is on PATH. Leave the Compose demo and e2e projects stopped. Run these commands from the repository root in Bash. Choose an unused output directory. GoReleaser cleans only `dist/goreleaser`.
+Use Go 1.27.5, GoReleaser v2.20.6, Docker Buildx, Docker Compose, Helm, ORAS v1.5.0, jq, curl and GNU core utilities. For Kubernetes also install kubectl, Python 3.10+ and OpenSSL. Install kind with `go install sigs.k8s.io/kind@v0.32.0`. Ensure the Go binary directory is on PATH. Leave the Compose demo and e2e projects stopped. Run these commands from the repository root in Bash. Choose an unused output directory. GoReleaser cleans only `dist/goreleaser`.
 
 ```bash
 set -euo pipefail
