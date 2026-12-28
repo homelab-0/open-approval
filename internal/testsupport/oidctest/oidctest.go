@@ -48,6 +48,7 @@ type Issuer struct {
 	firstAuth  map[string]time.Time
 	ignoreAge  bool
 	noAuthTime bool
+	profiles   map[string]map[string]any
 }
 
 type grant struct {
@@ -253,6 +254,15 @@ func (i *Issuer) authorize(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to.String(), http.StatusSeeOther) //nolint:gosec // a test issuer; the redirect is what the client under test asked for
 }
 
+func (i *Issuer) SetProfile(subject string, claims map[string]any) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.profiles == nil {
+		i.profiles = make(map[string]map[string]any)
+	}
+	i.profiles[subject] = claims
+}
+
 func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	id, secret, ok := r.BasicAuth()
 	if !ok || id != i.ClientID || subtle.ConstantTimeCompare([]byte(secret), []byte(i.ClientSecret)) != 1 {
@@ -267,6 +277,7 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	g, found := i.codes[r.PostForm.Get("code")]
 	delete(i.codes, r.PostForm.Get("code")) // codes are single use
 	iss := i.tokenIssuer
+	profile := i.profiles[g.subject]
 	noAuthTime := i.noAuthTime
 	i.mu.Unlock()
 	sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
@@ -286,6 +297,9 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extra := map[string]any{"nonce": g.nonce}
+	for key, value := range profile {
+		extra[key] = value
+	}
 	if !noAuthTime {
 		extra["auth_time"] = g.authTime.Unix()
 	}

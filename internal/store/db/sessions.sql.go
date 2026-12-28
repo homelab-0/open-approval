@@ -12,6 +12,61 @@ import (
 	"github.com/google/uuid"
 )
 
+const activeRoles = `-- name: ActiveRoles :many
+SELECT DISTINCT p.handle, p.binding, s.is_admin, s.is_reviewer
+FROM sessions s JOIN people p ON p.person_id = s.person_id
+WHERE p.tenant = $1 AND p.member AND NOT p.suspended
+    AND s.role_client = $2 AND s.issuer = $3
+    AND s.role_issued_at IS NOT NULL AND s.expires_at > $4
+    AND s.last_seen_at > $5
+`
+
+type ActiveRolesParams struct {
+	Tenant    string
+	Client    string
+	Issuer    *string
+	Now       time.Time
+	IdleSince time.Time
+}
+
+type ActiveRolesRow struct {
+	Handle     string
+	Binding    string
+	IsAdmin    bool
+	IsReviewer bool
+}
+
+func (q *Queries) ActiveRoles(ctx context.Context, arg ActiveRolesParams) ([]ActiveRolesRow, error) {
+	rows, err := q.db.Query(ctx, activeRoles,
+		arg.Tenant,
+		arg.Client,
+		arg.Issuer,
+		arg.Now,
+		arg.IdleSince,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ActiveRolesRow
+	for rows.Next() {
+		var i ActiveRolesRow
+		if err := rows.Scan(
+			&i.Handle,
+			&i.Binding,
+			&i.IsAdmin,
+			&i.IsReviewer,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const consumeLogin = `-- name: ConsumeLogin :one
 DELETE FROM sessions
 WHERE token_hash = $1 AND login IS NOT NULL AND expires_at > $2
@@ -78,8 +133,30 @@ func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	return err
 }
 
+const endConflictingSessions = `-- name: EndConflictingSessions :exec
+DELETE FROM sessions WHERE person_id = $1
+    AND (role_client <> $2 OR is_admin <> $3 OR is_reviewer <> $4)
+`
+
+type EndConflictingSessionsParams struct {
+	PersonID   *uuid.UUID
+	RoleClient string
+	IsAdmin    bool
+	IsReviewer bool
+}
+
+func (q *Queries) EndConflictingSessions(ctx context.Context, arg EndConflictingSessionsParams) error {
+	_, err := q.db.Exec(ctx, endConflictingSessions,
+		arg.PersonID,
+		arg.RoleClient,
+		arg.IsAdmin,
+		arg.IsReviewer,
+	)
+	return err
+}
+
 const getSession = `-- name: GetSession :one
-SELECT token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id FROM sessions WHERE token_hash = $1
+SELECT token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id, display_name, role_client, is_admin, is_reviewer, role_issued_at FROM sessions WHERE token_hash = $1
 `
 
 func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (Session, error) {
@@ -95,24 +172,34 @@ func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (Session, er
 		&i.ExpiresAt,
 		&i.AuthTime,
 		&i.PersonID,
+		&i.DisplayName,
+		&i.RoleClient,
+		&i.IsAdmin,
+		&i.IsReviewer,
+		&i.RoleIssuedAt,
 	)
 	return i, err
 }
 
 const insertSession = `-- name: InsertSession :exec
-INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id)
-VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8)
+INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id, display_name, role_client, is_admin, is_reviewer, role_issued_at)
+VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 `
 
 type InsertSessionParams struct {
-	TokenHash []byte
-	Issuer    *string
-	Subject   *string
-	Login     []byte
-	CreatedAt time.Time
-	ExpiresAt time.Time
-	AuthTime  *time.Time
-	PersonID  *uuid.UUID
+	TokenHash    []byte
+	Issuer       *string
+	Subject      *string
+	Login        []byte
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+	AuthTime     *time.Time
+	PersonID     *uuid.UUID
+	DisplayName  string
+	RoleClient   string
+	IsAdmin      bool
+	IsReviewer   bool
+	RoleIssuedAt *time.Time
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) error {
@@ -125,7 +212,22 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.ExpiresAt,
 		arg.AuthTime,
 		arg.PersonID,
+		arg.DisplayName,
+		arg.RoleClient,
+		arg.IsAdmin,
+		arg.IsReviewer,
+		arg.RoleIssuedAt,
 	)
+	return err
+}
+
+const lockRoleLogin = `-- name: LockRoleLogin :exec
+SELECT pg_advisory_xact_lock(hashtextextended('open_approval.roles:' || $1::text, 0))
+`
+
+// Serialize concurrent callbacks across replicas before comparing role assertions.
+func (q *Queries) LockRoleLogin(ctx context.Context, person string) error {
+	_, err := q.db.Exec(ctx, lockRoleLogin, person)
 	return err
 }
 
@@ -154,6 +256,23 @@ func (q *Queries) LoginFresh(ctx context.Context, arg LoginFreshParams) (bool, e
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const newerRoleLogin = `-- name: NewerRoleLogin :one
+SELECT EXISTS (SELECT 1 FROM sessions WHERE person_id = $1
+    AND role_issued_at > $2::timestamptz)
+`
+
+type NewerRoleLoginParams struct {
+	PersonID *uuid.UUID
+	Issued   time.Time
+}
+
+func (q *Queries) NewerRoleLogin(ctx context.Context, arg NewerRoleLoginParams) (bool, error) {
+	row := q.db.QueryRow(ctx, newerRoleLogin, arg.PersonID, arg.Issued)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const touchSession = `-- name: TouchSession :exec

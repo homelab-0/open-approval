@@ -147,8 +147,9 @@ type shellPage struct {
 }
 
 type viewerView struct {
-	Handle, Tenant string
-	Admin          bool
+	Tenant, Name string
+	Reviewer     bool
+	Admin        bool
 }
 
 // soloPage is a page outside the shell.
@@ -453,7 +454,11 @@ func (s *server) notFound(w http.ResponseWriter) {
 }
 
 func (v *viewer) view() viewerView {
-	return viewerView{Handle: v.person.Handle, Tenant: v.tenant.Slug, Admin: v.tenant.IsAdmin(v.person.Handle)}
+	name := v.displayName
+	if name == "" {
+		name = v.person.Handle
+	}
+	return viewerView{Name: name, Reviewer: v.tenant.HasReviewerRole(v.person.Handle), Tenant: v.tenant.Slug, Admin: v.tenant.IsAdmin(v.person.Handle)}
 }
 
 func (s *server) problem(w http.ResponseWriter, status int, id, heading, detail string) {

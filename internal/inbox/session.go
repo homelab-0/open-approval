@@ -54,9 +54,10 @@ type loginState struct {
 
 // viewer is the signed-in Person behind a request.
 type viewer struct {
-	tenant    *policy.Tenant
-	person    policy.Person
-	tokenHash []byte
+	displayName string
+	tenant      *policy.Tenant
+	person      policy.Person
+	tokenHash   []byte
 	// authTime is when they last authenticated at the issuer; nil if
 	// unknown.
 	authTime *time.Time
@@ -133,7 +134,7 @@ func (id *identity) oauth(p *oidc.Provider) *oauth2.Config {
 	return &oauth2.Config{
 		ClientID: id.clientID, ClientSecret: id.clientSecret,
 		Endpoint: p.Endpoint(), RedirectURL: id.redirectURL,
-		Scopes: []string{oidc.ScopeOpenID},
+		Scopes: []string{oidc.ScopeOpenID, "profile"},
 	}
 }
 
@@ -310,10 +311,17 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 				Actor: audit.Actor{Kind: audit.ActorOIDCSubject, ID: "unrecognized"}, Code: "not_in_policy",
 			})
 		}
-		if err := q.InsertSession(ctx, db.InsertSessionParams{
+		session := db.InsertSessionParams{
 			TokenHash: hash, PersonID: &personID, Issuer: &idt.Issuer, Subject: &idt.Subject,
 			CreatedAt: now, ExpiresAt: now.Add(s.Sessions.AbsoluteTimeout), AuthTime: authTime,
-		}); err != nil {
+		}
+		if tenant.OIDCRoles {
+			session.RoleClient = s.identity.clientID
+		}
+		if err := applyProfile(ctx, q, idt, &session); err != nil {
+			return err
+		}
+		if err := q.InsertSession(ctx, session); err != nil {
 			return err
 		}
 		return audit.Append(ctx, q, audit.Event{
@@ -426,6 +434,9 @@ func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
 		return nil, false
 	}
 	tenant, person, ok := s.Policies.Current().PersonBySubject(*sess.Issuer, *sess.Subject)
+	if ok && (tenant.OIDCRoles && sess.RoleClient != s.identity.clientID || !tenant.OIDCRoles && sess.RoleClient != "") {
+		ok = false
+	}
 	if ok && sess.PersonID != nil {
 		id, active, err := tenant.CurrentPerson(ctx, db.New(s.Pool), person.Handle)
 		if err != nil {
@@ -439,10 +450,17 @@ func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
 		s.endSession(ctx, r)
 		return nil, false
 	}
+	if tenant.OIDCRoles {
+		resolved, err := s.Policies.ResolveRoles(ctx, db.New(s.Pool), tenant)
+		if err != nil || resolved.IsAdmin(person.Handle) != sess.IsAdmin || resolved.HasReviewerRole(person.Handle) != sess.IsReviewer {
+			return nil, false
+		}
+		tenant = resolved
+	}
 	if err := db.New(s.Pool).TouchSession(ctx, db.TouchSessionParams{TokenHash: sess.TokenHash, Now: s.Clock.Now()}); err != nil {
 		s.Log.Warn("session touch failed", "error", err.Error())
 	}
-	return &viewer{tenant: tenant, person: person, tokenHash: sess.TokenHash, authTime: sess.AuthTime}, true
+	return &viewer{displayName: sess.DisplayName, tenant: tenant, person: person, tokenHash: sess.TokenHash, authTime: sess.AuthTime}, true
 }
 
 // signedIn wraps a page that needs a signed-in Person, sending anyone else

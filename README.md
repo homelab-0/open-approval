@@ -19,7 +19,7 @@ This runs the whole loop on your laptop: an agent calls a fake CRM through the M
 
 ## Deploy on Kubernetes
 
-[Deploy Open Approval and the MCP Gate](docs/deployment.md) covers a clean Helm installation, OIDC enrollment, shared chat routing and how to verify who can approve each request. Use a [completed release](https://github.com/homelab-0/open-approval/releases/latest) for installation.
+[Deploy Open Approval and the MCP Gate](docs/deployment.md) covers a clean Helm installation, OIDC enrollment, shared chat routing and how to verify who can approve each request. The inbox reads your display name from your sign-in provider. [Use Authentik or Entra ID for Admin and Reviewer roles](docs/deployment.md#use-identity-provider-roles) while keeping enrollment and action rules in Policy. Use a [completed release](https://github.com/homelab-0/open-approval/releases/latest) for installation.
 
 ## Build a local image and Helm chart
 

@@ -20,8 +20,8 @@
     {{if .Viewer.Admin}}<a id="nav-policy" href="/policy"{{if eq .Nav "policy"}} aria-current="page"{{end}}>{{icon "shield"}}Policy</a>{{end}}
   </nav>
   <div class="me" id="me">
-    {{template "avatar" .Viewer.Handle}}
-    <div class="who"><b>{{.Viewer.Handle}}</b><span>{{if .Viewer.Admin}}Admin · {{end}}{{.Viewer.Tenant}}</span></div>
+    {{template "avatar" .Viewer.Name}}
+    <div class="who"><b dir="auto">{{.Viewer.Name}}</b><span>{{if .Viewer.Admin}}Admin · {{end}}{{if .Viewer.Reviewer}}Reviewer · {{end}}{{.Viewer.Tenant}}</span></div>
     <form id="logout" method="post" action="/logout"><button class="btn btn-ghost btn-sm" type="submit" title="Sign out">{{icon "logout"}}<span class="visually-hidden">Sign out</span></button></form>
   </div>
 </aside>

@@ -162,6 +162,10 @@ func (a *Announcer) queueTenant(ctx context.Context, slug string) error {
 		if !ok {
 			return nil // a Tenant no Policy names has no one to tell
 		}
+		tenant, err = a.policies.ResolveRoles(ctx, q, tenant)
+		if err != nil {
+			return err
+		}
 		next := db.AdvanceChannelCursorParams{Tenant: slug, Seq: cursor.Seq, PolicyVersion: tenant.Version().Number}
 		if next.PolicyVersion != cursor.PolicyVersion {
 			// Who may review, and how, may have changed for every pending
@@ -364,6 +368,13 @@ func (a *Announcer) sendOne(ctx context.Context) (found bool, err error) {
 // settled before its first message went out.
 func (a *Announcer) render(ctx context.Context, q *db.Queries, m db.ChannelMessage, la db.LinkedAccount) (rendered, bool, error) {
 	tenant, found := a.policies.Current().Tenant(m.Tenant)
+	if found {
+		var err error
+		tenant, err = a.policies.ResolveRoles(ctx, q, tenant)
+		if err != nil {
+			return rendered{}, false, err
+		}
+	}
 	switch {
 	case !found:
 		return rendered{}, false, nil

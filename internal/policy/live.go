@@ -53,6 +53,8 @@ type Live struct {
 
 // LiveOptions are what Live needs to reload the Policy directory.
 type LiveOptions struct {
+	ClientID         string
+	SessionIdle      time.Duration
 	Dir              string
 	DeploymentIssuer string
 	Pool             *pgxpool.Pool
@@ -91,7 +93,11 @@ func (l *Live) loaded(ctx context.Context, tenants []*Tenant) {
 		return
 	}
 	for _, t := range tenants {
-		if err := l.opts.Loaded(ctx, t); err != nil {
+		resolved, err := l.ResolveRoles(ctx, db.New(l.opts.Pool), t)
+		if err == nil {
+			err = l.opts.Loaded(ctx, resolved)
+		}
+		if err != nil {
 			l.opts.Log.Error("acting on a loaded policy failed; retrying at the next reload", "tenant", t.Slug, "error", err.Error())
 			l.unsettled[t.Slug] = true
 		} else {

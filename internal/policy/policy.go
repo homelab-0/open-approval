@@ -49,6 +49,8 @@ type subjectKey struct{ issuer, subject string }
 
 // Tenant is one Tenant's Policy.
 type Tenant struct {
+	OIDCRoles       bool
+	reviewers       map[string]bool
 	Slug            string
 	RuntimeRevision int64
 	people          map[string]Person
@@ -346,6 +348,9 @@ func (t *Tenant) IsAdmin(handle string) bool { return t.admins[handle] }
 // Eligible reports whether the Person may review a request for the Invocation
 // under the current Policy.
 func (t *Tenant) Eligible(inv Invocation, handle string) bool {
+	if t.OIDCRoles && !t.reviewers[handle] {
+		return false
+	}
 	ev := t.Evaluate(inv)
 	if ev.Admission != Allowed {
 		return false
@@ -385,6 +390,9 @@ func (t *Tenant) Review(inv Invocation, approved []string) (r Review, ok bool) {
 	ev := t.Evaluate(inv)
 	if ev.Admission != Allowed {
 		return Review{}, false
+	}
+	if t.OIDCRoles {
+		approved = slices.DeleteFunc(slices.Clone(approved), func(h string) bool { return !t.reviewers[h] })
 	}
 	return Review{Requirements: ev.Requirements, MetBy: t.assign(ev.Requirements, inv.RepresentedUser, approved)}, true
 }
@@ -534,6 +542,7 @@ func actionMatches(pattern, action string) bool {
 
 // The YAML document. Unknown keys are rejected.
 type document struct {
+	RoleSource      string                           `yaml:"role_source"`
 	RuntimeRevision int64                            `yaml:"runtime_revision"`
 	Tenant          string                           `yaml:"tenant"`
 	People          map[string]personDoc             `yaml:"people"`
@@ -792,6 +801,22 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 			errs = append(errs, fail("people.%s: subject is required", h))
 		}
 		t.people[h] = Person{Handle: h, Issuer: p.Issuer, Subject: p.Subject}
+	}
+	switch doc.RoleSource {
+	case "", "policy":
+	case "oidc":
+		t.OIDCRoles = true
+		if len(doc.Admins) > 0 {
+			errs = append(errs, fail("role_source oidc does not allow static admins"))
+		}
+		if _, ok := doc.Groups["reviewers"]; ok {
+			errs = append(errs, fail("role_source oidc reserves group:reviewers"))
+		}
+		// Admission checks whether a requirement could be met even when the
+		// reviewer is offline. Eligibility and pending votes require a fresh role.
+		t.groups["reviewers"] = sortedKeys(t.people)
+	default:
+		errs = append(errs, fail("role_source must be policy or oidc"))
 	}
 	for _, h := range doc.Admins {
 		if _, ok := t.people[h]; !ok {

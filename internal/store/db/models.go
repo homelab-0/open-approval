@@ -276,13 +276,18 @@ type RuntimeSet struct {
 }
 
 type Session struct {
-	TokenHash  []byte
-	Issuer     *string
-	Subject    *string
-	Login      []byte
-	CreatedAt  time.Time
-	LastSeenAt time.Time
-	ExpiresAt  time.Time
-	AuthTime   *time.Time
-	PersonID   *uuid.UUID
+	TokenHash    []byte
+	Issuer       *string
+	Subject      *string
+	Login        []byte
+	CreatedAt    time.Time
+	LastSeenAt   time.Time
+	ExpiresAt    time.Time
+	AuthTime     *time.Time
+	PersonID     *uuid.UUID
+	DisplayName  string
+	RoleClient   string
+	IsAdmin      bool
+	IsReviewer   bool
+	RoleIssuedAt *time.Time
 }

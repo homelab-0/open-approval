@@ -1,5 +1,7 @@
 # Membership, admins and Reviewers come from Policy, and Integrations assert their Runtimes
 
+[ADR-0009](0009-oidc-application-roles.md) adds optional identity provider roles. The original role rules below remain the default.
+
 [ADR-0006](0006-tenant-enrollment.md) revises the membership rule for the planned enrollment modes. [ADR-0008](0008-identity-recovery.md) adds a separate authorization step for replacing a Person’s sign-in identity in v0.1.0. The service requires a Policy entry for every Person and checks the effective issuer and subject against the authorized binding in PostgreSQL.
 
 A Person's Tenant membership, admin role and Reviewer groups come only from the Tenant's Policy, which names them by verified issuer and subject. IdP group or role claims are ignored for authorization. An IdP claim is only as fresh as the login that carried it, so a person removed from a group could keep approving until their session ended. A Policy edit takes effect at the next request. Household identity providers are also often thin on group management.

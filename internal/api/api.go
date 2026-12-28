@@ -33,6 +33,7 @@ import (
 	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/httpx"
 	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
 // Deps are what the Integration API needs.
@@ -93,6 +94,14 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="open-approval"`)
 			httpx.WriteProblem(w, http.StatusUnauthorized, "unauthorized", "A valid Integration bearer token is required.", nil)
 			return
+		}
+		if integ.Tenant.OIDCRoles {
+			tenant, err := s.Policies.ResolveRoles(r.Context(), db.New(s.Pool), integ.Tenant)
+			if err != nil {
+				httpx.WriteProblem(w, http.StatusServiceUnavailable, "unavailable", "Unable to check roles.", nil)
+				return
+			}
+			integ = &policy.Integration{ID: integ.ID, Tenant: tenant}
 		}
 		httpx.AddLogAttrs(r.Context(), "integration", integ.ID, "tenant", integ.Tenant.Slug)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), integrationKey{}, integ)))
