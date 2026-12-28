@@ -54,9 +54,10 @@ type loginState struct {
 
 // viewer is the signed-in Person behind a request.
 type viewer struct {
-	tenant    *policy.Tenant
-	person    policy.Person
-	tokenHash []byte
+	displayName string
+	tenant      *policy.Tenant
+	person      policy.Person
+	tokenHash   []byte
 	// authTime is when they last authenticated at the issuer; nil if
 	// unknown.
 	authTime *time.Time
@@ -133,7 +134,7 @@ func (id *identity) oauth(p *oidc.Provider) *oauth2.Config {
 	return &oauth2.Config{
 		ClientID: id.clientID, ClientSecret: id.clientSecret,
 		Endpoint: p.Endpoint(), RedirectURL: id.redirectURL,
-		Scopes: []string{oidc.ScopeOpenID},
+		Scopes: []string{oidc.ScopeOpenID, "profile"},
 	}
 }
 
@@ -291,6 +292,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	tenant, person, known := s.Policies.Current().PersonBySubject(idt.Issuer, idt.Subject)
 	token, hash := newSessionToken()
+	var reviewer bool
 	err = store.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		var personID uuid.UUID
@@ -310,10 +312,25 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 				Actor: audit.Actor{Kind: audit.ActorOIDCSubject, ID: "unrecognized"}, Code: "not_in_policy",
 			})
 		}
-		if err := q.InsertSession(ctx, db.InsertSessionParams{
-			TokenHash: hash, PersonID: &personID, Issuer: &idt.Issuer, Subject: &idt.Subject,
+		epoch, err := q.LockRoleLogin(ctx, tenant.Slug)
+		if err != nil {
+			return err
+		}
+		if epoch != tenant.RoleEpoch {
+			return errors.New("role source changed during login")
+		}
+		session := db.InsertSessionParams{
+			RoleEpoch: epoch, TokenHash: hash, PersonID: &personID, Issuer: &idt.Issuer, Subject: &idt.Subject,
 			CreatedAt: now, ExpiresAt: now.Add(s.Sessions.AbsoluteTimeout), AuthTime: authTime,
-		}); err != nil {
+		}
+		if tenant.OIDCRoles {
+			session.RoleClient = s.identity.clientID
+		}
+		if err := applyProfile(ctx, q, idt, &session); err != nil {
+			return err
+		}
+		reviewer = session.IsReviewer
+		if err := q.InsertSession(ctx, session); err != nil {
 			return err
 		}
 		return audit.Append(ctx, q, audit.Event{
@@ -330,6 +347,12 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		s.render(w, "not-member", soloPage{Title: "Not a member", Issuer: idt.Issuer, Subject: idt.Subject})
 		return
+	}
+	if reviewer {
+		// A renewed Reviewer session may complete a pending quorum.
+		if err := s.Service.Recheck(ctx, tenant); err != nil {
+			s.Log.Error("rechecking pending requests after sign-in failed", "tenant", tenant.Slug, "error", err.Error())
+		}
 	}
 	s.setCookie(w, token)
 	http.Redirect(w, r, ls.Next, http.StatusSeeOther)
@@ -426,6 +449,9 @@ func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
 		return nil, false
 	}
 	tenant, person, ok := s.Policies.Current().PersonBySubject(*sess.Issuer, *sess.Subject)
+	if ok && (sess.RoleEpoch != tenant.RoleEpoch || tenant.OIDCRoles && sess.RoleClient != s.identity.clientID || !tenant.OIDCRoles && sess.RoleClient != "") {
+		ok = false
+	}
 	if ok && sess.PersonID != nil {
 		id, active, err := tenant.CurrentPerson(ctx, db.New(s.Pool), person.Handle)
 		if err != nil {
@@ -439,10 +465,17 @@ func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
 		s.endSession(ctx, r)
 		return nil, false
 	}
+	if tenant.OIDCRoles {
+		resolved, err := tenant.ResolveRoles(ctx, db.New(s.Pool))
+		if err != nil || resolved.IsAdmin(person.Handle) != sess.IsAdmin || resolved.HasReviewerRole(person.Handle) != sess.IsReviewer {
+			return nil, false
+		}
+		tenant = resolved
+	}
 	if err := db.New(s.Pool).TouchSession(ctx, db.TouchSessionParams{TokenHash: sess.TokenHash, Now: s.Clock.Now()}); err != nil {
 		s.Log.Warn("session touch failed", "error", err.Error())
 	}
-	return &viewer{tenant: tenant, person: person, tokenHash: sess.TokenHash, authTime: sess.AuthTime}, true
+	return &viewer{displayName: sess.DisplayName, tenant: tenant, person: person, tokenHash: sess.TokenHash, authTime: sess.AuthTime}, true
 }
 
 // signedIn wraps a page that needs a signed-in Person, sending anyone else

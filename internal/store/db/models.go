@@ -82,6 +82,7 @@ type ChannelCursor struct {
 	Tenant        string
 	Seq           int64
 	PolicyVersion int64
+	Reviewers     []string
 }
 
 type ChannelHandle struct {
@@ -251,6 +252,19 @@ type PolicyVersion struct {
 	LoadedAt time.Time
 }
 
+type RoleAssertion struct {
+	PersonID   uuid.UUID
+	IssuedAt   time.Time
+	IsAdmin    bool
+	IsReviewer bool
+}
+
+type RoleSource struct {
+	Tenant string
+	Oidc   bool
+	Epoch  int64
+}
+
 type RuntimeBinding struct {
 	Integration string
 	RuntimeID   string
@@ -276,13 +290,18 @@ type RuntimeSet struct {
 }
 
 type Session struct {
-	TokenHash  []byte
-	Issuer     *string
-	Subject    *string
-	Login      []byte
-	CreatedAt  time.Time
-	LastSeenAt time.Time
-	ExpiresAt  time.Time
-	AuthTime   *time.Time
-	PersonID   *uuid.UUID
+	TokenHash   []byte
+	Issuer      *string
+	Subject     *string
+	Login       []byte
+	CreatedAt   time.Time
+	LastSeenAt  time.Time
+	ExpiresAt   time.Time
+	AuthTime    *time.Time
+	PersonID    *uuid.UUID
+	DisplayName string
+	RoleClient  string
+	IsAdmin     bool
+	IsReviewer  bool
+	RoleEpoch   int64
 }

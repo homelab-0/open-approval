@@ -70,17 +70,23 @@ func (q *Queries) ActiveLinkedAccountsOf(ctx context.Context, arg ActiveLinkedAc
 }
 
 const advanceChannelCursor = `-- name: AdvanceChannelCursor :exec
-UPDATE channel_cursors SET seq = $1, policy_version = $2 WHERE tenant = $3
+UPDATE channel_cursors SET seq = $1, policy_version = $2, reviewers = $3 WHERE tenant = $4
 `
 
 type AdvanceChannelCursorParams struct {
 	Seq           int64
 	PolicyVersion int64
+	Reviewers     []string
 	Tenant        string
 }
 
 func (q *Queries) AdvanceChannelCursor(ctx context.Context, arg AdvanceChannelCursorParams) error {
-	_, err := q.db.Exec(ctx, advanceChannelCursor, arg.Seq, arg.PolicyVersion, arg.Tenant)
+	_, err := q.db.Exec(ctx, advanceChannelCursor,
+		arg.Seq,
+		arg.PolicyVersion,
+		arg.Reviewers,
+		arg.Tenant,
+	)
 	return err
 }
 
@@ -286,19 +292,20 @@ func (q *Queries) InsertChannelHandle(ctx context.Context, arg InsertChannelHand
 }
 
 const lockChannelCursor = `-- name: LockChannelCursor :one
-SELECT seq, policy_version FROM channel_cursors WHERE tenant = $1 FOR UPDATE SKIP LOCKED
+SELECT seq, policy_version, reviewers FROM channel_cursors WHERE tenant = $1 FOR UPDATE SKIP LOCKED
 `
 
 type LockChannelCursorRow struct {
 	Seq           int64
 	PolicyVersion int64
+	Reviewers     []string
 }
 
 // Takes a Tenant's cursor, unless another replica is reading its trail.
 func (q *Queries) LockChannelCursor(ctx context.Context, tenant string) (LockChannelCursorRow, error) {
 	row := q.db.QueryRow(ctx, lockChannelCursor, tenant)
 	var i LockChannelCursorRow
-	err := row.Scan(&i.Seq, &i.PolicyVersion)
+	err := row.Scan(&i.Seq, &i.PolicyVersion, &i.Reviewers)
 	return i, err
 }
 
@@ -412,8 +419,7 @@ func (q *Queries) QueueOutcomeMessage(ctx context.Context, arg QueueOutcomeMessa
 const queueRequestMessage = `-- name: QueueRequestMessage :exec
 INSERT INTO channel_messages (id, tenant, kind, approval_request_id, linked_account_id, button_key, next_attempt_at, created_at)
 VALUES ($1, $2, 'request', $3, $4, $5, $6, $6)
-ON CONFLICT (approval_request_id, linked_account_id) DO UPDATE
-SET version = channel_messages.version + 1
+ON CONFLICT (approval_request_id, linked_account_id) DO NOTHING
 `
 
 type QueueRequestMessageParams struct {
@@ -425,8 +431,8 @@ type QueueRequestMessageParams struct {
 	Now               time.Time
 }
 
-// Queues a request's message to an account, or, if it has one, asks for it
-// to be rendered again. A message waiting out a failure keeps waiting.
+// Existing deliveries are refreshed separately by RefreshRequestMessages.
+// Reading a creation event twice must preserve the original buttons.
 func (q *Queries) QueueRequestMessage(ctx context.Context, arg QueueRequestMessageParams) error {
 	_, err := q.db.Exec(ctx, queueRequestMessage,
 		arg.ID,

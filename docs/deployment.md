@@ -97,6 +97,19 @@ EOF
 
 The action is the Gate server name plus the original tool name. A floor raises the minimum Permission even if the server understates it. Every matching rule applies. A matching `effect: deny` wins and unmatched calls are refused. Allow rules combine their Review Requirements and use the tightest limits. Each inner list gives alternatives for one requirement. Use `group:reviewers` for a group declared in `groups`, or `represented_user` for the Runtime's Person. Automation has no Represented User and needs an explicit Reviewer. The example permits only one-time Exact-Action Grants. For a new Tenant this file establishes the baseline. For every subsequent change to the Runtime mapping, [advance its revision](runtime-registration.md#change-a-registration).
 
+## Use identity provider roles
+
+The inbox requests `openid profile` and displays the verified ID token's `name`, then `preferred_username`, then the enrolled handle. Sign out and back in to pick up a new name. The issuer and subject still identify the Person. Policy, Runtime registrations and audit records continue to use stable identifiers.
+
+By default, Policy controls roles. To delegate them for one Tenant on v0.2.0 or later, first upgrade all replicas with the existing Policy. Migration 16 adds session and channel cursor columns, plus tables for the current role source and latest role assertion per Person. Assign at least one enrolled admin before switching. Configure the inbox application to supply an ID token with a string array such as `"roles": ["OpenApproval.Admin", "OpenApproval.Reviewer"]`.
+
+- **Authentik** — Create two dedicated groups. In an application-specific [profile scope mapping](https://docs.goauthentik.io/add-secure-apps/providers/property-mappings/), return `name`, `preferred_username` and a list of role values for the user's memberships. Attach the mapping to the provider and enable claims in ID tokens.
+- **Microsoft Entra ID** — Use the tenant-specific v2 issuer and the inbox app registration. Define [user app roles](https://learn.microsoft.com/en-us/entra/identity-platform/howto-add-app-roles-in-apps) with the exact values above. Assign users or groups in the enterprise application. Check the [ID token claims](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference) for the inbox client.
+
+Set `role_source: oidc` at the top level of the Tenant YAML. Remove `admins` and any `groups.reviewers` entry in the same edit. Keep `people`, other groups, Runtimes and rules. The reserved `group:reviewers` now refers to enrolled Reviewers. An Admin can oversee requests. Every decision also requires the Reviewer role and an applicable rule, including for named people and `represented_user`. Missing or malformed roles give neither permission. Generic directory roles and raw group claims grant nothing.
+
+Verify the Policy reload and sign in again. Check the account label, Policy access for Admin only and a synthetic request with an independent Reviewer. A role change at sign-in ends conflicting sessions across replicas. OIDC role sessions expire within 15 minutes of token issuance or sooner at token expiry or normal session limits. A linked channel decision and a prior vote on a pending request both require a current Reviewer session. Removing a group at the provider alone does not immediately end sessions or revoke issued Grants. Use [emergency containment](runtime-registration.md#emergency-containment) for urgent removal. To switch back, restore the previous Policy roles and sign in again.
+
 ## Configure the Gate
 
 Save the provider token without a Bearer prefix in `gate/provider-token`. Point the Gate at the private MCP endpoint. Set `account` to a stable identifier for the actual provider account and change it when switching accounts. This operator-supplied value is unverified and participates in the Invocation digest.

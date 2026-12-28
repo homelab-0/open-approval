@@ -232,6 +232,12 @@ func (s *Service) Unlink(ctx context.Context, tenant *policy.Tenant, actor strin
 			return ErrNotFound
 		case err != nil:
 			return err
+		}
+		tenant, err = tenant.LockRoles(ctx, q)
+		if err != nil {
+			return err
+		}
+		switch {
 		case row.Person != actor && !tenant.IsAdmin(actor):
 			return ErrNotFound
 		case row.RevokedAt != nil:

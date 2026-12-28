@@ -143,6 +143,10 @@ func (s *Service) Settle(ctx context.Context, tenant *policy.Tenant, handle stri
 		if err != nil {
 			return err
 		}
+		tenant, err = tenant.LockRoles(ctx, q)
+		if err != nil {
+			return err
+		}
 		if !maySettle(tenant, row.Authorization, row.Grant, handle) {
 			return ErrNotFound
 		}

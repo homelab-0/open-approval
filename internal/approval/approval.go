@@ -264,6 +264,9 @@ func (s *Service) Await(ctx context.Context, integ *policy.Integration, id uuid.
 		}
 		select {
 		case <-deadline.C:
+			if wait > 0 && integ.Tenant.OIDCRoles {
+				return s.Request(ctx, integ, id)
+			}
 			return req, nil
 		case <-ctx.Done():
 			return req, ctx.Err()
@@ -724,6 +727,10 @@ func present(ctx context.Context, q *db.Queries, tenant *policy.Tenant, row db.A
 		return req, nil
 	}
 	decisions, err := q.ListDecisions(ctx, row.ID)
+	if err != nil {
+		return Request{}, err
+	}
+	tenant, err = tenant.ResolveRoles(ctx, q)
 	if err != nil {
 		return Request{}, err
 	}

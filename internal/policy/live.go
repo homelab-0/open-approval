@@ -53,6 +53,8 @@ type Live struct {
 
 // LiveOptions are what Live needs to reload the Policy directory.
 type LiveOptions struct {
+	ClientID         string
+	SessionIdle      time.Duration
 	Dir              string
 	DeploymentIssuer string
 	Pool             *pgxpool.Pool
@@ -257,6 +259,13 @@ func (l *Live) recordAll(ctx context.Context, tenants []*Tenant) (*Tenant, error
 				failed = t
 				return err
 			}
+			epoch, err := q.SetRoleSource(ctx, db.SetRoleSourceParams{Tenant: t.Slug, Oidc: t.OIDCRoles})
+			if err != nil {
+				failed = t
+				return err
+			}
+			t.RoleEpoch = epoch
+			t.roles = roleConfig{client: l.opts.ClientID, issuer: l.opts.DeploymentIssuer, idle: l.opts.SessionIdle, clock: l.opts.Clock}
 		}
 		return nil
 	})

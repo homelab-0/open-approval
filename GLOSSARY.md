@@ -107,7 +107,7 @@ _Avoid_: Result, status, disposition
 ### Policy
 
 **Policy**:
-A **Tenant**'s versioned, declarative rules for admins, **Reviewer Groups**, **Integrations**, **Runtimes** and manual enrollment. **Policy** determines which **Scopes** may be requested, who reviews them and the widest **Grant** each may receive.
+A **Tenant**'s versioned, declarative rules for the source of Admin and Reviewer permissions, **Reviewer Groups**, **Integrations**, **Runtimes** and manual enrollment. **Policy** determines which **Scopes** may be requested, who reviews them and the widest **Grant** each may receive.
 _Avoid_: Tenant configuration, rules engine, config, ACL
 
 **Review Requirement**:
@@ -115,7 +115,7 @@ One approval a **Policy** demands of an **Approval Request**, satisfiable by any
 _Avoid_: Approval step, quorum, threshold
 
 **Reviewer Group**:
-A named list of **Persons** in a **Policy**, which a **Review Requirement** may name to make all of them eligible; membership comes only from the **Policy**, never from identity-provider claims.
+A named set of **Persons** that a **Review Requirement** can reference. **Policy** defines the sets. With OIDC roles enabled, the reserved `reviewers` group represents current Reviewer role holders, and every review also requires that role.
 _Avoid_: Role, team, IdP group
 
 **Deny Rule**:

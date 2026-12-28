@@ -210,6 +210,10 @@ func (s *Service) decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		if err != nil {
 			return err
 		}
+		tenant, err = tenant.LockRoles(ctx, q)
+		if err != nil {
+			return err
+		}
 		now := s.clock.Now()
 		person := audit.Actor{Kind: audit.ActorPerson, ID: reviewer}
 		event := func(typ audit.EventType) audit.Event {
