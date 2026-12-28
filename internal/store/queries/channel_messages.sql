@@ -15,12 +15,11 @@ ORDER BY seq
 LIMIT @max;
 
 -- name: QueueRequestMessage :exec
--- Queues a request's message to an account, or, if it has one, asks for it
--- to be rendered again. A message waiting out a failure keeps waiting.
+-- Existing deliveries are refreshed separately by RefreshRequestMessages.
+-- Reading a creation event twice must preserve the original buttons.
 INSERT INTO channel_messages (id, tenant, kind, approval_request_id, linked_account_id, button_key, next_attempt_at, created_at)
 VALUES (@id, @tenant, 'request', @approval_request_id, @linked_account_id, @button_key, @now, @now)
-ON CONFLICT (approval_request_id, linked_account_id) DO UPDATE
-SET version = channel_messages.version + 1;
+ON CONFLICT (approval_request_id, linked_account_id) DO NOTHING;
 
 -- name: RefreshRequestMessages :exec
 -- Asks for every message about a request to be rendered again. A message

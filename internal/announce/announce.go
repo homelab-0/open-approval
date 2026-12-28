@@ -208,7 +208,14 @@ func (a *Announcer) queueTenant(ctx context.Context, slug string) error {
 // handle queues what one event calls for.
 func (a *Announcer) handle(ctx context.Context, q *db.Queries, tenant *policy.Tenant, ev audit.Event) error {
 	switch ev.Type {
-	case audit.ApprovalRequestCreated, audit.ApprovalRequestApproved, audit.ApprovalRequestDenied,
+	case audit.ApprovalRequestCreated:
+		// Another reconciliation may already have seen this request
+		// while the cursor still pointed to an earlier batch.
+		if ev.ApprovalRequestID == nil {
+			return nil
+		}
+		return a.queueMissing(ctx, q, tenant, *ev.ApprovalRequestID)
+	case audit.ApprovalRequestApproved, audit.ApprovalRequestDenied,
 		audit.ApprovalRequestExpired, audit.ApprovalRequestCancelled, audit.DecisionRecorded:
 		if ev.ApprovalRequestID == nil {
 			return nil
@@ -256,10 +263,14 @@ func (a *Announcer) reconcilePending(ctx context.Context, q *db.Queries, tenant 
 // and, while it is pending, queues one for each account of its eligible
 // Reviewers that has none.
 func (a *Announcer) reconcile(ctx context.Context, q *db.Queries, tenant *policy.Tenant, id uuid.UUID) error {
-	now := a.clock.Now()
 	if err := q.RefreshRequestMessages(ctx, &id); err != nil {
 		return err
 	}
+	return a.queueMissing(ctx, q, tenant, id)
+}
+
+func (a *Announcer) queueMissing(ctx context.Context, q *db.Queries, tenant *policy.Tenant, id uuid.UUID) error {
+	now := a.clock.Now()
 	ann, err := a.approvals.Announcement(ctx, q, tenant, id)
 	if errors.Is(err, approval.ErrNotFound) {
 		return nil

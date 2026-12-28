@@ -619,3 +619,18 @@ func TestAcceptance_AnnouncingWorksWithASingleDatabaseConnection(t *testing.T) {
 	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
 	announcement(t, oa, oatest.DiscordID, ref)
 }
+
+func TestAnnouncement_CreationAfterReconciliationDoesNotEditTheMessage(t *testing.T) {
+	oa := oatest.Start(t, withRule("    channel_decisions: true\n"))
+	linkAs(t, oa, "alice-subject", oatest.DiscordID)
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "contact", "k1"))
+	announcement(t, oa, oatest.DiscordID, ref)
+	// A link or Reviewer change can reconcile the row before the event
+	// reader reaches its creation. Reproduce that ordering deterministically.
+	if err := oa.AsDatabaseAdmin(`UPDATE channel_cursors SET seq = (
+		SELECT seq - 1 FROM audit_events WHERE type = 'approval_request.created' AND approval_request_id = $1
+	) WHERE tenant = 'household'`, ref.Id); err != nil {
+		t.Fatal(err)
+	}
+	quietFor(t, oa, oatest.DiscordID, 2)
+}
