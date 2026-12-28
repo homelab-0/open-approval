@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/policy"
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
@@ -233,5 +235,71 @@ func TestOIDCProfile_LongPollCountsOnlyFreshVotes(t *testing.T) {
 	(<-done).JSON(t, &res)
 	if res.State != gen.Pending || res.UnmetRequirements != 2 {
 		t.Fatalf("stale vote in long poll %v", res)
+	}
+}
+
+func TestOIDCProfile_RoleRemovalWhileWaitingForRequestLock(t *testing.T) {
+	for _, mode := range []string{"actor", "prior"} {
+		t.Run(mode, func(t *testing.T) {
+			oa := oatest.Start(t, managedRoles(replaceRules(`  - match: {action: "fakecrm.*"}
+    requirements:
+      - [sam]
+      - [bob]
+`)))
+			other := oa.Replica()
+			gw := oa.Integration(gatewayToken)
+			ref := pendingRef(t, authorize(gw, "alice-assistant", "contact", "k1"))
+			role := map[string]any{"roles": []string{"OpenApproval.Reviewer"}}
+			oa.Issuer.SetProfile("sam-subject", role)
+			oa.Issuer.SetProfile("bob-subject", role)
+			decideAs(t, oa, "sam-subject", ref, "approve", nil)
+			form := requestPage(t, oa, "bob-subject", ref).Form("decision").Set("verdict", "approve")
+			// Pause the second vote after inbox authentication but before
+			// settlement. A different replica removes one of the roles.
+			ctx := t.Context()
+			conn, err := pgx.Connect(ctx, oa.DatabaseURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close(ctx) }()
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, "SELECT id FROM approval_requests WHERE id=$1 FOR UPDATE", ref.Id); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan int, 1)
+			go func() { done <- form.Submit().Status }()
+			waitFor(t, func() bool {
+				var waiting bool
+				if _, err := tx.Exec(ctx, "SELECT pg_stat_clear_snapshot()"); err != nil {
+					t.Fatal(err)
+				}
+				err := tx.QueryRow(ctx, "select exists(select 1 from pg_stat_activity where pg_backend_pid() = any(pg_blocking_pids(pid)) and query like '%LockTenantRequest%')").Scan(&waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting
+			})
+			sub := "bob-subject"
+			if mode == "prior" {
+				sub = "sam-subject"
+			}
+			oa.Clock.Advance(time.Second)
+			oa.Issuer.SetProfile(sub, nil)
+			other.Browser(t).SignIn(sub)
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if status := <-done; mode == "actor" && status != http.StatusNotFound || mode == "prior" && status != http.StatusOK {
+				t.Fatalf("decision response %d", status)
+			}
+			assertPending(t, gw, ref)
+			if len(eventsOfType(oa.AuditEvents(), "grant.issued")) > 0 {
+				t.Fatal("role replacement bypassed")
+			}
+		})
 	}
 }
