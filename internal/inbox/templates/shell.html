@@ -21,7 +21,11 @@
   </nav>
   <div class="me" id="me">
     {{template "avatar" .Viewer.Name}}
-    <div class="who"><b dir="auto">{{.Viewer.Name}}</b><span>{{if .Viewer.Admin}}Admin · {{end}}{{if .Viewer.Reviewer}}Reviewer · {{end}}{{.Viewer.Tenant}}</span></div>
+    <div class="who">
+      <b dir="auto">{{.Viewer.Name}}</b>
+      {{if or .Viewer.Admin .Viewer.Reviewer}}<span>{{if .Viewer.Admin}}Admin{{if .Viewer.Reviewer}} · {{end}}{{end}}{{if .Viewer.Reviewer}}Reviewer{{end}}</span>{{end}}
+      <span>{{.Viewer.Tenant}}</span>
+    </div>
     <form id="logout" method="post" action="/logout"><button class="btn btn-ghost btn-sm" type="submit" title="Sign out">{{icon "logout"}}<span class="visually-hidden">Sign out</span></button></form>
   </div>
 </aside>
