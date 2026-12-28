@@ -123,10 +123,6 @@ func (h *Handler) decide(ctx context.Context, p channel.Press) string {
 	if !ok {
 		return "You can't decide this request now."
 	}
-	tenant, err = h.policies.ResolveRoles(ctx, db.New(h.pool), tenant)
-	if err != nil {
-		return h.failed(err)
-	}
 	verdict := approval.Verdict(btn.Verdict)
 	err = h.approvals.DecideInChannel(ctx, tenant, approval.ChannelDecision{
 		Reviewer: la.Person, RequestID: btn.ApprovalRequestID, Verdict: verdict,

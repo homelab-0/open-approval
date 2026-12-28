@@ -41,7 +41,7 @@ func applyProfile(ctx context.Context, q *db.Queries, id *oidc.IDToken, session 
 	if id.IssuedAt.IsZero() || id.IssuedAt.After(now.Add(time.Minute)) {
 		return errors.New("invalid role assertion issue time")
 	}
-	session.RoleIssuedAt = &id.IssuedAt
+
 	for _, bound := range []time.Time{id.Expiry, id.IssuedAt.Add(roleLifetime), now.Add(roleLifetime)} {
 		if bound.Before(session.ExpiresAt) {
 			session.ExpiresAt = bound
@@ -57,16 +57,13 @@ func applyProfile(ctx context.Context, q *db.Queries, id *oidc.IDToken, session 
 		session.IsAdmin = slices.Contains(roles, any("OpenApproval.Admin"))
 		session.IsReviewer = slices.Contains(roles, any("OpenApproval.Reviewer"))
 	}
-	if err := q.LockRoleLogin(ctx, session.PersonID.String()); err != nil {
-		return err
-	}
-	newer, err := q.NewerRoleLogin(ctx, db.NewerRoleLoginParams{PersonID: session.PersonID, Issued: id.IssuedAt})
+	accepted, err := q.AcceptRoleAssertion(ctx, db.AcceptRoleAssertionParams{
+		PersonID: *session.PersonID, IssuedAt: id.IssuedAt, IsAdmin: session.IsAdmin, IsReviewer: session.IsReviewer,
+	})
 	if err != nil {
 		return err
 	}
-	if newer {
-		return errors.New("superseded role assertion")
-	}
+	session.IsAdmin, session.IsReviewer = accepted.IsAdmin, accepted.IsReviewer
 	return q.EndConflictingSessions(ctx, db.EndConflictingSessionsParams{
 		PersonID: session.PersonID, RoleClient: session.RoleClient, IsAdmin: session.IsAdmin, IsReviewer: session.IsReviewer,
 	})

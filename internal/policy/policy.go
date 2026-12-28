@@ -50,6 +50,8 @@ type subjectKey struct{ issuer, subject string }
 // Tenant is one Tenant's Policy.
 type Tenant struct {
 	OIDCRoles       bool
+	RoleEpoch       int64
+	roles           roleConfig
 	reviewers       map[string]bool
 	Slug            string
 	RuntimeRevision int64

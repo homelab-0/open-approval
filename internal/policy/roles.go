@@ -2,22 +2,51 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"time"
 
+	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
+
+type roleConfig struct {
+	client, issuer string
+	clock          clock.Clock
+	idle           time.Duration
+}
+
+// LockRoles refreshes permissions inside a writer's transaction, after
+// acquiring its business locks. Conflicting logins, logout and Policy
+// source changes must serialize with the action they would invalidate.
+func (t *Tenant) LockRoles(ctx context.Context, q *db.Queries) (*Tenant, error) {
+	epoch, err := q.LockRoleSource(ctx, t.Slug)
+	if err != nil {
+		return nil, err
+	}
+	if epoch != t.RoleEpoch {
+		return nil, errors.New("stale role source")
+	}
+	if t.OIDCRoles {
+		err = q.LockRoleSessions(ctx, db.LockRoleSessionsParams{Tenant: t.Slug, Client: t.roles.client, Epoch: epoch})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return t.ResolveRoles(ctx, q)
+}
 
 // ResolveRoles returns a request-local view. Only enrolled people with a
 // current, verified session can exercise an IdP role. Never mutate the
 // published Tenant or cache privileges across requests or replicas.
-func (l *Live) ResolveRoles(ctx context.Context, q *db.Queries, t *Tenant) (*Tenant, error) {
+func (t *Tenant) ResolveRoles(ctx context.Context, q *db.Queries) (*Tenant, error) {
 	if !t.OIDCRoles {
 		return t, nil
 	}
-	now := l.opts.Clock.Now()
+	now := t.roles.clock.Now()
 	rows, err := q.ActiveRoles(ctx, db.ActiveRolesParams{
-		Tenant: t.Slug, Client: l.opts.ClientID, Issuer: &l.opts.DeploymentIssuer,
-		Now: now, IdleSince: now.Add(-l.opts.SessionIdle),
+		Tenant: t.Slug, Client: t.roles.client, Issuer: &t.roles.issuer, Epoch: t.RoleEpoch,
+		Now: now, IdleSince: now.Add(-t.roles.idle),
 	})
 	if err != nil {
 		return nil, err

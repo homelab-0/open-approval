@@ -3,10 +3,10 @@ INSERT INTO channel_cursors (tenant, seq) VALUES (@tenant, 0) ON CONFLICT DO NOT
 
 -- name: LockChannelCursor :one
 -- Takes a Tenant's cursor, unless another replica is reading its trail.
-SELECT seq, policy_version FROM channel_cursors WHERE tenant = @tenant FOR UPDATE SKIP LOCKED;
+SELECT seq, policy_version, reviewers FROM channel_cursors WHERE tenant = @tenant FOR UPDATE SKIP LOCKED;
 
 -- name: AdvanceChannelCursor :exec
-UPDATE channel_cursors SET seq = @seq, policy_version = @policy_version WHERE tenant = @tenant;
+UPDATE channel_cursors SET seq = @seq, policy_version = @policy_version, reviewers = @reviewers WHERE tenant = @tenant;
 
 -- name: EventsAfter :many
 SELECT seq, event FROM audit_events

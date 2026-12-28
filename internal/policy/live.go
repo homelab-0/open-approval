@@ -93,11 +93,7 @@ func (l *Live) loaded(ctx context.Context, tenants []*Tenant) {
 		return
 	}
 	for _, t := range tenants {
-		resolved, err := l.ResolveRoles(ctx, db.New(l.opts.Pool), t)
-		if err == nil {
-			err = l.opts.Loaded(ctx, resolved)
-		}
-		if err != nil {
+		if err := l.opts.Loaded(ctx, t); err != nil {
 			l.opts.Log.Error("acting on a loaded policy failed; retrying at the next reload", "tenant", t.Slug, "error", err.Error())
 			l.unsettled[t.Slug] = true
 		} else {
@@ -263,6 +259,13 @@ func (l *Live) recordAll(ctx context.Context, tenants []*Tenant) (*Tenant, error
 				failed = t
 				return err
 			}
+			epoch, err := q.SetRoleSource(ctx, db.SetRoleSourceParams{Tenant: t.Slug, Oidc: t.OIDCRoles})
+			if err != nil {
+				failed = t
+				return err
+			}
+			t.RoleEpoch = epoch
+			t.roles = roleConfig{client: l.opts.ClientID, issuer: l.opts.DeploymentIssuer, idle: l.opts.SessionIdle, clock: l.opts.Clock}
 		}
 		return nil
 	})

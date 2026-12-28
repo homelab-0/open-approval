@@ -131,6 +131,10 @@ func (s *Service) Revoke(ctx context.Context, tenant *policy.Tenant, handle stri
 			return err
 		}
 		g := row.Grant
+		tenant, err = tenant.LockRoles(ctx, q)
+		if err != nil {
+			return err
+		}
 		if !mayRevoke(tenant, row.ApprovalRequest, handle) {
 			return ErrNotFound
 		}
@@ -222,6 +226,13 @@ func (s *Service) KillSwitch(ctx context.Context, tenant *policy.Tenant, handle,
 			return err
 		}
 		now := s.clock.Now()
+		tenant, err = tenant.LockRoles(ctx, q)
+		if err != nil {
+			return err
+		}
+		if !mayKill(tenant, integration, runtime, handle) {
+			return ErrNotPermitted
+		}
 		revoked, err := q.RevokeRuntimeGrants(ctx, db.RevokeRuntimeGrantsParams{Integration: integration, RuntimeID: runtime, Now: now})
 		if err != nil {
 			return err

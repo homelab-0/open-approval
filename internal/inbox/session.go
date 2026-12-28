@@ -292,6 +292,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	tenant, person, known := s.Policies.Current().PersonBySubject(idt.Issuer, idt.Subject)
 	token, hash := newSessionToken()
+	var reviewer bool
 	err = store.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		var personID uuid.UUID
@@ -311,8 +312,15 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 				Actor: audit.Actor{Kind: audit.ActorOIDCSubject, ID: "unrecognized"}, Code: "not_in_policy",
 			})
 		}
+		epoch, err := q.LockRoleLogin(ctx, tenant.Slug)
+		if err != nil {
+			return err
+		}
+		if epoch != tenant.RoleEpoch {
+			return errors.New("role source changed during login")
+		}
 		session := db.InsertSessionParams{
-			TokenHash: hash, PersonID: &personID, Issuer: &idt.Issuer, Subject: &idt.Subject,
+			RoleEpoch: epoch, TokenHash: hash, PersonID: &personID, Issuer: &idt.Issuer, Subject: &idt.Subject,
 			CreatedAt: now, ExpiresAt: now.Add(s.Sessions.AbsoluteTimeout), AuthTime: authTime,
 		}
 		if tenant.OIDCRoles {
@@ -321,6 +329,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		if err := applyProfile(ctx, q, idt, &session); err != nil {
 			return err
 		}
+		reviewer = session.IsReviewer
 		if err := q.InsertSession(ctx, session); err != nil {
 			return err
 		}
@@ -338,6 +347,12 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		s.render(w, "not-member", soloPage{Title: "Not a member", Issuer: idt.Issuer, Subject: idt.Subject})
 		return
+	}
+	if reviewer {
+		// A renewed Reviewer session may complete a pending quorum.
+		if err := s.Service.Recheck(ctx, tenant); err != nil {
+			s.Log.Error("rechecking pending requests after sign-in failed", "tenant", tenant.Slug, "error", err.Error())
+		}
 	}
 	s.setCookie(w, token)
 	http.Redirect(w, r, ls.Next, http.StatusSeeOther)
@@ -434,7 +449,7 @@ func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
 		return nil, false
 	}
 	tenant, person, ok := s.Policies.Current().PersonBySubject(*sess.Issuer, *sess.Subject)
-	if ok && (tenant.OIDCRoles && sess.RoleClient != s.identity.clientID || !tenant.OIDCRoles && sess.RoleClient != "") {
+	if ok && (sess.RoleEpoch != tenant.RoleEpoch || tenant.OIDCRoles && sess.RoleClient != s.identity.clientID || !tenant.OIDCRoles && sess.RoleClient != "") {
 		ok = false
 	}
 	if ok && sess.PersonID != nil {
@@ -451,7 +466,7 @@ func (s *server) viewer(ctx context.Context, r *http.Request) (*viewer, bool) {
 		return nil, false
 	}
 	if tenant.OIDCRoles {
-		resolved, err := s.Policies.ResolveRoles(ctx, db.New(s.Pool), tenant)
+		resolved, err := tenant.ResolveRoles(ctx, db.New(s.Pool))
 		if err != nil || resolved.IsAdmin(person.Handle) != sess.IsAdmin || resolved.HasReviewerRole(person.Handle) != sess.IsReviewer {
 			return nil, false
 		}

@@ -70,17 +70,23 @@ func (q *Queries) ActiveLinkedAccountsOf(ctx context.Context, arg ActiveLinkedAc
 }
 
 const advanceChannelCursor = `-- name: AdvanceChannelCursor :exec
-UPDATE channel_cursors SET seq = $1, policy_version = $2 WHERE tenant = $3
+UPDATE channel_cursors SET seq = $1, policy_version = $2, reviewers = $3 WHERE tenant = $4
 `
 
 type AdvanceChannelCursorParams struct {
 	Seq           int64
 	PolicyVersion int64
+	Reviewers     []string
 	Tenant        string
 }
 
 func (q *Queries) AdvanceChannelCursor(ctx context.Context, arg AdvanceChannelCursorParams) error {
-	_, err := q.db.Exec(ctx, advanceChannelCursor, arg.Seq, arg.PolicyVersion, arg.Tenant)
+	_, err := q.db.Exec(ctx, advanceChannelCursor,
+		arg.Seq,
+		arg.PolicyVersion,
+		arg.Reviewers,
+		arg.Tenant,
+	)
 	return err
 }
 
@@ -286,19 +292,20 @@ func (q *Queries) InsertChannelHandle(ctx context.Context, arg InsertChannelHand
 }
 
 const lockChannelCursor = `-- name: LockChannelCursor :one
-SELECT seq, policy_version FROM channel_cursors WHERE tenant = $1 FOR UPDATE SKIP LOCKED
+SELECT seq, policy_version, reviewers FROM channel_cursors WHERE tenant = $1 FOR UPDATE SKIP LOCKED
 `
 
 type LockChannelCursorRow struct {
 	Seq           int64
 	PolicyVersion int64
+	Reviewers     []string
 }
 
 // Takes a Tenant's cursor, unless another replica is reading its trail.
 func (q *Queries) LockChannelCursor(ctx context.Context, tenant string) (LockChannelCursorRow, error) {
 	row := q.db.QueryRow(ctx, lockChannelCursor, tenant)
 	var i LockChannelCursorRow
-	err := row.Scan(&i.Seq, &i.PolicyVersion)
+	err := row.Scan(&i.Seq, &i.PolicyVersion, &i.Reviewers)
 	return i, err
 }
 

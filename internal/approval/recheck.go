@@ -177,6 +177,10 @@ func (s *Service) recheck(ctx context.Context, q *db.Queries, tenant *policy.Ten
 	if err != nil {
 		return err
 	}
+	tenant, err = tenant.LockRoles(ctx, q)
+	if err != nil {
+		return err
+	}
 	r, ok := review(tenant, row, approvedBy(decisions), now)
 	if !ok || r.Unmet() > 0 {
 		return nil

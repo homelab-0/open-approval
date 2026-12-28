@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/homelab-0/open-approval/internal/api/gen"
 	"github.com/homelab-0/open-approval/internal/policy"
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
 )
@@ -32,6 +33,7 @@ func TestOIDCProfile_NameAndRolesComeFromVerifiedToken(t *testing.T) {
 		{"missing", nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			oa.Clock.Advance(time.Second)
 			oa.Issuer.SetProfile("bob-subject", map[string]any{"name": "Robin <Team>", "preferred_username": "fallback", "roles": tc.roles, "groups": []string{"OpenApproval.Admin"}})
 			b := oa.Browser(t)
 			page := b.SignIn("bob-subject")
@@ -91,6 +93,7 @@ func TestOIDCProfile_RulesStillConstrainReviewers(t *testing.T) {
 	if requestPage(t, oa, "bob-subject", ref).Status != http.StatusNotFound {
 		t.Fatal("member saw another user's request")
 	}
+	oa.Clock.Advance(time.Second)
 	oa.Issuer.SetProfile("bob-subject", map[string]any{"roles": []string{"OpenApproval.Reviewer"}})
 	decideAs(t, oa, "bob-subject", ref, "approve", nil)
 	allowed(t, authorize(gw, "alice-assistant", "contact", "k2"))
@@ -141,6 +144,13 @@ func TestOIDCProfile_RemovedRoleCannotCompletePendingApproval(t *testing.T) {
 	if len(eventsOfType(oa.AuditEvents(), "decision.recorded")) != 2 {
 		t.Fatal("both decisions should remain in the audit trail")
 	}
+	oa.Clock.Advance(time.Second)
+	oa.Issuer.SetProfile("sam-subject", reviewer)
+	oa.Browser(t).SignIn("sam-subject")
+	allowed(t, authorize(gw, "alice-assistant", "contact", "k2"))
+	if len(eventsOfType(oa.AuditEvents(), "grant.issued")) != 1 {
+		t.Fatal("renewed reviewer did not issue exactly one grant")
+	}
 }
 
 func TestOIDCProfile_SwitchingRoleSourceRequiresNewSignIn(t *testing.T) {
@@ -151,5 +161,77 @@ func TestOIDCProfile_SwitchingRoleSourceRequiresNewSignIn(t *testing.T) {
 	waitFor(t, func() bool { return b.Get("/policy").Form("login") != nil })
 	if p := b.SignIn("alice-subject"); p.Has("nav-policy") {
 		t.Fatal("policy admin carried over to OIDC roles")
+	}
+}
+
+func TestOIDCProfile_LogoutDoesNotForgetNewerOrEqualRoleRemoval(t *testing.T) {
+	oa := oatest.Start(t, managedRoles(household))
+	other := oa.Replica()
+	oa.Browser(t).SignIn("alice-subject").Form("logout").Submit()
+	admin := []string{"OpenApproval.Admin"}
+	oa.Issuer.SetProfile("alice-subject", map[string]any{"roles": admin, "iat": oatest.Epoch.Add(-time.Second).Unix()})
+	if p := other.Browser(t).SignIn("alice-subject"); p.Has("me") {
+		t.Fatal("older assertion created a new session")
+	}
+	oa.Issuer.SetProfile("alice-subject", map[string]any{"roles": admin})
+	if other.Browser(t).SignIn("alice-subject").Has("nav-policy") {
+		t.Fatal("equal timestamp restored Admin")
+	}
+	oa.Clock.Advance(time.Second)
+	first := oa.Browser(t)
+	if !first.SignIn("alice-subject").Has("nav-policy") || !other.Browser(t).SignIn("alice-subject").Has("nav-policy") || first.Get("/policy").Status != http.StatusOK {
+		t.Fatal("identical concurrent roles should keep both sessions active")
+	}
+}
+
+func TestOIDCProfile_RoundTripDoesNotReviveSessions(t *testing.T) {
+	doc := managedRoles(household)
+	oa := oatest.Start(t, doc, reloading())
+	oa.Issuer.SetProfile("bob-subject", map[string]any{"roles": []string{"OpenApproval.Admin"}})
+	b := oa.Browser(t)
+	if !b.SignIn("bob-subject").Has("nav-policy") {
+		t.Fatal("expected admin")
+	}
+	writePolicy(t, oa, "tenant.yaml", household)
+	waitFor(t, func() bool { return oa.Browser(t).SignIn("alice-subject").Has("nav-policy") })
+	writePolicy(t, oa, "tenant.yaml", doc)
+	waitFor(t, func() bool { return !oa.Browser(t).SignIn("alice-subject").Has("nav-policy") })
+	if !signedOut(t, b) {
+		t.Fatal("unused session revived after switching roles twice")
+	}
+}
+
+func TestOIDCProfile_ChannelFollowsReviewerSession(t *testing.T) {
+	oa := oatest.Start(t, managedRoles(withRule("    channel_decisions: true\n")), oatest.WithEnv("OA_SESSION_IDLE_TIMEOUT", "1m"))
+	linkAs(t, oa, "alice-subject", oatest.DiscordID)
+	ref := pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "contact", "k1"))
+	oa.Clock.Advance(time.Second)
+	oa.Issuer.SetProfile("alice-subject", map[string]any{"roles": []string{"OpenApproval.Reviewer"}})
+	oa.Browser(t).SignIn("alice-subject")
+	if len(verdictButtons(announcement(t, oa, oatest.DiscordID, ref))) != 2 {
+		t.Fatal("missing channel actions after role sign-in")
+	}
+	oa.Clock.Advance(time.Minute)
+	waitFor(t, func() bool { return len(verdictButtons(announcement(t, oa, oatest.DiscordID, ref))) == 0 })
+}
+
+func TestOIDCProfile_LongPollCountsOnlyFreshVotes(t *testing.T) {
+	oa := oatest.Start(t, managedRoles(replaceRules(`  - match: {action: "fakecrm.*"}
+    requirements:
+      - [bob]
+      - [sam]
+`)), oatest.WithEnv("OA_SESSION_IDLE_TIMEOUT", "1m"))
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "contact", "k1"))
+	oa.Issuer.SetProfile("bob-subject", map[string]any{"roles": []string{"OpenApproval.Reviewer"}})
+	decideAs(t, oa, "bob-subject", ref, "approve", nil)
+	done := make(chan *oatest.Response, 1)
+	go func() { done <- gw.Get("/v1/approval-requests/" + ref.Id.String() + "?wait=1") }()
+	time.Sleep(200 * time.Millisecond)
+	oa.Clock.Advance(time.Minute)
+	var res gen.ApprovalRequest
+	(<-done).JSON(t, &res)
+	if res.State != gen.Pending || res.UnmetRequirements != 2 {
+		t.Fatalf("stale vote in long poll %v", res)
 	}
 }

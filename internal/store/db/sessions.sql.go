@@ -12,19 +12,58 @@ import (
 	"github.com/google/uuid"
 )
 
+const acceptRoleAssertion = `-- name: AcceptRoleAssertion :one
+INSERT INTO role_assertions AS prior (person_id, issued_at, is_admin, is_reviewer)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (person_id) DO UPDATE SET
+    issued_at = EXCLUDED.issued_at,
+    is_admin = EXCLUDED.is_admin AND (prior.issued_at < EXCLUDED.issued_at OR prior.is_admin),
+    is_reviewer = EXCLUDED.is_reviewer AND (prior.issued_at < EXCLUDED.issued_at OR prior.is_reviewer)
+WHERE prior.issued_at <= EXCLUDED.issued_at
+RETURNING is_admin, is_reviewer
+`
+
+type AcceptRoleAssertionParams struct {
+	PersonID   uuid.UUID
+	IssuedAt   time.Time
+	IsAdmin    bool
+	IsReviewer bool
+}
+
+type AcceptRoleAssertionRow struct {
+	IsAdmin    bool
+	IsReviewer bool
+}
+
+// The upsert locks the Person's row through session insertion. For tokens
+// issued in the same second, retain only the intersection of their roles.
+func (q *Queries) AcceptRoleAssertion(ctx context.Context, arg AcceptRoleAssertionParams) (AcceptRoleAssertionRow, error) {
+	row := q.db.QueryRow(ctx, acceptRoleAssertion,
+		arg.PersonID,
+		arg.IssuedAt,
+		arg.IsAdmin,
+		arg.IsReviewer,
+	)
+	var i AcceptRoleAssertionRow
+	err := row.Scan(&i.IsAdmin, &i.IsReviewer)
+	return i, err
+}
+
 const activeRoles = `-- name: ActiveRoles :many
 SELECT DISTINCT p.handle, p.binding, s.is_admin, s.is_reviewer
 FROM sessions s JOIN people p ON p.person_id = s.person_id
+JOIN role_sources r ON r.tenant = p.tenant AND r.oidc AND r.epoch = s.role_epoch
 WHERE p.tenant = $1 AND p.member AND NOT p.suspended
     AND s.role_client = $2 AND s.issuer = $3
-    AND s.role_issued_at IS NOT NULL AND s.expires_at > $4
-    AND s.last_seen_at > $5
+    AND s.role_epoch = $4 AND s.expires_at > $5
+    AND s.last_seen_at > $6
 `
 
 type ActiveRolesParams struct {
 	Tenant    string
 	Client    string
 	Issuer    *string
+	Epoch     int64
 	Now       time.Time
 	IdleSince time.Time
 }
@@ -41,6 +80,7 @@ func (q *Queries) ActiveRoles(ctx context.Context, arg ActiveRolesParams) ([]Act
 		arg.Tenant,
 		arg.Client,
 		arg.Issuer,
+		arg.Epoch,
 		arg.Now,
 		arg.IdleSince,
 	)
@@ -156,7 +196,7 @@ func (q *Queries) EndConflictingSessions(ctx context.Context, arg EndConflicting
 }
 
 const getSession = `-- name: GetSession :one
-SELECT token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id, display_name, role_client, is_admin, is_reviewer, role_issued_at FROM sessions WHERE token_hash = $1
+SELECT token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id, display_name, role_client, is_admin, is_reviewer, role_epoch FROM sessions WHERE token_hash = $1
 `
 
 func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (Session, error) {
@@ -176,30 +216,30 @@ func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (Session, er
 		&i.RoleClient,
 		&i.IsAdmin,
 		&i.IsReviewer,
-		&i.RoleIssuedAt,
+		&i.RoleEpoch,
 	)
 	return i, err
 }
 
 const insertSession = `-- name: InsertSession :exec
-INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id, display_name, role_client, is_admin, is_reviewer, role_issued_at)
+INSERT INTO sessions (token_hash, issuer, subject, login, created_at, last_seen_at, expires_at, auth_time, person_id, display_name, role_client, is_admin, is_reviewer, role_epoch)
 VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 `
 
 type InsertSessionParams struct {
-	TokenHash    []byte
-	Issuer       *string
-	Subject      *string
-	Login        []byte
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
-	AuthTime     *time.Time
-	PersonID     *uuid.UUID
-	DisplayName  string
-	RoleClient   string
-	IsAdmin      bool
-	IsReviewer   bool
-	RoleIssuedAt *time.Time
+	TokenHash   []byte
+	Issuer      *string
+	Subject     *string
+	Login       []byte
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+	AuthTime    *time.Time
+	PersonID    *uuid.UUID
+	DisplayName string
+	RoleClient  string
+	IsAdmin     bool
+	IsReviewer  bool
+	RoleEpoch   int64
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) error {
@@ -216,19 +256,51 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.RoleClient,
 		arg.IsAdmin,
 		arg.IsReviewer,
-		arg.RoleIssuedAt,
+		arg.RoleEpoch,
 	)
 	return err
 }
 
-const lockRoleLogin = `-- name: LockRoleLogin :exec
-SELECT pg_advisory_xact_lock(hashtextextended('open_approval.roles:' || $1::text, 0))
+const lockRoleLogin = `-- name: LockRoleLogin :one
+SELECT epoch FROM role_sources WHERE tenant = $1 FOR UPDATE
 `
 
-// Serialize concurrent callbacks across replicas before comparing role assertions.
-func (q *Queries) LockRoleLogin(ctx context.Context, person string) error {
-	_, err := q.db.Exec(ctx, lockRoleLogin, person)
+// Serialize sign-ins with source changes and role-dependent settlements.
+func (q *Queries) LockRoleLogin(ctx context.Context, tenant string) (int64, error) {
+	row := q.db.QueryRow(ctx, lockRoleLogin, tenant)
+	var epoch int64
+	err := row.Scan(&epoch)
+	return epoch, err
+}
+
+const lockRoleSessions = `-- name: LockRoleSessions :exec
+SELECT s.token_hash FROM sessions s JOIN people p ON p.person_id = s.person_id
+WHERE p.tenant = $1 AND s.role_client = $2 AND s.role_epoch = $3
+ORDER BY s.token_hash FOR SHARE OF s
+`
+
+type LockRoleSessionsParams struct {
+	Tenant string
+	Client string
+	Epoch  int64
+}
+
+// Lock after the request, before resolving the deciding and counted people.
+// Logout or a conflicting login cannot delete a session until settlement.
+func (q *Queries) LockRoleSessions(ctx context.Context, arg LockRoleSessionsParams) error {
+	_, err := q.db.Exec(ctx, lockRoleSessions, arg.Tenant, arg.Client, arg.Epoch)
 	return err
+}
+
+const lockRoleSource = `-- name: LockRoleSource :one
+SELECT epoch FROM role_sources WHERE tenant = $1 FOR SHARE
+`
+
+func (q *Queries) LockRoleSource(ctx context.Context, tenant string) (int64, error) {
+	row := q.db.QueryRow(ctx, lockRoleSource, tenant)
+	var epoch int64
+	err := row.Scan(&epoch)
+	return epoch, err
 }
 
 const loginEpoch = `-- name: LoginEpoch :one
@@ -258,21 +330,25 @@ func (q *Queries) LoginFresh(ctx context.Context, arg LoginFreshParams) (bool, e
 	return column_1, err
 }
 
-const newerRoleLogin = `-- name: NewerRoleLogin :one
-SELECT EXISTS (SELECT 1 FROM sessions WHERE person_id = $1
-    AND role_issued_at > $2::timestamptz)
+const setRoleSource = `-- name: SetRoleSource :one
+INSERT INTO role_sources (tenant, oidc, epoch) VALUES ($1, $2, 0)
+ON CONFLICT (tenant) DO UPDATE SET oidc = EXCLUDED.oidc,
+    epoch = role_sources.epoch + (role_sources.oidc <> EXCLUDED.oidc)::int
+RETURNING epoch
 `
 
-type NewerRoleLoginParams struct {
-	PersonID *uuid.UUID
-	Issued   time.Time
+type SetRoleSourceParams struct {
+	Tenant string
+	Oidc   bool
 }
 
-func (q *Queries) NewerRoleLogin(ctx context.Context, arg NewerRoleLoginParams) (bool, error) {
-	row := q.db.QueryRow(ctx, newerRoleLogin, arg.PersonID, arg.Issued)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+// Called under LockPolicyTenant. A changed source invalidates all sessions,
+// even when returning to a previously loaded Policy version.
+func (q *Queries) SetRoleSource(ctx context.Context, arg SetRoleSourceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, setRoleSource, arg.Tenant, arg.Oidc)
+	var epoch int64
+	err := row.Scan(&epoch)
+	return epoch, err
 }
 
 const touchSession = `-- name: TouchSession :exec

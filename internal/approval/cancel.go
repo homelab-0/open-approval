@@ -58,6 +58,10 @@ func (s *Service) CancelAsAdmin(ctx context.Context, tenant *policy.Tenant, hand
 		if err != nil {
 			return err
 		}
+		tenant, err = tenant.LockRoles(ctx, q)
+		if err != nil {
+			return err
+		}
 		switch {
 		case !tenant.CanSee(policyInvocation(row), handle):
 			return ErrNotFound

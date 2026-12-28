@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -162,12 +163,21 @@ func (a *Announcer) queueTenant(ctx context.Context, slug string) error {
 		if !ok {
 			return nil // a Tenant no Policy names has no one to tell
 		}
-		tenant, err = a.policies.ResolveRoles(ctx, q, tenant)
+		tenant, err = tenant.ResolveRoles(ctx, q)
 		if err != nil {
 			return err
 		}
 		next := db.AdvanceChannelCursorParams{Tenant: slug, Seq: cursor.Seq, PolicyVersion: tenant.Version().Number}
-		if next.PolicyVersion != cursor.PolicyVersion {
+		next.Reviewers = []string{}
+		if tenant.OIDCRoles {
+			for _, h := range tenant.People() {
+				if tenant.HasReviewerRole(h) {
+					next.Reviewers = append(next.Reviewers, h)
+				}
+			}
+		}
+		reviewersChanged := !slices.Equal(next.Reviewers, cursor.Reviewers)
+		if next.PolicyVersion != cursor.PolicyVersion || reviewersChanged {
 			// Who may review, and how, may have changed for every pending
 			// request.
 			if err := a.reconcilePending(ctx, q, tenant); err != nil {
@@ -188,7 +198,7 @@ func (a *Announcer) queueTenant(ctx context.Context, slug string) error {
 			}
 			next.Seq = row.Seq
 		}
-		if next.Seq == cursor.Seq && next.PolicyVersion == cursor.PolicyVersion {
+		if !reviewersChanged && next.Seq == cursor.Seq && next.PolicyVersion == cursor.PolicyVersion {
 			return nil
 		}
 		return q.AdvanceChannelCursor(ctx, next)
@@ -368,9 +378,9 @@ func (a *Announcer) sendOne(ctx context.Context) (found bool, err error) {
 // settled before its first message went out.
 func (a *Announcer) render(ctx context.Context, q *db.Queries, m db.ChannelMessage, la db.LinkedAccount) (rendered, bool, error) {
 	tenant, found := a.policies.Current().Tenant(m.Tenant)
-	if found {
+	if found && m.Kind == kindRequest {
 		var err error
-		tenant, err = a.policies.ResolveRoles(ctx, q, tenant)
+		tenant, err = tenant.ResolveRoles(ctx, q)
 		if err != nil {
 			return rendered{}, false, err
 		}
