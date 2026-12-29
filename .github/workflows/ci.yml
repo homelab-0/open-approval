@@ -49,7 +49,7 @@ jobs:
         run: scripts/check-spire.sh "${{ matrix.version }}"
 
   dedicated:
-    name: Dedicated Runtime with SPIRE in Kubernetes
+    name: Dedicated and shared Runtimes with SPIRE in Kubernetes
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -64,6 +64,7 @@ jobs:
           go install sigs.k8s.io/kind@v0.32.0
           scripts/build-local.sh
           e2e/kubernetes/verify local dedicated
+          e2e/kubernetes/verify local shared
 
   lint:
     runs-on: ubuntu-latest

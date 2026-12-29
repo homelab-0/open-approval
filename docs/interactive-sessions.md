@@ -6,7 +6,7 @@ Open Approval checks three separate facts before a chat request can use a Grant.
 2. An administrator authorized that assignment and the enrolled Person consented to its scope in the inbox.
 3. A trusted Session Authority confirms the originating chat login and the exact Attempt directly to the service.
 
-This is the [v2 service contract](../api/protected-v2.md#interactive-delegation) and a [Go library for the chat backend](../sessionauthority/authority.go). The packaged Gate still serves dedicated automation and Standing Delegation only. Interactive routes fail its readiness check. [Shared gateway confirmation](https://github.com/homelab-0/open-approval/issues/96) and the shared Kubernetes proof remain separate work.
+This is the [v2 service contract](../api/protected-v2.md#interactive-delegation) and a [Go library for the chat backend](../sessionauthority/authority.go). To use the packaged Gate with interactive sessions, also configure [shared gateway confirmation](shared-gateway.md). An interactive assignment cannot use a dedicated MCP route.
 
 ## Reproduce the checks
 
@@ -60,7 +60,7 @@ rules:
     requirements: [[sam]]
 ```
 
-A chat subject never becomes an inbox login alias. An issuer and subject can identify only one Person across the loaded Tenants. All of a Person's Runtimes using the same chat issuer and client must agree on the chat subject. The mapping belongs to the assignment. Changing it requires higher Runtime and assignment revisions and new consent. Once registered as interactive, this Runtime cannot switch to background access. Use a separately registered Runtime and explicit Standing Delegation for that purpose.
+For a shared Tool Gateway, include the gateway fields in the initial assignment as shown in [the shared configuration](shared-gateway.md#register-the-route). A chat subject never becomes an inbox login alias. An issuer and subject can identify only one Person across the loaded Tenants. All of a Person's Runtimes using the same chat issuer and client must agree on the chat subject. The mapping belongs to the assignment. Changing it requires higher Runtime and assignment revisions and new consent. Once registered as interactive, this Runtime cannot switch to background access. Use a separately registered Runtime and explicit Standing Delegation for that purpose.
 
 Sam proposes the assignment on **Agents**. Alice uses her own inbox login to review and accept **Interactive Delegation**. The proposal duration caps consent across sessions and uses the existing `standing_days` and `max_standing_days` limits. Every call also requires a live chat session and evidence valid for at most five minutes. Sam still reviews the action.
 

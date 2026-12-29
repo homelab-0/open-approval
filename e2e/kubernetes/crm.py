@@ -35,6 +35,8 @@ class Provider(BaseHTTPRequestHandler):
         elif msg["method"] == "tools/list":
             result = {"tools": tools}
         elif msg["method"] == "tools/call" and params["name"] == "contacts.read":
+            if set(params["arguments"]) != {"id"}:
+                return self.send_error(400)
             value = "synthetic-contact-" + params["arguments"]["id"]
             result = {"content": [{"type": "text", "text": value}]}
         elif msg["method"] == "tools/call" and params["name"] == "contacts.update":

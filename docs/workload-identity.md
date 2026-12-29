@@ -20,7 +20,7 @@ For Kubernetes, use the [SPIFFE CSI driver](https://github.com/spiffe/spiffe-csi
 
 Use direct internal connections or TLS passthrough. A terminating proxy becomes the authenticated peer. Keep the operator port private and prevent the workload from connecting directly to providers or the service. Do not expose the same privileged target through a compatibility route.
 
-For a client without native SPIFFE support, [ADR-0011](adr/0011-native-workload-verification.md) permits a tightly constrained sidecar for a single dedicated workload. Record the pod as the identity boundary. This exception never covers shared gateways.
+For a client without native SPIFFE support, [ADR-0011](adr/0011-native-workload-verification.md) permits a tightly constrained sidecar for a single dedicated workload. Record the pod as the identity boundary. This exception never covers shared gateways. The [outbound sidecar for Open Connector](shared-gateway.md#connect-the-gateway) establishes only the gateway identity. Each originating Runtime must still authenticate independently.
 
 ## Configure the listeners
 

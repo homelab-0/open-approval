@@ -3,8 +3,10 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -128,6 +130,10 @@ func TestSharedChallengeHasNoAuthority(t *testing.T) {
 		}
 	}
 	args := `{"id":"42","oa_ref":"` + uuid.NewString() + `"}`
+	valid := strings.Replace(call, `{"id":"42"}`, args, 1)
+	if status, _ := exchange(t.Context(), l.origin, l.base+sharedPath, valid); status != 403 {
+		t.Fatal("a registered Runtime cannot act as the gateway", status)
+	}
 	first := l.challenge(t, args)
 	if first == l.challenge(t, args) {
 		t.Fatal("challenge reused")
@@ -236,6 +242,9 @@ func TestSharedSubstitution(t *testing.T) {
 		// Known canonical report/CRM lookup for the synthetic input above.
 		msg["digest"] = "84ea060f7f84eaad2cf5139ed2f91d886c3244749652db234b2fae125431fdc4"
 		raw, _ := json.Marshal(msg)
+		if status, _ := exchange(t.Context(), l.connector, l.base+"/v1/confirm", string(raw)); status != 403 {
+			t.Fatal("the gateway cannot confirm", status)
+		}
 		status, body := exchange(t.Context(), l.origin, l.base+"/v1/confirm", string(raw))
 		if status == 0 || status != 403 && !strings.Contains(body, "not_permitted") || strings.Contains(body, "requests/") {
 			t.Fatal("accepted cross-session evidence", status)
@@ -291,17 +300,37 @@ func TestSharedConnectorBoundary(t *testing.T) {
 		want            int
 	}{
 		{"192.0.2.7:9999", sharedPath, "connector-route", 403},
+		{"192.0.2.8:9999", sharedPath, "connector-route", 200},
 		{"127.0.0.1:9999", "/v1/confirm", "connector-route", 403},
 		{"127.0.0.1:9999", sharedPath, "another", 403},
 		{"127.0.0.1:9999", sharedPath, "connector-route", 200},
 	} {
 		r := httptest.NewRequest("POST", tc.path, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`))
 		r.RemoteAddr = tc.host
+		if strings.HasPrefix(tc.host, "192.") {
+			local := &net.TCPAddr{IP: net.ParseIP("192.0.2.8"), Port: 8090}
+			r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, local))
+		}
 		r.Header.Set("Authorization", "Bearer "+tc.key)
 		w := httptest.NewRecorder()
 		proxy.ServeHTTP(w, r)
 		if w.Code != tc.want || tc.want == 200 && !strings.Contains(w.Body.String(), `"required":["oa_ref"]`) {
 			t.Fatal("unexpected discovery status", w.Code)
 		}
+	}
+}
+
+func TestSharedIncompleteConfirmationIsNotARefusal(t *testing.T) {
+	l := newSharedLab(t)
+	c := l.runtime(t)
+	p := l.prepare(t, l.login(t, "chat-alice"), uuid.New())
+	nonce := l.challenge(t, string(p.Arguments()))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if reply, err := p.Confirm(ctx, c, nonce); !errors.Is(err, shared.ErrUnavailable) || len(reply) != 0 {
+		t.Fatal("an incomplete exchange cannot establish refusal", err)
+	}
+	if reply, err := p.Confirm(t.Context(), c, uuid.NewString()); !errors.Is(err, shared.ErrRefused) || len(reply) != 0 {
+		t.Fatal("expected explicit refusal for unknown challenge", err)
 	}
 }

@@ -78,7 +78,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           test -x e2e/kubernetes/verify || { echo "::error::Missing Kubernetes acceptance suite. Publication blocked."; exit 1; }
-          tar -cf verifier.tar scripts/release/verify-public.sh e2e/kubernetes
+          # Include the trusted synthetic client and its dependencies. The
+          # service and the Gates still come exclusively from the tested image.
+          tar -cf verifier.tar scripts/release/verify-public.sh e2e/kubernetes e2e/sharedprobe \
+            go.mod go.sum shared sessionauthority internal/{api/gen,callinput,clock,protected,workload}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/')
         with:

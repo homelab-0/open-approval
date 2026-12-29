@@ -7,15 +7,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"regexp"
 	"strings"
 )
 
-// Forwarder is the outbound sidecar of a single gateway Pod. Serve on
-// loopback only. A connection secret selects an allowed MCP route, never
-// the identity of a Runtime. Only the sidecar mounts the Workload API.
+// Forwarder is the outbound sidecar of a single gateway Pod. Bind to the
+// Pod IP without exposing a Service for this port. Require a same-Pod
+// caller. A connection secret selects an allowed MCP route. It cannot
+// identify a Runtime. Only the sidecar mounts the Workload API.
 type Forwarder struct {
 	transport *Client
 	paths     map[string]endpoint
@@ -26,7 +28,7 @@ type endpoint struct {
 	hash []byte
 }
 
-var routeName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var routeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
 
 // NewForwarder takes an operator-controlled map of route names to distinct
 // SHA-256 hashes of random per-connection credentials.
@@ -55,13 +57,26 @@ func NewForwarder(ctx context.Context, socket, self, gate, base string, hashes m
 func (f *Forwarder) Ready() bool { return f.transport.Ready() }
 func (f *Forwarder) Close()      { f.transport.Close() }
 
+// Check the kernel-provided socket pair, never forwarded headers. Some
+// gateways support private addresses but prohibit loopback targets.
+func samePod(r *http.Request) bool {
+	remote, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	if remote.Addr().IsLoopback() {
+		return true
+	}
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	return ok && remote.Addr().IsGlobalUnicast() && remote.Addr().Unmap() == local.AddrPort().Addr().Unmap()
+}
+
 func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	addr, err := netip.ParseAddrPort(r.RemoteAddr)
 	want, ok := f.paths[r.RequestURI]
 	key, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	got := sha256.Sum256([]byte(key))
-	if err != nil || !addr.Addr().IsLoopback() || !ok || r.Method != http.MethodPost || !bearer || key == "" || len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare(got[:], want.hash) != 1 {
+	if !samePod(r) || !ok || r.Method != http.MethodPost || !bearer || key == "" || len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare(got[:], want.hash) != 1 {
 		http.Error(w, "connection refused", http.StatusForbidden)
 		return
 	}

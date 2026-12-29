@@ -15,6 +15,10 @@ helm install spire "$WORK/$chart" -n spire --create-namespace -f dedicated/spire
 # Build only the synthetic caller, even when verifying a public release.
 # Keep the build context separate from all fixture configuration.
 mkdir "$WORK/caller"
-CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -o "$WORK/caller/probe" ./dedicated/client
+if [[ ${1:-dedicated} == shared ]]; then
+  (cd ../.. && CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -o "$WORK/caller/probe" ./e2e/sharedprobe)
+else
+  CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -o "$WORK/caller/probe" ./dedicated/client
+fi
 docker buildx build --network=none --provenance=false --output type=docker,dest="$WORK/client.tar" \
   -t example.org/fixture:client -f dedicated/Dockerfile "$WORK/caller"

@@ -24,7 +24,12 @@ import (
 	sa "github.com/homelab-0/open-approval/sessionauthority"
 )
 
-var ErrRefused = errors.New("shared call refused")
+var (
+	ErrRefused = errors.New("shared call refused")
+	// ErrUnavailable means the outcome is unknown. Never retry with a new
+	// operation key just because the response could not be verified.
+	ErrUnavailable = errors.New("shared call outcome unavailable")
+)
 
 // Pending belongs to exactly one in-flight operation and one login.
 // Keep it in the trusted backend, never in model or gateway state.
@@ -43,7 +48,16 @@ func Prepare(s sa.Session, i sa.Intent, args json.RawMessage) (*Pending, error) 
 	now := time.Now()
 	k, err := uuid.Parse(i.Key)
 	x := &i.Invocation
-	if err != nil || k == uuid.Nil || k.String() != i.Key || s.ID == uuid.Nil || !now.Before(s.Expires) || i.Gateway == "" || i.GatewayRoute == "" || i.Gate == "" || i.Origin == "" || i.Operation != "authorizations" || i.Reference != uuid.Nil || i.AuthorizationID != uuid.Nil || i.RequestID != uuid.Nil || x.Resource != nil || !strings.HasPrefix(x.Action, x.Connection+".") || len(args) > 1<<20 || callinput.Check(args) != nil {
+	if err != nil || k == uuid.Nil || k.String() != i.Key || s.ID == uuid.Nil || !now.Before(s.Expires) {
+		return nil, ErrRefused
+	}
+	if i.Gateway == "" || i.Gateway == i.Origin || i.Gateway == i.Gate ||
+		!routeName.MatchString(i.GatewayRoute) || i.Gate == "" || i.Origin == "" {
+		return nil, ErrRefused
+	}
+	if i.Operation != "authorizations" || i.Reference != uuid.Nil || i.AuthorizationID != uuid.Nil ||
+		i.RequestID != uuid.Nil || x.Resource != nil || !strings.HasPrefix(x.Action, x.Connection+".") ||
+		len(args) > 1<<20 || callinput.Check(args) != nil {
 		return nil, ErrRefused
 	}
 	var input map[string]json.RawMessage
@@ -122,8 +136,11 @@ func (p *Pending) Confirm(ctx context.Context, c *Client, challenge string) (jso
 	var reply struct {
 		ID uuid.UUID `json:"id"`
 	}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, &reply) != nil || reply.ID != msg.Key || !time.Now().Before(p.expires) || !time.Now().Before(p.attempt.Expires) {
-		return nil, ErrRefused
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &reply) != nil || reply.ID != msg.Key || !time.Now().Before(p.expires) || !time.Now().Before(p.attempt.Expires) {
+		return nil, ErrUnavailable
 	}
 	return body, nil
 }
@@ -133,18 +150,24 @@ func (c *Client) post(ctx context.Context, path string, raw []byte) ([]byte, int
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "POST", c.base+path, bytes.NewReader(raw))
 	if err != nil || !c.Ready() {
-		return nil, 0, ErrRefused
+		return nil, 0, ErrUnavailable
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.transport.RoundTrip(req)
 	if err != nil {
-		return nil, 0, ErrRefused
+		return nil, 0, ErrUnavailable
 	}
 	defer res.Body.Close()
 	const limit = 16 << 20
 	out, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || res.StatusCode != 200 && res.StatusCode != 202 || len(out) > limit || !c.id.VerifyServer(res.TLS, c.gate) {
+	if err != nil || len(out) > limit || !c.id.VerifyServer(res.TLS, c.gate) {
+		return nil, 0, ErrUnavailable
+	}
+	if res.StatusCode == http.StatusForbidden && string(out) == "shared call refused\n" {
 		return nil, 0, ErrRefused
+	}
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusAccepted {
+		return nil, 0, ErrUnavailable
 	}
 	return out, res.StatusCode, nil
 }

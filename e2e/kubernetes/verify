@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-usage() { echo "usage: verify local|candidate|public [dedicated|compatibility]" >&2; exit 2; }
+usage() { echo "usage: verify local|candidate|public [dedicated|shared|compatibility]" >&2; exit 2; }
 [[ $# -ge 1 && $# -le 2 ]] || usage
 case "$1" in local|candidate|public) ;; *) usage;; esac
 if (( $# == 1 )); then
-  # Both results are required in independent clusters. A compatibility
+  # All three results are required in independent clusters. A compatibility
   # control can never satisfy the protected workload proof.
   "$0" "$1" dedicated
+  "$0" "$1" shared
   exec "$0" "$1" compatibility
 fi
-case "$2" in dedicated|compatibility) suite="$2";; *) usage;; esac
+case "$2" in dedicated|shared|compatibility) suite="$2";; *) usage;; esac
 export MODE="$1" PYTHONDONTWRITEBYTECODE=1
 if [[ $MODE == local ]]; then
   unset OA_IMAGE
@@ -89,6 +90,18 @@ if [[ $suite == dedicated ]]; then
   fi
   if [[ -n ${OA_DEDICATED_REPORT:-} ]]; then
     cp "$work/dedicated-passed" "$OA_DEDICATED_REPORT"
+  fi
+elif [[ $suite == shared ]]; then
+  dedicated/install shared
+  import_local example.org/fixture:client "$work/client.tar" >"$work/client-ref"
+  go test -mod=readonly -tags shared -count=1 -timeout 15m -v -run '^TestShared$' . | tee "$work/tests"
+  grep -q '^--- PASS: TestShared ' "$work/tests"
+  grep -qx 'PASS shared SPIRE 1.16.1 requests=3 consumed=3 calls=3' "$work/shared-passed"
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    sed 's/^/    /' "$work/shared-passed" >> "$GITHUB_STEP_SUMMARY"
+  fi
+  if [[ -n ${OA_SHARED_REPORT:-} ]]; then
+    cp "$work/shared-passed" "$OA_SHARED_REPORT"
   fi
 else
   python3 cluster.py install

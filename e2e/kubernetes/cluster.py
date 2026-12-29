@@ -41,7 +41,7 @@ def secret(name, **keys):
     apply("Secret", name, data={k: base64.b64encode(v.encode()).decode() for k, v in keys.items()})
 
 
-def pod(name, ref, port, args=(), files=None, env=None):
+def pod(name, ref, port, args=(), files=None, env=None, configure=None):
     spec = {"name": name, "image": ref, "args": list(args),
             "readinessProbe": {"tcpSocket": {"port": port}, "periodSeconds": 2}}
     volumes = []
@@ -53,9 +53,12 @@ def pod(name, ref, port, args=(), files=None, env=None):
         secret(name + "-env", **env)
         spec["envFrom"] = [{"secretRef": {"name": name + "-env"}}]
     labels = {"run": name}
+    pod_spec = {"automountServiceAccountToken": False, "containers": [spec], "volumes": volumes}
+    if configure:
+        configure(pod_spec)
     run(*ops, "create", "-f", "-", data=json.dumps({
         "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "labels": labels},
-        "spec": {"automountServiceAccountToken": False, "containers": [spec], "volumes": volumes}}))
+        "spec": pod_spec}))
     apply("Service", name, spec={"selector": labels, "ports": [{"port": port}]})
 
 
@@ -109,7 +112,7 @@ def gate(keys, rotated=False):
            integration=keys["integration"], provider=keys["provider"])
 
 
-def dependencies(connector=True):
+def dependencies(connector=True, connector_setup=None):
     kube("create", "namespace", namespace)
     credentials = [*owners, "new", "reassigned", "admin"] if connector else ["legacy", "unused"]
     keys = {name: secrets.token_hex(32) for name in
@@ -135,7 +138,7 @@ def dependencies(connector=True):
         {"dex.yaml": json.dumps(dex), "tls.crt": cert, "tls.key": (work / "tls.key").read_text()})
     if connector:
         pod("connector", "ghcr.io/oomol-lab/open-connector@sha256:169643bed6fd3f78830ef649cec04dd20d29a9ad72b86e8b834739f32acd554b",
-            3000, env={"OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK": "true", "OOMOL_CONNECT_ADMIN_TOKEN": keys["admin"],
+            3000, configure=connector_setup, env={"OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK": "true", "OOMOL_CONNECT_ADMIN_TOKEN": keys["admin"],
                        "OOMOL_CONNECT_ENCRYPTION_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
                        "OOMOL_CONNECT_ORIGIN": "https://connector.test"})
     pod("crm", "docker.io/library/python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
