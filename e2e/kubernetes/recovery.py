@@ -20,19 +20,21 @@ def credential(token):
     return digest("open-approval/gate-credential/v1:" + digest(token))
 
 
-def configuration(keys, current):
-    # Independent Secrets leave the original pods on their actual v1 configuration.
-    name = "current" if current else "previous"
-    account = "compat" if current else "legacy"
-    token = "compat-api" if current else "integration"
-    runtime = "public" if current else "alice-personal"
+def gate_secret(keys, account, token, runtime):
     config = {"service": {"url": "http://oa-approval-api:8081", "token_file": "integration", "wait": 0},
               "servers": {"fakecrm": {"url": "http://catalog:8000/mcp", "credential_file": "provider",
                                       "account": "synthetic", "tools": {"contacts.read": {"permission": "read"}}}},
               "runtimes": {runtime: {"token_sha256": [digest(keys[account])]}}}
-    secret(name + "-gate", **{"gate.yaml": json.dumps(config)}, integration=keys[token], provider=keys["catalog"])
+    secret(account + "-gate", **{"gate.yaml": json.dumps(config)}, integration=keys[token], provider=keys["catalog"])
+
+
+def configuration(keys, phase):
+    # The Policy is unchanged while testing both new binaries and transport.
+    # Switching the Policy Secret commits the minimum before routes exist.
+    active = phase in ("activate", "operations")
+    name = "current" if active else "previous"
     tools = {"type": "personal", "person": "alice"}
-    if current:
+    if active:
         tools["workload"] = dict(binding, account="synthetic", actions=[read, write], ceiling="write")
         access = {"gate_spiffe_id": "spiffe://example.org/ns/approvals/sa/" + gate}
     else:
@@ -41,7 +43,7 @@ def configuration(keys, current):
     doc = {"tenant": "lab", "admins": ["sam"],
            "people": {name: {"subject": sub} for name, sub in subjects.items()},
            "integrations": {"tools": access, "compat": {"token_sha256": [digest(keys["compat-api"])]}},
-           "runtime_revision": 2 if current else 1,
+           "runtime_revision": 2 if active else 1,
            "runtimes": {"tools": {"alice-personal": tools},
                         "compat": {"public": {"type": "automation", "credential_ids": [credential(keys["compat"])]}}},
            "rules": [{"match": {"action": action}, "max_shape": "exact", "allow_reusable": False,
@@ -49,15 +51,21 @@ def configuration(keys, current):
     secret(name + "-policy", **{"lab.yaml": json.dumps(doc)})
     values = chart_values()
     values["policy"]["existingSecret"] = name + "-policy"
-    values["gate"]["existingSecret"] = name + "-gate"
-    if current:
-        values["workload"] = {"enabled": True, "trustDomain": "example.org",
-                              "clients": [{"namespace": "agents", "serviceAccount": "research", "podLabels": labels}],
-                              "existingSecret": "protected-routes",
-                              "servers": [{"name": "crm", "port": 8000, "podLabels": {"run": "crm"}}]}
-    else:
+    values["gate"]["existingSecret"] = "compat-gate"
+    if phase == "baseline":
         repo, index = baseline.split("@")
         values["image"] = {"repository": repo, "digest": index, "pullPolicy": "IfNotPresent"}
+        return values
+
+    values["networkPolicy"].update(inboxSources=[], metricsSources=[])
+    if phase == "credential":
+        values["workload"] = {"enabled": False}
+    else:
+        values["workload"] = {"enabled": True, "trustDomain": "example.org",
+                              "clients": [{"namespace": "agents", "serviceAccount": "research", "podLabels": labels}]}
+    if phase == "operations":
+        values["workload"].update(existingSecret="protected-routes",
+                                  servers=[{"name": "crm", "port": 8000, "podLabels": {"run": "crm"}}])
     return values
 
 
@@ -88,10 +96,16 @@ def install():
     pod("catalog", kube("get", "pod/crm", "-o", "jsonpath={.spec.containers[0].image}"),
         8000, ["python", "/fixture/crm.py"], {"crm.py": Path("crm.py").read_text()}, {"BEARER": keys["catalog"]})
     kube("wait", "--for=condition=Ready", "pod/catalog", "--timeout=60s")
-    stage("install", path, configuration(keys, False), baseline)
+    gate_secret(keys, "compat", "compat-api", "public")
+    gate_secret(keys, "legacy", "integration", "alice-personal")
+    stage("install", path, configuration(keys, "baseline"), baseline)
     # No Service or Deployment selects these pre-upgrade replicas.
     for role, name in [("service", "oa-approval"), ("gate", "oa-approval-gate")]:
         spec = json.loads(kube("get", "deployment/" + name, "-ojson"))["spec"]["template"]["spec"]
+        if role == "gate":
+            # Keep a separate v1 Gate against the Integration being migrated.
+            volume, = [v for v in spec["volumes"] if v["name"] == "gate"]
+            volume["secret"]["secretName"] = "legacy-gate"
         run(*ops, "create", "-f", "-", data=json.dumps({
             "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "previous-" + role, "labels": {"run": "previous-" + role}},
             "spec": spec}))
@@ -101,6 +115,33 @@ def install():
                  "policyTypes": ["Ingress"], "ingress": [{"ports": [{"port": 8081}],
                  "from": [{"podSelector": {"matchLabels": {"run": "previous-gate"}}}]}]}}))
     kube("wait", "--for=condition=Ready", "pod/previous-service", "pod/previous-gate", "--timeout=120s")
+
+
+def upgrade(phase):
+    keys = json.loads((work / "keys").read_text())
+    stage("upgrade", os.environ["OA_CHART"], configuration(keys, phase), image)
+    if phase in ("activate", "operations"):
+        floor()
+    elif sql("SELECT count(*) FROM protected_integrations") != "0":
+        raise RuntimeError("credential Policy raised a minimum")
+    deployment = "deployment/oa-approval-protected-gate"
+    if phase == "credential":
+        if kube("get", deployment, "--ignore-not-found", "-o", "name"):
+            raise RuntimeError("unexpected protected listener")
+    elif phase in ("identity", "activate"):
+        kube("rollout", "status", deployment, "--timeout=120s")
+    if phase in ("identity", "activate"):
+        # Start the same v0.2.0 binary on both sides of the Policy change.
+        # Neither step has a routes Secret or a Standing Delegation.
+        spec = json.loads(kube("get", "pod/previous-service", "-ojson"))["spec"]
+        run(*ops, "create", "-f", "-", data=json.dumps({
+            "apiVersion": "v1", "kind": "Pod", "spec": spec,
+            "metadata": {"name": "restart-control", "labels": {"run": "restart-control"}}}))
+        if phase == "identity":
+            kube("wait", "--for=condition=Ready", "pod/restart-control", "--timeout=90s")
+        else:
+            expect_registration_refusal("run=restart-control")
+        kube("delete", "pod/restart-control", "--wait=true")
 
 
 def floor():
@@ -128,10 +169,23 @@ def routes(reference, scope):
                                       "account": "synthetic", "tools": tools}}}
     secret("protected-routes", **{"routes.yaml": json.dumps(config)},
            provider=json.loads((work / "keys").read_text())["provider"])
-    if scope == "read":
+    if scope == "both":
+        upgrade("operations")
+    else:
         kube("rollout", "restart", "deployment/oa-approval-protected-gate")
     kube("rollout", "status", "deployment/oa-approval-protected-gate", "--timeout=120s")
-    print(gate_ip())
+    # A successful health check against the retiring transport-only Gate
+    # cannot establish that the Service points to the new route.
+    address = gate_ip()
+
+    def serving():
+        slices = json.loads(kube("get", "endpointslice", "-l", "kubernetes.io/service-name=" + gate, "-ojson"))
+        endpoints = [ep for item in slices["items"] for ep in item.get("endpoints", [])]
+        return (len(endpoints) == 1 and endpoints[0]["conditions"].get("ready")
+                and endpoints[0]["addresses"] == [address])
+
+    wait_for(serving, "protected Gate endpoint cutover")
+    print(address)
 
 
 def gate_ip():
@@ -140,17 +194,10 @@ def gate_ip():
     return pod["status"]["podIP"]
 
 
-def rollback():
-    # Drain current binaries first. The extra v1 controls are outside this
-    # selector, with no route from the chart Services.
-    selector = "app.kubernetes.io/instance=approval"
-    kube("scale", "deployment/oa-approval", "deployment/oa-approval-gate", "deployment/oa-approval-protected-gate", "--replicas=0")
-    wait_for(lambda: not kube("get", "pod", "-l", selector, "-o", "name"), "drained chart")
-    run("helm", "rollback", "approval", "1", "-n", namespace, "--timeout", "2m")
-    kube("rollout", "status", "deployment/oa-approval-gate", "--timeout=90s")
+def expect_registration_refusal(selector):
     # A Helm success by itself would also pass for an unrelated crash.
     def denied():
-        pods = json.loads(kube("get", "pods", "-l", "app.kubernetes.io/component=service", "-ojson"))["items"]
+        pods = json.loads(kube("get", "pods", "-l", selector, "-ojson"))["items"]
         if len(pods) != 1:
             return False
         pod = pods[0]
@@ -163,6 +210,17 @@ def rollback():
         return 'row-level security policy for table "runtime_sets" (SQLSTATE 42501)' in message
 
     wait_for(denied, "v1 registration refusal")
+
+
+def rollback():
+    # Drain current binaries first. The extra v1 controls are outside this
+    # selector, with no route from the chart Services.
+    selector = "app.kubernetes.io/instance=approval"
+    kube("scale", "deployment/oa-approval", "deployment/oa-approval-gate", "deployment/oa-approval-protected-gate", "--replicas=0")
+    wait_for(lambda: not kube("get", "pod", "-l", selector, "-o", "name"), "drained chart")
+    run("helm", "rollback", "approval", "1", "-n", namespace, "--timeout", "2m")
+    kube("rollout", "status", "deployment/oa-approval-gate", "--timeout=90s")
+    expect_registration_refusal("app.kubernetes.io/component=service")
     if kube("get", "deployment/oa-approval-protected-gate", "--ignore-not-found", "-o", "name"):
         raise RuntimeError("protected Gate still running")
     floor()
@@ -180,9 +238,10 @@ def check_withdrawal():
 
 def recovered():
     history = json.loads(run("helm", "history", "approval", "-n", namespace, "-o", "json"))
-    if ([str(h["revision"]) for h in history] != ["1", "2", "3", "4"]
-            or [h["app_version"] for h in history] != ["0.2.0", os.environ["OA_VERSION"]] * 2
-            or history[2]["description"] != "Rollback to 1" or history[3]["status"] != "deployed"):
+    current = os.environ["OA_VERSION"]
+    if ([str(h["revision"]) for h in history] != [str(i) for i in range(1, 8)]
+            or [h["app_version"] for h in history] != ["0.2.0", current, current, current, current, "0.2.0", current]
+            or history[-2]["description"] != "Rollback to 1" or history[-1]["status"] != "deployed"):
         raise RuntimeError("incomplete Helm recovery")
     check_withdrawal()
     kube("wait", "pods", "-l", protected, "--for=jsonpath={.status.phase}=Running", "--timeout=120s")
@@ -209,10 +268,8 @@ def main(action, *args):
         raise RuntimeError("expected a disposable kind cluster")
     if action == "install":
         install()
-    elif action == "upgrade":
-        keys = json.loads((work / "keys").read_text())
-        stage("upgrade", os.environ["OA_CHART"], configuration(keys, True), image)
-        floor()
+    elif action in ("credential", "identity", "activate", "operations"):
+        upgrade(action)
     elif action == "rollback":
         rollback()
     elif action == "recovered":

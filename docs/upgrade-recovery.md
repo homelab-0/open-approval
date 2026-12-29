@@ -7,8 +7,23 @@ Use this procedure when moving a credential Integration to workload identity or 
 1. Record the release name, namespace, Helm revision, known-good chart package checksum, image digest, Policy revision and assignment revisions. Preserve the corresponding configuration and Secret versions in the operator's secure store. Back up the database and check the restore procedure. A restore from before a withdrawal can lose the revocation.
 2. Rehearse with the [disposable verification suite](#reproduce-the-rehearsal). Keep compatibility traffic on its own Integration, Runtime credentials, Gate, provider credentials and routes. Remove alternate access to the protected provider. Keep provider network controls in place independently of chart resources that a rollback could remove.
 3. Pause new requests, reconcile outstanding writes and stop dispatch on the affected routes. Keep the original Gate able to report late Outcomes. Drain incompatible replicas and withdraw their access to the database and providers before activation. The test intentionally retains isolated v1 controls to exercise this failure case.
-4. Upgrade with the [packaged chart](../charts/open-approval/README.md). Use separate migration and service roles. The pre-upgrade Job applies the compatible migrations before the new service starts. The service must be a non-owner subject to row security. Never supply version markers on behalf of a binary. Upgrade the service before directing Gates to it.
-5. Verify SPIRE registration, exact peer IDs, the Session Authority where applicable and the workload listeners. Apply the [protected Policy](protected-operations.md) with a higher Runtime revision. Loading it raises the minimum immediately. Update the Gates, complete any required personal pairing and check that every configured tool fits the accepted Scope.
+4. Use separate migration and service roles. The service must be a non-owner subject to row security. Never supply version markers on behalf of a binary. Upgrade the service before directing Gates to it.
+
+## Upgrade from v0.2.0
+
+Keep the original Helm release, namespace and database. Pin the verified chart and image digest. Preserve the separate compatibility Gate, its Secret and its credential Integration at each step. The [chart guide](../charts/open-approval/README.md#test-protected-listeners) explains how to restrict inbox and metrics access. Set both source lists explicitly from the first upgrade if you rely on existing network restrictions.
+
+| Stage | Configuration | Check before advancing |
+| --- | --- | --- |
+| Baseline | Public v0.2.0 chart and image with a credential Policy | Approve one read through the installed credential Gate. Check the provider recorded one call. |
+| Current binaries | Upgrade in place with `workload.enabled=false` and the unchanged Policy. The pre-upgrade Job migrates the database. | Confirm the image digests and repeat the credential read. No protected Gate should exist. |
+| Transport | Set `workload.enabled=true`, trust domain and clients. Keep `workload.existingSecret` empty and `workload.servers` empty. Keep the credential Policy. | Verify the exact SPIFFE peers and authenticated health, then repeat the credential read. The protected Gate must report 503 on `/readyz/workload` and reject tool calls. |
+| Policy activation | Load the [protected Policy](protected-operations.md) at a higher Runtime revision. Keep the Gate in transport-only mode. | Verify stored minimums, withdrawal of the migrated credentials and continued access through the separate credential Integration. |
+| Operations | Complete any required personal pairing. Set `workload.existingSecret` to the routes Secret and configure matching `workload.servers`. | Verify the intended Gate endpoint and workload readiness. Repeat the compatibility read. Review a protected read, check one execution and confirm duplicates have no effect. |
+
+**The point of no return is the first committed protected Policy registration for the Tenant.** The service records an Integration minimum of API v2 and workload trust. PostgreSQL then prevents v0.2.0 from updating the Tenant's Runtime registration. This happens even with no provider routes, consent or tool calls. The rehearsal starts a fresh v0.2.0 process immediately before and after this change. It requires a successful startup after migration and transport setup, then a registration refusal after activation. Never run these old-binary controls on a live database.
+
+A pre-activation database restore discards **all changes since the backup**. This can remove minimums, requests, Decisions, Grant consumptions, Delegation withdrawals, Outcomes, idempotency records and audit events. An older snapshot can make previously withdrawn or spent access appear active again. Provider effects survive a database restore. Keep dispatch closed and reconcile authoritative records and external effects before resuming after any disaster recovery. Use a compatible roll-forward for an upgrade failure.
 
 ## If a rollout fails
 
@@ -63,15 +78,15 @@ scripts/build-local.sh
 OA_RECOVERY_REPORT="$PWD/dist/recovery.txt" e2e/kubernetes/verify local recovery
 ```
 
-For the complete sequence run `e2e/kubernetes/verify local`. It runs the dedicated, shared, recovery and compatibility suites in fresh clusters. Check the exit status for the current run. Require `--- PASS: TestRecovery` and `PASS recovery baseline=0.2.0 minimum_api=2 trust=workload`.
+For the complete sequence run `e2e/kubernetes/verify local`. It runs the dedicated proof on SPIRE 1.16.1 and 1.17.0, then the shared, recovery and compatibility suites, each in a fresh cluster. Check the exit status for the current run. Require `--- PASS: TestRecovery` and `PASS recovery baseline=0.2.0 minimum_api=2 trust=workload`.
 
 | Check | Required observation |
 | --- | --- |
-| Dedicated proof | Rotation preserves review. Expiry on the original connection and a SPIRE outage block access. Recovery permits one read. |
+| Dedicated proof | A single HTTP pool presents two renewals during review without losing access. Expiry on the original connection and a SPIRE outage block access. Recovery permits one read. |
 | Shared proof | A Session Authority outage produces no dispatch. Two independently pinned Gate and service pairs race for each execution. Exactly one result reaches the origin. |
 | Lost service reply | A synthetic mutual TLS test relay drops the reply after commit. Two Gate and service instances recover with fresh proof. One Grant is consumed and one provider call occurs. |
 | Mixed versions | The real previous service first replays a success. After activation, stale and current services refuse the v1 path. The prior Gate cannot use the old route. |
 | Service outage and narrower Scope | No dispatch while offline. Removing write access leaves one approved read usable exactly once. |
-| Rollback and recovery | The old service fails on the registration check. Revoked access stays closed. The recorded write is settled once. Fresh consent and review permit one new read. The separate compatibility provider receives one approved call before rollback and one after recovery. |
+| Rollback and recovery | The old service fails on the registration check. Revoked access stays closed. The recorded write is settled once. Fresh consent and review permit one new read. The separate compatibility provider receives one approved call at each of the five stages above and a sixth after recovery. |
 
 The recovery report counts new requests, one-time Grant consumptions and protected provider calls per step. The count of protected calls excludes the separate compatibility provider. Its counter is checked independently. The lost-reply test uses synthetic workload identities in the Go integration suite. The Kubernetes tests use real SPIRE. All results here concern local development builds. Release verification is separate.

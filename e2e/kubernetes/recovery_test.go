@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -92,6 +93,16 @@ func TestRecovery(t *testing.T) {
 		counts = counts.expect(t, "recovery-"+name, want)
 		fmt.Fprintf(&report, "%s requests=%d consumed=%d protected_calls=%d\n", name, want.requests, want.consumed, want.calls)
 	}
+	// Use the installed Gate, one Runtime credential and one independent
+	// provider throughout the release history, including the public baseline.
+	compatibility := func(stage string, before int) {
+		t.Helper()
+		compat := credentialProbe{forward(t, "deployment/oa-approval-gate", "8090"), keys["compat"]}
+		compat.compatible(t, sam, before)
+		step(stage+"-compatibility", effects{requests: 1, consumed: 1})
+	}
+	compatibility("baseline", 0)
+
 	status, b := old.send(t, authorizeV1, "old-pending", body)
 	path := requestPath.FindString(b)
 	if status != 403 || path == "" || !strings.Contains(b, "approval_pending") {
@@ -113,9 +124,30 @@ func TestRecovery(t *testing.T) {
 	grant(t, sam, legacy, "active")
 	step("legacy-grant", effects{requests: 1})
 
-	recovery(t, "upgrade")
-	transport.inbox = forward(t, "deployment/oa-approval", "8080")
-	sam = login(t, inbox, "sam")
+	for i, stage := range []string{"credential", "identity", "activate"} {
+		recovery(t, stage)
+		transport.inbox = forward(t, "deployment/oa-approval", "8080")
+		sam = login(t, inbox, "sam")
+		if stage != "credential" {
+			waitHealthy(t)
+			readiness(t, forward(t, "deployment/oa-approval-protected-gate", "9090"), 503)
+			if probe(t, "research", "transport", uuid.NewString()) != "disabled" {
+				t.Fatal("operations available without a routes Secret")
+			}
+		}
+		if stage != "activate" {
+			grant(t, sam, legacy, "active")
+			if code, again := old.send(t, authorizeV1, "old-execution", body); code != 200 || again != cached {
+				t.Fatalf("credential access changed before activation at %s", stage)
+			}
+		}
+		if stage == "identity" {
+			step("v1-restart-before-policy", effects{})
+		} else if stage == "activate" {
+			step("v1-restart-denied-after-policy", effects{})
+		}
+		compatibility(stage, i+1)
+	}
 	grant(t, sam, legacy, "revoked")
 	current := credentialProbe{forward(t, "deployment/oa-approval", "8081"), keys["integration"]}
 	old.fenced(t, true, body, path, auth.ID)
@@ -123,11 +155,10 @@ func TestRecovery(t *testing.T) {
 	gate.closed(t)
 	step("mixed-versions", effects{})
 	alice := login(t, inbox, "alice")
-	compat := credentialProbe{forward(t, "deployment/oa-approval-gate", "8090"), keys["compat"]}
-	compat.compatible(t, sam, "0", "1")
-	step("compatibility", effects{requests: 1, consumed: 1})
 	ip := pair(t, sam, alice, "both")
 	waitHealthy(t)
+	readiness(t, forward(t, "deployment/oa-approval-protected-gate", "9090"), 200)
+	compatibility("operations", 4)
 	read := probe(t, "research", "call", uuid.NewString())
 	if !requestPath.MatchString(read) {
 		t.Fatal("legacy Grant authorized protected work")
@@ -209,7 +240,7 @@ func TestRecovery(t *testing.T) {
 	recovery(t, "rollback")
 	old.fenced(t, true, body, withdrawn, auth.ID)
 	step("rollback", effects{})
-	recovery(t, "upgrade")
+	recovery(t, "operations")
 	ip = recovery(t, "recovered")
 	waitHealthy(t, ip)
 	transport.inbox = forward(t, "deployment/oa-approval", "8080")
@@ -236,9 +267,7 @@ func TestRecovery(t *testing.T) {
 	recovery(t, "settlement", unknown[1])
 	step("settled", effects{})
 
-	compat.addr = forward(t, "deployment/oa-approval-gate", "8090")
-	compat.compatible(t, sam, "1", "2")
-	step("recovered-compatibility", effects{requests: 1, consumed: 1})
+	compatibility("recovered", 5)
 	pair(t, sam, alice, "read")
 	waitHealthy(t)
 	fresh := probe(t, "research", "call", uuid.NewString())
@@ -254,7 +283,7 @@ func TestRecovery(t *testing.T) {
 	cluster(t, "read-audit", fresh)
 	writes(t, "42")
 	step("fresh-execution", effects{consumed: 1, calls: 1})
-	if counts != (effects{requests: 8, consumed: 6, calls: 3}) || recovery(t, "catalog") != "2" {
+	if counts != (effects{requests: 12, consumed: 10, calls: 3}) || recovery(t, "catalog") != "6" {
 		t.Fatal("inconsistent totals across rollback")
 	}
 	fmt.Fprintln(&report, "PASS recovery baseline=0.2.0 minimum_api=2 trust=workload")
@@ -301,17 +330,18 @@ func (p credentialProbe) closed(t *testing.T) {
 	}
 }
 
-func (p credentialProbe) compatible(t *testing.T, sam browser, before, after string) {
+func (p credentialProbe) compatible(t *testing.T, sam browser, before int) {
 	t.Helper()
-	if recovery(t, "catalog") != before {
+	if recovery(t, "catalog") != strconv.Itoa(before) {
 		t.Fatal("unexpected earlier compatibility call")
 	}
 	path := pending(t, p.read(t))
-	if !strings.Contains(sam.request(inbox+path, nil, 200), "Credential only") {
+	// The previous release predates the credential label.
+	if before > 0 && !strings.Contains(sam.request(inbox+path, nil, 200), "Credential only") {
 		t.Fatal("missing compatibility label")
 	}
 	sam.decide(path, "approve", 200)
-	if !strings.Contains(p.read(t), "synthetic-contact-42") || recovery(t, "catalog") != after {
+	if !strings.Contains(p.read(t), "synthetic-contact-42") || recovery(t, "catalog") != strconv.Itoa(before+1) {
 		t.Fatal("compatibility access failed")
 	}
 	grant(t, sam, path, "consumed")
