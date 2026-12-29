@@ -26,5 +26,10 @@ if [[ ${1:-dedicated} == shared ]]; then
 else
   CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -o "$WORK/caller/probe" ./dedicated/client
 fi
-docker buildx build --network=none --provenance=false --output type=docker,dest="$WORK/client.tar" \
-  -t example.org/fixture:client -f dedicated/Dockerfile "$WORK/caller"
+# Hosted runners with Docker's classic image store cannot export a tar
+# directly from the docker driver. Load and save only this cluster's client.
+client="example.org/fixture:$cluster"
+docker buildx build --network=none --provenance=false --load \
+  -t "$client" -f dedicated/Dockerfile "$WORK/caller"
+trap 'docker image rm "$client" >/dev/null' EXIT
+docker image save "$client" -o "$WORK/client.tar"

@@ -125,7 +125,7 @@ elif [[ $MODE == candidate ]]; then
 fi
 if [[ $suite == dedicated || $suite == recovery ]]; then
   dedicated/install
-  import_local example.org/fixture:client "$work/client.tar" >"$work/client-ref"
+  import_local "example.org/fixture:$cluster" "$work/client.tar" >"$work/client-ref"
   if [[ $suite == recovery ]]; then
     go test -mod=readonly -tags dedicated -count=1 -timeout 15m -v -run '^TestRecovery$' . | tee "$work/tests"
     grep -q '^--- PASS: TestRecovery ' "$work/tests"
@@ -150,7 +150,7 @@ if [[ $suite == dedicated || $suite == recovery ]]; then
   fi
 elif [[ $suite == shared ]]; then
   dedicated/install shared
-  import_local example.org/fixture:client "$work/client.tar" >"$work/client-ref"
+  import_local "example.org/fixture:$cluster" "$work/client.tar" >"$work/client-ref"
   go test -mod=readonly -tags shared -count=1 -timeout 15m -v -run '^TestShared$' . | tee "$work/tests"
   grep -q '^--- PASS: TestShared ' "$work/tests"
   grep -qx 'PASS shared SPIRE 1.16.1 requests=3 consumed=3 calls=3' "$work/shared-passed"
