@@ -108,7 +108,7 @@ func (t *Tenant) ChangeAssignment(ctx context.Context, pool *pgxpool.Pool, clk c
 		if err != nil {
 			return err
 		}
-		rows, err := viewer.assignments(ctx, tx, actor, rt.Integration, rt.ID, clk.Now())
+		rows, err := viewer.assignments(ctx, tx, actor, rt.Integration, rt.ID, clk.Now(), false)
 		if err != nil {
 			return err
 		}
@@ -253,7 +253,7 @@ func (t *Tenant) applyAssignment(ctx context.Context, tx pgx.Tx, a Agent, ch Ass
 			return ErrAssignment
 		}
 		d.Actions, d.Ceiling = ch.Actions, string(ch.Ceiling)
-		base.Reason = "Standing Delegation narrowed."
+		base.Reason = delegationName(d) + " narrowed."
 		base.Type = audit.DelegationNarrowed
 		changes, err := endWork(ctx, tx, base, false, d)
 		if err != nil {
@@ -286,6 +286,13 @@ func (t *Tenant) applyAssignment(ctx context.Context, tx pgx.Tx, a Agent, ch Ass
 		describeDelegation(&base, d)
 	}
 	return audit.Append(ctx, db.New(tx), base)
+}
+
+func delegationName(d *db.StandingDelegation) string {
+	if d.Interactive {
+		return "Interactive Delegation"
+	}
+	return "Standing Delegation"
 }
 
 func describeDelegation(e *audit.Event, d *db.StandingDelegation) {
@@ -322,7 +329,7 @@ func closeDelegation(ctx context.Context, tx pgx.Tx, base audit.Event, d *db.Sta
 	}
 	describeDelegation(&base, d)
 	if base.Reason == "" {
-		base.Reason = "Standing Delegation " + state + "."
+		base.Reason = delegationName(d) + " " + state + "."
 	}
 	if d.State == "active" {
 		changes, err := endWork(ctx, tx, base, state == "expired", nil)

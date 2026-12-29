@@ -20,20 +20,27 @@ type agentsPage struct {
 	Source string
 	Query  string
 	Total  int
+	Single bool
 }
 
 func (s *server) agentsPage(w http.ResponseWriter, r *http.Request, v *viewer) {
-	agents, err := v.tenant.Agents(r.Context(), s.Pool, v.person.Handle, s.Clock)
+	integration, id := r.PathValue("integration"), r.PathValue("runtime")
+	agents, err := v.tenant.Agents(r.Context(), s.Pool, v.person.Handle, integration, id, s.Clock)
 	if err != nil {
 		s.assignmentError(w, err)
 		return
 	}
+	single := id != ""
+	if single && len(agents) != 1 {
+		s.problem(w, http.StatusNotFound, "no-agent", "Agent unavailable", "Check your access or return to the Agents page.")
+		return
+	}
 	total := len(agents)
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	if query != "" {
+	if !single && query != "" {
 		needle := strings.ToLower(query)
 		agents = slices.DeleteFunc(agents, func(a policy.Agent) bool {
-			fields := []string{a.ID, a.Name, a.Integration, a.Person, a.Workload.Origin, a.Workload.ID, a.Workload.Route}
+			fields := []string{a.ID, a.Name, a.Integration, a.Person, a.Workload.Origin, a.Workload.ID, a.Workload.Route, a.Workload.Gateway, a.Workload.GatewayRoute, a.GateID}
 			for _, value := range fields {
 				if strings.Contains(strings.ToLower(value), needle) {
 					return false
@@ -43,7 +50,7 @@ func (s *server) agentsPage(w http.ResponseWriter, r *http.Request, v *viewer) {
 		})
 	}
 	s.render(w, "agents", agentsPage{
-		Query: query, Total: total,
+		Query: query, Total: total, Single: single,
 		shellPage: shellPage{Title: "Agents", Nav: "agents", Viewer: v.view(), NeedsCount: s.needsCount(r, v)},
 		Agents:    agents, Limits: v.tenant.Delegation, Source: filepath.Base(v.tenant.Version().Source),
 	})

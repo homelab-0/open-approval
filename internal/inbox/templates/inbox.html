@@ -2,8 +2,8 @@
 
 {{define "row"}}
 <tr id="request-{{.ID}}">
-  <td><a class="t" href="/requests/{{.ID}}">{{.Title}}</a>
-    <div class="row small muted">{{if .Person}}{{template "avatar" .Person}}{{end}}<span>{{with .RuntimeName}}{{.}} · {{end}}{{.RuntimeID}}</span>{{if .Person}}<span class="faint">for</span> <span>{{.Person}}</span>{{end}}</div></td>
+  <td><a class="t" href="/requests/{{.ID}}">{{.Title}}</a> {{template "trust" .}}{{with .Identity}}{{with .SessionRef}} <span class="muted small">Session <code>{{.}}</code></span>{{end}}{{end}}
+    <div class="row wrap small muted">{{if .Person}}{{template "avatar" .Person}}{{end}}<span>{{with .RuntimeName}}{{.}} · {{end}}{{.RuntimeID}}</span>{{if .Person}}<span class="faint">for</span> <span>{{.Person}}</span>{{end}}</div></td>
   <td class="hide-sm"><code>{{.ActionID}}</code><div class="small faint">{{.ConnectionLabel}}</div></td>
   <td>{{template "permission" .Permission}}</td>
   <td class="hide-sm muted">{{.Approvals}}/{{.Requirements}}</td>
@@ -49,7 +49,7 @@
     <thead><tr><th>Request</th><th class="hide-sm">Action</th><th>State</th><th class="hide-sm">Decided by</th><th class="hide-sm">When</th></tr></thead>
     <tbody>{{range .Inbox.Recent}}
     <tr id="request-{{.ID}}">
-      <td><a class="t" href="/requests/{{.ID}}">{{.Title}}</a><div class="small faint">{{.RuntimeID}}</div></td>
+      <td><a class="t" href="/requests/{{.ID}}">{{.Title}}</a> {{template "trust" .}}{{with .Identity}}{{with .SessionRef}} <span class="muted small">Session <code>{{.}}</code></span>{{end}}{{end}}<div class="small faint">{{.RuntimeID}}{{with .RepresentedUser}} for {{$.Viewer.PersonLabel .}}{{end}}</div></td>
       <td class="hide-sm"><code>{{.ActionID}}</code></td>
       <td><span class="badge b-{{.State}}">{{stateLabel .State}}</span>{{with .Reason}}<div class="small muted cancel-reason">{{.}}</div>{{end}}</td>
       <td class="hide-sm">{{range .Decisions}}<div class="row small">{{$reviewer := $.Viewer.PersonLabel .Reviewer}}{{template "avatar" $reviewer}}<span>{{$reviewer}} <span class="faint">via {{.Via}}</span></span></div>{{end}}</td>

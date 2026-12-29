@@ -106,6 +106,8 @@ Mount the provider credential file next to the configuration. Use a protected co
 
 ## Follow one request
 
+See [Check an agent's authority and withdraw access](identity-evidence.md) for verification labels, assignment history and revocation controls.
+
 Send this JSON-RPC message over the dedicated client's authenticated connection to `POST /crm/mcp`. Use a fresh UUID string for the request ID.
 
 ```json

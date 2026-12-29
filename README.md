@@ -23,6 +23,8 @@ This runs the whole loop on your laptop: an agent calls a fake CRM through the M
 
 Run the [dedicated Runtime proof with real SPIRE](docs/dedicated-proof.md) in disposable Kubernetes or [test native SPIFFE authentication](docs/workload-identity.md) locally. The optional [v2 operations](docs/protected-operations.md) support dedicated automation and [personal Runtimes with explicit consent](docs/protected-operations.md#pair-a-personal-runtime). Both still require action review. For interactive work, [verify each chat session](docs/interactive-sessions.md) and [confirm the originating Runtime through a shared Open Connector](docs/shared-gateway.md). Both workload paths are opt-in development features.
 
+[Check identity evidence and withdraw access](docs/identity-evidence.md) in the Inbox, Agents and Activity pages.
+
 ## Build a local image and Helm chart
 
 With Docker Buildx and Helm installed, run `scripts/build-local.sh`. It loads a development image into Docker and writes a matching chart package under `dist/`. Nothing is pushed. See the [chart guide](charts/open-approval/README.md) for the database, Policy, OIDC and optional MCP Gate setup.

@@ -68,3 +68,13 @@
       <button class="btn btn-sm" type="submit" name="outcome" value="executed">{{icon "check"}}It happened</button>
       <button class="btn btn-sm" type="submit" name="outcome" value="not-executed">{{icon "x"}}It didn't happen</button>
     </form>{{end}}
+
+{{define "withdraw-warning"}}<p class="small muted">This cancels pending requests and revokes all Grants for this assignment, including other sessions. Any open renewal proposal will also close.</p>{{end}}
+
+{{define "trust"}}{{with .Identity}}
+  {{if not .Origin}}<span class="badge b-neutral">Evidence unavailable</span>
+  {{else if .SessionRef}}<span class="badge b-brand">Interactive Delegation</span>
+  {{else if .DelegationID}}<span class="badge b-brand">Standing Delegation</span>
+  {{else}}<span class="badge b-neutral">Automation</span>{{end}}
+  {{else}}<span class="badge b-pending">Credential only</span>{{end}}
+{{end}}

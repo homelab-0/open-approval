@@ -113,7 +113,11 @@ func (s *Service) runProtected(ctx context.Context, p *protectedAttempt, op stri
 		return protected.Reply{}, ErrNotPermitted
 	}
 	if p.created {
-		if _, err := p.tx.Exec(ctx, `INSERT INTO protected_requests(request_id,authority,invocation,delegation_id) VALUES($1,$2,$3,NULLIF($4,'')::uuid)`, p.req.ID, p.authority, p.invocation, p.inv.delegationID); err != nil {
+		b := p.rt.Workload
+		if _, err := p.tx.Exec(ctx, `INSERT INTO protected_requests
+ (request_id,authority,invocation,delegation_id,runtime_name,origin,gate_id,binding_id,assignment_revision,gateway,gateway_route)
+ VALUES($1,$2,$3,NULLIF($4,'')::uuid,$5,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,''))`,
+			p.req.ID, p.authority, p.invocation, p.inv.delegationID, p.rt.Name, b.Origin, p.integ.GateID, b.ID, b.Revision, b.Gateway, b.GatewayRoute); err != nil {
 			return protected.Reply{}, err
 		}
 	}

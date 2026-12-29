@@ -116,6 +116,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /activity/export", s.signedIn(s.activityExport))
 	mux.HandleFunc("GET /policy", s.signedIn(s.policyPage))
 	mux.HandleFunc("GET /agents", s.signedIn(s.agentsPage))
+	mux.HandleFunc("GET /agents/{integration}/{runtime}", s.signedIn(s.agentsPage))
 	mux.HandleFunc("POST /agents/{integration}/{runtime}/{operation}", s.signedIn(s.changeAssignment))
 	mux.HandleFunc("GET /grants", s.signedIn(s.grantsPage))
 	mux.HandleFunc("POST /grants/{id}/revoke", s.signedIn(s.revoke))
@@ -161,6 +162,10 @@ func (v viewerView) PersonLabel(handle string) string {
 		return v.Name + " (you)"
 	}
 	return handle
+}
+
+func (v viewerView) Requirement(req policy.Requirement, represented string) string {
+	return req.WordsFor(represented, v.PersonLabel)
 }
 
 // PendingRow carries the viewer-specific label into the shared row template.

@@ -291,10 +291,17 @@ type ProtectedOperation struct {
 }
 
 type ProtectedRequest struct {
-	RequestID    uuid.UUID
-	Authority    string
-	Invocation   string
-	DelegationID *uuid.UUID
+	RequestID          uuid.UUID
+	Authority          string
+	Invocation         string
+	DelegationID       *uuid.UUID
+	RuntimeName        *string
+	Origin             *string
+	GateID             *string
+	BindingID          *string
+	AssignmentRevision *int64
+	Gateway            *string
+	GatewayRoute       *string
 }
 
 type ReplacedWorkload struct {

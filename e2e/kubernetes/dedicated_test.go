@@ -146,12 +146,10 @@ func TestDedicated(t *testing.T) {
 		t.Fatal("expected pending request")
 	}
 	step("request", effects{requests: 1})
-	identity(t, sam, path, "alice-personal", "alice")
-	page := sam.request(inbox+path, nil, 200)
-	for _, part := range []string{`id="action">fakecrm.contacts.read<`, `id="account">synthetic<`, `unverified`} {
-		if !strings.Contains(page, part) {
-			t.Fatal("incorrect action or provider account")
-		}
+	page := identity(t, sam, path, "alice-personal", "alice")
+	verifyAssignment(t, page, "agents/sa/research", "Standing")
+	if strings.Contains(page, `id="gateway-id"`) || strings.Contains(page, `id="session-ref"`) {
+		t.Fatal("dedicated call displayed shared or interactive evidence")
 	}
 	first := expiry(t)
 	deny("pending", request)

@@ -63,7 +63,10 @@ func TestDeployment(t *testing.T) {
 	if pa == pb {
 		t.Fatal("requests merged")
 	}
-	identity(t, sam, pa, "alice-personal", "alice")
+	page := identity(t, sam, pa, "alice-personal", "alice")
+	if !strings.Contains(page, "Credential only") || strings.Contains(page, `id="workload-id"`) || strings.Contains(page, `id="revoke-consent"`) {
+		t.Fatal("incorrect identity evidence for a credential request")
+	}
 	identity(t, sam, pb, "bob-personal", "bob")
 	for _, pair := range []struct {
 		user         browser
@@ -212,11 +215,26 @@ func expectMismatch(t *testing.T, sam browser, path, wantID, wantPerson, actualI
 func matches(page, requester, person string) bool {
 	return strings.Contains(page, `id="runtime">`+requester+"<") && strings.Contains(page, `id="represented-user">`+person+"<")
 }
-func identity(t *testing.T, sam browser, path, requester, person string) {
+func identity(t *testing.T, sam browser, path, requester, person string) string {
 	t.Helper()
 	page := sam.request(inbox+path, nil, 200)
 	if !matches(page, requester, person) || !strings.Contains(page, `id="decision"`) {
 		t.Fatalf("unexpected identity or Reviewer for %s", requester)
+	}
+	return page
+}
+
+func verifyAssignment(t *testing.T, page, origin, mode string) {
+	t.Helper()
+	for _, part := range []string{
+		`id="workload-id">spiffe://example.org/ns/` + origin + "<",
+		`id="gate-id">spiffe://example.org/ns/approvals/sa/oa-approval-protected-gate<`,
+		mode + " Delegation", "revision 1", `id="delegation-id"`, `id="revoke-consent"`,
+		`id="action">fakecrm.contacts.read<`, `id="account">synthetic<`, "Configured label · unverified",
+	} {
+		if !strings.Contains(page, part) {
+			t.Fatalf("missing protected request evidence for %s", part)
+		}
 	}
 }
 func writes(t *testing.T, want string) {

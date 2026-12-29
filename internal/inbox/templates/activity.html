@@ -19,14 +19,30 @@
   <tbody>{{range $e := .Events}}
   <tr id="ev-{{.ID}}">
     <td class="small">{{template "when" .OccurredAt}}</td>
-    <td><code>{{.Type}}</code>{{with .Request}}<div class="small"><a id="request-{{$e.ID}}" href="/requests/{{.}}">Request</a></div>{{end}}</td>
-    <td class="small">{{.Actor.ID}} <span class="faint">{{.Actor.Kind}}</span></td>
+    <td>{{with .Label}}<div class="strong">{{.}}</div>{{end}}<code>{{.Type}}</code>{{with .Request}}<div class="small"><a id="request-{{$e.ID}}" href="/requests/{{.}}">Request</a></div>{{end}}</td>
+    <td class="small">{{if eq .Actor.Kind "person"}}{{$.Viewer.PersonLabel .Actor.ID}}{{else}}{{.Actor.ID}}{{end}} <span class="faint">{{.Actor.Kind}}</span></td>
     <td class="small">
       {{with .Requester}}<div>Runtime <b>{{.}}</b></div>{{end}}
-      {{with .RepresentedUser}}<div>For <b>{{.}}</b></div>{{end}}
-      {{with .Reviewer}}<div>Reviewer <b>{{.}}</b></div>{{end}}
+      {{with .RepresentedUser}}<div>For <b>{{$.Viewer.PersonLabel .}}</b></div>{{end}}
+      {{with .Reviewer}}<div>Reviewer <b>{{$.Viewer.PersonLabel .}}</b></div>{{end}}
       {{with .Scope}}{{with .Action}}<div><code>{{.}}</code></div>{{end}}{{end}}
-      {{with .Data}}{{with .verdict}}<div>Verdict <b>{{.}}</b></div>{{end}}{{end}}
+      {{with .Data}}
+        {{with .verdict}}<div>Verdict <b>{{.}}</b></div>{{end}}
+        {{with .mode}}<div>{{if eq . "interactive"}}Interactive Delegation{{else if eq . "standing"}}Standing Delegation{{else if eq . "automation"}}Automation{{end}}</div>{{end}}
+        {{with .assignment_revision}}<div>Assignment revision {{.}}</div>{{end}}
+      {{end}}
+      {{if or .Requester .ApprovalRequestID .GrantID .AuthorizationID}}
+        <details class="record"><summary>Record IDs</summary>
+          {{with .Integration}}<div>Integration <span class="mono">{{.}}</span></div>{{end}}
+          {{with .RepresentedUser}}<div>Represented User <span class="mono">{{.}}</span></div>{{end}}
+          {{with .Reviewer}}<div>Reviewer <span class="mono">{{.}}</span></div>{{end}}
+          {{with .Data}}{{with .binding_id}}<div>Binding <span class="mono">{{.}}</span></div>{{end}}
+          {{with .delegation_id}}<div>Delegation <span class="mono">{{.}}</span></div>{{end}}{{end}}
+          {{with .ApprovalRequestID}}<div>Request <span class="mono">{{.}}</span></div>{{end}}
+          {{with .GrantID}}<div>Grant <span class="mono">{{.}}</span></div>{{end}}
+          {{with .AuthorizationID}}<div>Authorization <span class="mono">{{.}}</span></div>{{end}}
+        </details>
+      {{end}}
       {{with .Provenance}}<div>Via <b id="via-{{$e.ID}}">{{.Via}}</b></div>{{end}}
       {{with .Code}}<div class="muted">{{.}}</div>{{end}}
       {{with .Reason}}<div class="muted">{{.}}</div>{{end}}

@@ -705,18 +705,21 @@ func (a *attempt) event(typ audit.EventType) audit.Event {
 		ev.RepresentedUser = a.rt.Person
 	}
 	if a.inv.authority != "" {
-		ev.Data = map[string]string{"binding_id": a.rt.Workload.ID, "assignment_revision": fmt.Sprint(a.rt.Workload.Revision), "trust": "workload"}
+		b := a.rt.Workload
+		ev.Data = map[string]string{
+			"binding_id": b.ID, "assignment_revision": fmt.Sprint(b.Revision),
+			"trust": "workload", "origin": b.Origin, "gate": a.integ.GateID,
+			"mode": "automation", "account_verification": "configured",
+		}
 		if a.inv.delegationID != "" {
 			ev.Data["delegation_id"] = a.inv.delegationID
 			ev.Data["mode"] = "standing"
 			if a.inv.session != nil {
 				ev.Data["mode"] = "interactive"
 				ev.Data["session_ref"] = protected.Hash(*a.inv.session)
-				if b := a.rt.Workload; b.Gateway != "" {
+				if b.Gateway != "" {
 					ev.Data["gateway"] = b.Gateway
 					ev.Data["gateway_route"] = b.GatewayRoute
-					ev.Data["origin"] = b.Origin
-					ev.Data["gate"] = a.integ.GateID
 				}
 			}
 		}

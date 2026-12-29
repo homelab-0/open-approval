@@ -287,9 +287,19 @@ func TestShared(t *testing.T) {
 	step("two-alice-sessions", effects{requests: 2})
 	pb := pending(t, third.confirm(t, cb))
 	step("bob", effects{requests: 1})
-	identity(t, sam, pa, "alice-personal", "alice")
-	identity(t, sam, pc, "alice-personal", "alice")
-	identity(t, sam, pb, "bob-personal", "bob")
+	sessionRefs := make(map[string]bool)
+	sessionRef := regexp.MustCompile(`id="session-ref">([0-9a-f]{12})<`)
+	for _, entry := range []struct{ path, person string }{{pa, "alice"}, {pc, "alice"}, {pb, "bob"}} {
+		page := identity(t, sam, entry.path, entry.person+"-personal", entry.person)
+		verifyAssignment(t, page, "approvals/sa/"+entry.person, "Interactive")
+		ref := sessionRef.FindStringSubmatch(page)
+		if len(ref) != 2 || sessionRefs[ref[1]] || !strings.Contains(page, "Verified when requested") ||
+			!strings.Contains(page, `id="gateway-id">spiffe://example.org/ns/approvals/sa/connector<`) ||
+			!strings.Contains(page, "spiffe://example.org/ns/approvals/sa/sessions<") {
+			t.Fatal("missing or conflated gateway or session evidence")
+		}
+		sessionRefs[ref[1]] = true
+	}
 	wrong("pending")
 	sam.decide(pa, "approve", 200)
 	sam.decide(pb, "approve", 200)

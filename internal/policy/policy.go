@@ -200,15 +200,21 @@ func (r Requirement) same(other Requirement) bool {
 // Words names the requirement's eligible Reviewers in plain words, for a
 // request raised on behalf of representedUser.
 func (r Requirement) Words(representedUser string) string {
+	return r.WordsFor(representedUser, func(handle string) string { return handle })
+}
+
+// WordsFor applies viewer-specific labels to Person entries only. Group
+// names and the handles used for eligibility are unchanged.
+func (r Requirement) WordsFor(representedUser string, label func(string) string) string {
 	words := make([]string, len(r))
 	for i, e := range r {
 		switch {
 		case e.kind == groupEntry:
 			words[i] = "anyone in " + e.name
 		case e.kind == handleEntry:
-			words[i] = e.name
+			words[i] = label(e.name)
 		case representedUser != "":
-			words[i] = representedUser + ", the Represented User"
+			words[i] = label(representedUser) + ", the Represented User"
 		default:
 			words[i] = "the Represented User"
 		}

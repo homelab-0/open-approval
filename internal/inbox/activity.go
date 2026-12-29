@@ -103,6 +103,32 @@ type activityRow struct {
 	Request string
 }
 
+// The event type remains visible for matching an exported record.
+var activityLabels = map[audit.EventType]string{
+	audit.AssignmentAuthorized:     "Assignment authorized",
+	audit.AssignmentReviewed:       "Registration reviewed",
+	audit.DelegationAccepted:       "Consent accepted",
+	audit.DelegationDeclined:       "Consent declined",
+	audit.DelegationRevoked:        "Consent revoked",
+	audit.DelegationNarrowed:       "Consent narrowed",
+	audit.DelegationExpired:        "Consent expired",
+	audit.OriginatingSessionEnded:  "Chat session ended",
+	audit.ApprovalRequestCreated:   "Request opened",
+	audit.ApprovalRequestApproved:  "Request approved",
+	audit.ApprovalRequestDenied:    "Request denied",
+	audit.ApprovalRequestCancelled: "Request cancelled",
+	audit.ApprovalRequestExpired:   "Request expired",
+	audit.DecisionRecorded:         "Decision recorded",
+	audit.GrantIssued:              "Grant issued",
+	audit.GrantConsumed:            "Grant consumed",
+	audit.GrantRevoked:             "Grant revoked",
+	audit.GrantExpired:             "Grant expired",
+	audit.AuthorizationAllowed:     "Authorization allowed",
+	audit.AuthorizationDenied:      "Authorization denied",
+}
+
+func (r activityRow) Label() string { return activityLabels[r.Type] }
+
 func (s *server) activityRows(r *http.Request, v *viewer, admin bool, entries []audit.Entry) ([]activityRow, error) {
 	var ids []uuid.UUID
 	for i, e := range entries {
@@ -113,6 +139,7 @@ func (s *server) activityRows(r *http.Request, v *viewer, admin bool, entries []
 		if !admin && e.Type == audit.DecisionRefused && e.RepresentedUser != v.person.Handle {
 			entries[i].Requester, entries[i].RepresentedUser, entries[i].Integration = "", "", ""
 			entries[i].Scope, entries[i].Digest, entries[i].ApprovalRequestID = nil, nil, nil
+			entries[i].Data, entries[i].GrantID, entries[i].AuthorizationID = nil, nil, nil
 			continue
 		}
 		if e.ApprovalRequestID != nil {
