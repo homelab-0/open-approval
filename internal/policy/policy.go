@@ -898,11 +898,13 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 	}
 	credentials := map[string]bool{}
 	origins := map[string]bool{}
+	gateways := map[string]bool{}
 	for _, integ := range sortedKeys(doc.Runtimes) {
 		if _, ok := t.integrations[integ]; !ok {
 			errs = append(errs, fail("runtimes: unknown integration %q", integ))
 			continue
 		}
+		gatewayRoutes := map[string]bool{}
 		t.runtimes[integ] = map[string]*Runtime{}
 		for _, id := range sortedKeys(doc.Runtimes[integ]) {
 			r := doc.Runtimes[integ][id]
@@ -914,7 +916,18 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 				if r.Workload == nil || !r.Workload.valid(gate) || r.Workload.Interactive != nil && r.Person == "" || len(r.CredentialIDs) > 0 || origins[r.Workload.Origin] {
 					errs = append(errs, fail("runtimes.%s.%s: require one distinct workload binding without credentials", integ, id))
 				} else {
-					origins[r.Workload.Origin] = true
+					b := r.Workload
+					origins[b.Origin] = true
+					if b.Gateway != "" {
+						gateways[b.Gateway] = true
+						if gatewayRoutes[b.GatewayRoute] {
+							errs = append(errs, fail("runtimes.%s: require distinct gateway routes", integ))
+						}
+						gatewayRoutes[b.GatewayRoute] = true
+					}
+					if gateways[b.Origin] || origins[b.Gateway] {
+						errs = append(errs, fail("runtimes.%s: a gateway cannot be an originating Runtime", integ))
+					}
 				}
 			} else if r.Workload != nil || len(r.CredentialIDs) < 1 || len(r.CredentialIDs) > 2 {
 				errs = append(errs, fail("runtimes.%s.%s: specify one or two credential_ids", integ, id))

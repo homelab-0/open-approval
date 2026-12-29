@@ -28,6 +28,10 @@ type Invocation struct {
 
 // Evidence describes one observation, never the idempotency identity.
 type Evidence struct {
+	Gateway      string     `json:"gateway,omitempty"`
+	GatewayRoute string     `json:"gateway_route,omitempty"`
+	Reference    uuid.UUID  `json:"reference,omitzero"`
+	Confirmation string     `json:"confirmation,omitempty"`
 	Session      *uuid.UUID `json:"session_id,omitempty"`
 	DelegationID string     `json:"delegation_id,omitempty"`
 	Attempt      uuid.UUID  `json:"attempt_id"`
@@ -161,6 +165,8 @@ type Outcome struct {
 // Route is a non-authorizing readiness check for one configured tool.
 // It never opens work, retrieves an existing request, or serves as evidence.
 type Route struct {
+	Gateway      string `json:"gateway,omitempty"`
+	GatewayRoute string `json:"gateway_route,omitempty"`
 	DelegationID string `json:"delegation_id,omitempty"`
 	Runtime      string `json:"runtime_id"`
 	Origin       string `json:"origin"`

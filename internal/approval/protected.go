@@ -95,7 +95,7 @@ func (s *Service) verifyWorkload(ctx context.Context, tx pgx.Tx, i *policy.Integ
 	b := rt.Workload
 	declared := Permission(x.Permission)
 	effective := t.EffectivePermission(i.ID, x.Action, &declared)
-	if b.Origin != e.Origin || b.ID != e.Binding || b.Revision != e.Revision || !b.Covers(x.Connection, x.Account, x.Action, x.Resource, effective) {
+	if !e.MatchesGateway(b.Gateway, b.GatewayRoute, op) || b.Origin != e.Origin || b.ID != e.Binding || b.Revision != e.Revision || !b.Covers(x.Connection, x.Account, x.Action, x.Resource, effective) {
 		return nil, ErrNotPermitted
 	}
 	q := db.New(tx)
@@ -225,14 +225,18 @@ func (s *Service) WorkloadReady(ctx context.Context, i *policy.Integration, rout
 			return err
 		}
 		if route == nil {
+			var shared []string
+			if s.opts.Sessions != nil {
+				shared = t.SharedRuntimes(i.ID, s.opts.Sessions.id)
+			}
 			return tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM protected_integrations p JOIN workload_bindings w USING(integration)
  JOIN runtime_bindings r USING(integration,runtime_id)
  WHERE p.integration=$1 AND p.gate_id=$2 AND p.minimum_api=2 AND p.minimum_trust='workload'
  AND r.enabled AND NOT r.retired AND NOT r.suspended AND NOT w.disabled
- AND NOT EXISTS(SELECT FROM interactive_runtimes x WHERE (x.integration,x.runtime_id)=(r.integration,r.runtime_id))
+ AND (r.runtime_id=ANY($4::text[]) OR NOT EXISTS(SELECT FROM interactive_runtimes x WHERE (x.integration,x.runtime_id)=(r.integration,r.runtime_id)))
  AND (r.person='' OR EXISTS(SELECT FROM standing_delegations d JOIN people h USING(person_id)
   WHERE d.integration=r.integration AND d.runtime_id=r.runtime_id AND d.state='active' AND d.assignment_revision=w.assignment_revision
-   AND h.handle=r.person AND h.member AND NOT h.suspended AND d.expires_at>$3 AND w.review_due>$3)))`, i.ID, i.GateID, s.clock.Now()).Scan(&ready)
+   AND h.handle=r.person AND h.member AND NOT h.suspended AND d.expires_at>$3 AND w.review_due>$3)))`, i.ID, i.GateID, s.clock.Now(), shared).Scan(&ready)
 		}
 		x := route
 		rt, ok := t.Runtime(i.ID, x.Runtime)
@@ -242,7 +246,10 @@ func (s *Service) WorkloadReady(ctx context.Context, i *policy.Integration, rout
 		b := rt.Workload
 		declared := Permission(x.Permission)
 		perm := t.EffectivePermission(i.ID, x.Action, &declared)
-		if b.Interactive != nil || x.Origin != b.Origin || x.Binding != b.ID || x.Revision != b.Revision || !b.Covers(x.Connection, x.Account, x.Action, nil, perm) {
+		if x.Gateway != b.Gateway || x.GatewayRoute != b.GatewayRoute || b.Interactive != nil && (b.Gateway == "" || s.opts.Sessions == nil || s.opts.Sessions.id != b.Interactive.Authority) {
+			return nil
+		}
+		if x.Origin != b.Origin || x.Binding != b.ID || x.Revision != b.Revision || !b.Covers(x.Connection, x.Account, x.Action, nil, perm) {
 			return nil
 		}
 		if t.Evaluate(policy.Invocation{Integration: i.ID, Runtime: x.Runtime, RepresentedUser: rt.Person, Action: x.Action, Connection: x.Connection, Permission: perm}).Admission != policy.Allowed {

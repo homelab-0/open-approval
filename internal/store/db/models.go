@@ -359,6 +359,11 @@ type Session struct {
 	RoleEpoch   int64
 }
 
+type SharedRuntime struct {
+	Integration string
+	RuntimeID   string
+}
+
 type StandingDelegation struct {
 	ID                 uuid.UUID
 	Tenant             string

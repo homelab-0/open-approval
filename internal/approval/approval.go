@@ -712,6 +712,12 @@ func (a *attempt) event(typ audit.EventType) audit.Event {
 			if a.inv.session != nil {
 				ev.Data["mode"] = "interactive"
 				ev.Data["session_ref"] = protected.Hash(*a.inv.session)
+				if b := a.rt.Workload; b.Gateway != "" {
+					ev.Data["gateway"] = b.Gateway
+					ev.Data["gateway_route"] = b.GatewayRoute
+					ev.Data["origin"] = b.Origin
+					ev.Data["gate"] = a.integ.GateID
+				}
 			}
 		}
 	}

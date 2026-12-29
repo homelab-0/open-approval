@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/homelab-0/open-approval/internal/protected"
-
 	"github.com/homelab-0/open-approval/internal/workload"
 )
 
@@ -29,6 +28,8 @@ type Protected struct {
 	serviceURL string
 	audience   string
 	routes     map[string]originRoute
+	shared     map[string]originRoute
+	challenges challengeStore
 	provider   *http.Client
 }
 
@@ -74,8 +75,16 @@ func (p *Protected) serve(w http.ResponseWriter, r *http.Request, peer workload.
 		http.Error(w, "protected operations unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if route, ok := p.shared[r.RequestURI]; ok && peer.ID == route.Gateway && r.Method == "POST" {
+		p.offer(w, r, route)
+		return
+	}
 	route, ok := p.routes[peer.ID]
-	if !ok || r.Method != "POST" || r.URL.Path != "/"+route.Route+"/mcp" || r.URL.RawQuery != "" || r.Header.Get("Mcp-Session-Id") != "" || r.Header.Get("Last-Event-Id") != "" {
+	if ok && route.Gateway != "" && r.RequestURI == protected.ConfirmPath && r.Method == "POST" {
+		p.confirm(w, r, route)
+		return
+	}
+	if !ok || route.Gateway != "" || r.Method != "POST" || r.URL.Path != "/"+route.Route+"/mcp" || r.URL.RawQuery != "" || r.Header.Get("Mcp-Session-Id") != "" || r.Header.Get("Last-Event-Id") != "" {
 		http.Error(w, "protected route unavailable", http.StatusForbidden)
 		return
 	}
@@ -83,6 +92,8 @@ func (p *Protected) serve(w http.ResponseWriter, r *http.Request, peer workload.
 }
 
 type originRoute struct {
+	Gateway      string `yaml:"gateway_spiffe_id"`
+	GatewayRoute string `yaml:"gateway_route"`
 	DelegationID string `yaml:"delegation_id"`
 	Origin       string `yaml:"spiffe_id"`
 	Binding      string `yaml:"binding_id"`
@@ -106,6 +117,8 @@ func (p *Protected) Activate(path string, peers []string) error {
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	servers := loadServers(file.Servers, fail, readSecret(path, fail))
 	routes := map[string]originRoute{}
+	gateways := map[string]bool{}
+	shared := map[string]originRoute{}
 	for id, b := range file.Bindings {
 		s, exists := servers[b.Route]
 		if !exists || !runtimeID.MatchString(id) || !runtimeID.MatchString(b.Binding) || b.Revision < 1 || b.DelegationID != "" && uuid.Validate(b.DelegationID) != nil ||
@@ -119,15 +132,29 @@ func (p *Protected) Activate(path string, peers []string) error {
 		}
 		b.runtime = id
 		b.server = &mcpServer{Server: s, name: b.Route}
+		if b.Gateway != "" || b.GatewayRoute != "" {
+			path := "/shared/" + b.GatewayRoute + "/mcp"
+			if !runtimeID.MatchString(b.GatewayRoute) || !slices.Contains(peers, b.Gateway) || b.DelegationID == "" || shared[path].server != nil {
+				return errors.New("shared routes require distinct paths, a registered gateway and interactive consent")
+			}
+			gateways[b.Gateway] = true
+			shared[path] = b
+		}
 		routes[b.Origin] = b
 	}
-	if len(routes) == 0 || len(routes) != len(peers) {
+	for id := range gateways {
+		if routes[id].server != nil {
+			return errors.New("a gateway cannot be an originating Runtime")
+		}
+	}
+	if len(routes) == 0 || len(routes)+len(gateways) != len(peers) {
 		return errors.New("protected bindings must match the configured SPIFFE peers")
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
 	p.provider = &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	p.shared = shared
 	p.routes = routes
 	return nil
 }
@@ -145,7 +172,7 @@ func (p *Protected) Ready(ctx context.Context) bool {
 	}
 	for _, b := range p.routes {
 		for tool, settings := range b.server.Tools {
-			check := protected.Route{DelegationID: b.DelegationID, Runtime: b.runtime, Origin: b.Origin, Binding: b.Binding, Revision: b.Revision, Connection: b.Route,
+			check := protected.Route{Gateway: b.Gateway, GatewayRoute: b.GatewayRoute, DelegationID: b.DelegationID, Runtime: b.runtime, Origin: b.Origin, Binding: b.Binding, Revision: b.Revision, Connection: b.Route,
 				Account: b.server.Account, Action: b.Route + "." + tool, Permission: settings.Permission}
 			if _, status := p.post(ctx, "ready", check); status != http.StatusNoContent {
 				return false
@@ -182,7 +209,7 @@ func (p *Protected) post(ctx context.Context, op string, body any) (protected.Re
 	if res.StatusCode == http.StatusOK && json.Unmarshal(data, &out) != nil {
 		return protected.Reply{}, http.StatusServiceUnavailable
 	}
-	if !p.verifier.Ready() {
+	if !p.verifier.VerifyServer(res.TLS, p.audience) {
 		return protected.Reply{}, http.StatusServiceUnavailable
 	}
 	return out, res.StatusCode

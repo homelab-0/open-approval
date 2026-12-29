@@ -80,7 +80,7 @@ func grantService(ctx context.Context, db *sql.DB, serviceURL string) error {
 		fmt.Sprintf("REVOKE INSERT, UPDATE, DELETE ON %s.goose_db_version FROM %s", in, role),
 		fmt.Sprintf("REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON %s.audit_events FROM %s", in, role),
 		// Activation is permanent, including across service rollbacks.
-		fmt.Sprintf("REVOKE UPDATE, DELETE ON %[1]s.protected_integrations, %[1]s.interactive_runtimes FROM %[2]s", in, role),
+		fmt.Sprintf("REVOKE UPDATE, DELETE ON %[1]s.protected_integrations, %[1]s.interactive_runtimes, %[1]s.shared_runtimes FROM %[2]s", in, role),
 		// Ordinary reconciliation can enroll and remove members. Authorizing
 		// replacements and consuming operations require the operator login.
 		fmt.Sprintf("REVOKE INSERT, UPDATE, DELETE ON %[1]s.identity_recoveries, %[1]s.identity_epoch FROM %[2]s", in, role),

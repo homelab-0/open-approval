@@ -15,15 +15,17 @@ import (
 // WorkloadBinding is an administrative limit, independent of the Review
 // Requirements. The Gate observes identities. It never assigns a Person.
 type WorkloadBinding struct {
-	Interactive *InteractiveBinding `yaml:"interactive" json:",omitempty"`
-	Origin      string              `yaml:"spiffe_id"`
-	ID          string              `yaml:"binding_id"`
-	Revision    int64               `yaml:"assignment_revision"`
-	Route       string              `yaml:"route"`
-	Account     string              `yaml:"account"`
-	Actions     []string            `yaml:"actions"`
-	Resource    *string             `yaml:"resource"`
-	Ceiling     Permission          `yaml:"ceiling"`
+	Gateway      string              `yaml:"gateway_spiffe_id" json:",omitempty"`
+	GatewayRoute string              `yaml:"gateway_route" json:",omitempty"`
+	Interactive  *InteractiveBinding `yaml:"interactive" json:",omitempty"`
+	Origin       string              `yaml:"spiffe_id"`
+	ID           string              `yaml:"binding_id"`
+	Revision     int64               `yaml:"assignment_revision"`
+	Route        string              `yaml:"route"`
+	Account      string              `yaml:"account"`
+	Actions      []string            `yaml:"actions"`
+	Resource     *string             `yaml:"resource"`
+	Ceiling      Permission          `yaml:"ceiling"`
 }
 
 // InteractiveBinding pins the independently verified chat application
@@ -56,6 +58,11 @@ func (b WorkloadBinding) valid(gate string) bool {
 	}
 	if x := b.Interactive; x != nil && (!exactID(x.Authority) || x.Authority == gate || x.Authority == b.Origin || !x.valid()) {
 		return false
+	}
+	if b.Gateway != "" || b.GatewayRoute != "" {
+		if b.Interactive == nil || !exactID(b.Gateway) || b.Gateway == gate || b.Gateway == b.Origin || b.Gateway == b.Interactive.Authority || !idRe.MatchString(b.GatewayRoute) {
+			return false
+		}
 	}
 	for _, a := range b.Actions {
 		if !strings.HasPrefix(a, b.Route+".") || !actionPatRe.MatchString(a) || strings.Contains(a, "*") {
@@ -148,8 +155,21 @@ func saveWorkload(ctx context.Context, tx pgx.Tx, rt *Runtime) error {
 		return conflict("cannot restore an older workload assignment")
 	}
 	if b.Interactive != nil {
-		_, err = tx.Exec(ctx, "INSERT INTO interactive_runtimes VALUES($1,$2) ON CONFLICT DO NOTHING", rt.Integration, rt.ID)
-		return err
+		if _, err = tx.Exec(ctx, "INSERT INTO interactive_runtimes VALUES($1,$2) ON CONFLICT DO NOTHING", rt.Integration, rt.ID); err != nil {
+			return err
+		}
+		if b.Gateway != "" {
+			_, err = tx.Exec(ctx, "INSERT INTO shared_runtimes VALUES($1,$2) ON CONFLICT DO NOTHING", rt.Integration, rt.ID)
+			return err
+		}
+		var shared bool
+		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM shared_runtimes WHERE integration=$1 AND runtime_id=$2)", rt.Integration, rt.ID).Scan(&shared); err != nil {
+			return err
+		}
+		if shared {
+			return conflict("a shared Runtime cannot be downgraded")
+		}
+		return nil
 	}
 	var interactive bool
 	if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM interactive_runtimes WHERE integration=$1 AND runtime_id=$2)", rt.Integration, rt.ID).Scan(&interactive); err != nil {
@@ -196,4 +216,16 @@ func (t *Tenant) subjectMappings(verified map[subjectKey]personRef) (map[subject
 		}
 	}
 	return links, true
+}
+
+// SharedRuntimes limits service readiness to the configured Session Authority.
+// Each actual call additionally needs live session and workload verification.
+func (t *Tenant) SharedRuntimes(integration, authority string) []string {
+	var ids []string
+	for id, r := range t.runtimes[integration] {
+		if b := r.Workload; b != nil && b.Gateway != "" && b.Interactive.Authority == authority {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }

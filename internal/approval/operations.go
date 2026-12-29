@@ -27,21 +27,8 @@ type operation struct {
 // also serializes substitutions from a different Runtime on another replica.
 func (p *protectedAttempt) claim(ctx context.Context, op string) (operation, error) {
 	c := p.call
-	code := protected.Hash([]string{op, protected.Hash(c)})
-	tag, err := p.tx.Exec(ctx, `INSERT INTO protected_attempts VALUES($1,$2,$3,$4)
- ON CONFLICT (integration,attempt_id) DO NOTHING`, p.integ.ID, c.Evidence.Attempt, code, c.Evidence.Expires)
-	if err != nil {
+	if err := p.recordAttempt(ctx, op); err != nil {
 		return operation{}, err
-	}
-	if tag.RowsAffected() == 0 {
-		var same bool
-		err = p.tx.QueryRow(ctx, `SELECT signature=$3 FROM protected_attempts WHERE integration=$1 AND attempt_id=$2`, p.integ.ID, c.Evidence.Attempt, code).Scan(&same)
-		if err != nil {
-			return operation{}, err
-		}
-		if !same {
-			return operation{}, ErrOperationConflict
-		}
 	}
 	// A dispatch or result check must present the original authorization key.
 	action := op
@@ -51,14 +38,14 @@ func (p *protectedAttempt) claim(ctx context.Context, op string) (operation, err
 	key := protected.Hash(c.Key)
 	signature := protected.Hash([]string{action, p.authority, p.invocation, c.RequestID.String()})
 	if action == op {
-		_, err = p.tx.Exec(ctx, `INSERT INTO protected_operations(integration,key_hash,signature) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, p.integ.ID, key, signature)
+		_, err := p.tx.Exec(ctx, `INSERT INTO protected_operations(integration,key_hash,signature) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, p.integ.ID, key, signature)
 		if err != nil {
 			return operation{}, err
 		}
 	}
 	var saved string
 	o := operation{key: key}
-	err = p.tx.QueryRow(ctx, `SELECT signature,request_id,authorization_id,dispatched_at FROM protected_operations
+	err := p.tx.QueryRow(ctx, `SELECT signature,request_id,authorization_id,dispatched_at FROM protected_operations
  WHERE integration=$1 AND key_hash=$2 FOR UPDATE`, p.integ.ID, key).Scan(&saved, &o.request, &o.authorization, &o.dispatched)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return operation{}, ErrNotPermitted
@@ -185,4 +172,37 @@ func (p *protectedAttempt) recover(ctx context.Context, o operation, op string) 
 		}
 	}
 	return protected.Reply{AuthorizationID: *o.authorization, OutcomeDueBy: due}, nil
+}
+
+// For shared calls, claim the single confirmation once across replicas.
+// Dispatch and result must present the same evidence, key and Invocation.
+// The normal operation lookup still requires the original Authorization.
+func (p *protectedAttempt) recordAttempt(ctx context.Context, op string) error {
+	c := p.call
+	shared := c.Evidence.Gateway != ""
+	stage := shared && op != "authorizations"
+	if stage {
+		op = "authorizations"
+		c.AuthorizationID = uuid.Nil
+	}
+	code := protected.Hash([]string{op, protected.Hash(c)})
+	if !stage {
+		tag, err := p.tx.Exec(ctx, `INSERT INTO protected_attempts VALUES($1,$2,$3,$4)
+ ON CONFLICT (integration,attempt_id) DO NOTHING`, p.integ.ID, c.Evidence.Attempt, code, c.Evidence.Expires)
+		if err != nil || tag.RowsAffected() == 1 {
+			return err
+		}
+		if shared {
+			return ErrOperationConflict
+		}
+	}
+	var same bool
+	err := p.tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM protected_attempts WHERE integration=$1 AND attempt_id=$2 AND signature=$3)`, p.integ.ID, c.Evidence.Attempt, code).Scan(&same)
+	if err != nil {
+		return err
+	}
+	if !same {
+		return ErrOperationConflict
+	}
+	return nil
 }

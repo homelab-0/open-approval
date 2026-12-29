@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/homelab-0/open-approval/internal/api/gen"
+	"github.com/homelab-0/open-approval/internal/callinput"
 	"github.com/homelab-0/open-approval/internal/protected"
 )
 
@@ -20,7 +21,7 @@ func (p *Protected) handle(w http.ResponseWriter, r *http.Request, b originRoute
 	w.Header().Set("Cache-Control", "no-store")
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 	var m message
-	if err != nil || checkInput(raw) != nil || json.Unmarshal(raw, &m) != nil || m.JSONRPC != "2.0" || unambiguousKeys(raw, "jsonrpc", "id", "method", "params") != nil {
+	if err != nil || callinput.Check(raw) != nil || json.Unmarshal(raw, &m) != nil || m.JSONRPC != "2.0" || unambiguousKeys(raw, "jsonrpc", "id", "method", "params") != nil {
 		writeError(w, nil, invalidRequest, "invalid protected MCP request")
 		return
 	}
@@ -36,6 +37,11 @@ func (p *Protected) handle(w http.ResponseWriter, r *http.Request, b originRoute
 		writeError(w, nil, invalidRequest, "a protected call needs a UUID request id, tool name and arguments")
 		return
 	}
+	p.execute(w, r, b, m, id, params, nil)
+}
+
+// Both paths converge here. Only a Runtime connection reaches this point.
+func (p *Protected) execute(w http.ResponseWriter, r *http.Request, b originRoute, m message, id uuid.UUID, params callParams, proof *confirmed) {
 	tool, ok := b.server.Tools[params.Name]
 	if !ok {
 		writeRefusal(w, m.ID, notPermitted)
@@ -53,27 +59,39 @@ func (p *Protected) handle(w http.ResponseWriter, r *http.Request, b originRoute
 	// arguments participate. Never forward arbitrary client metadata or sessions.
 	action := b.Route + "." + params.Name
 	connection := gen.Connection{Id: b.Route, Label: b.Route, Account: gen.Account{Id: b.server.Account}}
-	digest, err := digestOf(gen.Invocation{RuntimeId: b.runtime, Connection: connection, Action: gen.Action{Id: action}}, args)
+	digest, err := callinput.Digest(gen.Invocation{RuntimeId: b.runtime, Connection: connection, Action: gen.Action{Id: action}}, args)
 	if err != nil {
 		writeRefusal(w, m.ID, notPermitted)
 		return
 	}
 	inv := protected.Invocation{Runtime: b.runtime, Connection: b.Route, Account: b.server.Account, Action: action, Permission: tool.Permission, Digest: digest}
 	call := protected.Call{Key: id.String(), Invocation: inv}
+	if proof != nil {
+		if proof.Digest != digest {
+			rejectShared(w)
+			return
+		}
+		call.Evidence = proof.evidence(b, p.audience, inv)
+	}
+	current := func() bool {
+		return p.current(r, b) && (proof == nil || proof.valid(p.verifier) && call.Evidence.Fresh(time.Now()))
+	}
 	present := func(op string) (protected.Reply, int) {
 		peer, err := p.verifier.VerifyPeer(r.TLS)
-		if err != nil || peer.ID != b.Origin {
+		if err != nil || peer.ID != b.Origin || !current() {
 			return protected.Reply{}, http.StatusForbidden
 		}
-		now := time.Now().UTC()
-		expires := now.Add(30 * time.Second)
-		if peer.ValidUntil.Before(expires) {
-			expires = peer.ValidUntil
+		if proof == nil {
+			now := time.Now().UTC()
+			expires := now.Add(30 * time.Second)
+			if peer.ValidUntil.Before(expires) {
+				expires = peer.ValidUntil
+			}
+			call.Evidence = protected.Evidence{DelegationID: b.DelegationID, Attempt: uuid.New(), Origin: peer.ID, Route: b.Route, Binding: b.Binding, Revision: b.Revision, Audience: p.audience,
+				Verified: now, Expires: expires, Digest: protected.Hash(inv)}
 		}
-		call.Evidence = protected.Evidence{DelegationID: b.DelegationID, Attempt: uuid.New(), Origin: peer.ID, Route: b.Route, Binding: b.Binding, Revision: b.Revision, Audience: p.audience,
-			Verified: now, Expires: expires, Digest: protected.Hash(inv)}
 		reply, status := p.post(r.Context(), op, call)
-		if !p.current(r, b) || !call.Evidence.Fresh(time.Now()) {
+		if !current() || !call.Evidence.Fresh(time.Now()) {
 			return protected.Reply{}, http.StatusForbidden
 		}
 		return reply, status
@@ -110,7 +128,7 @@ func (p *Protected) handle(w http.ResponseWriter, r *http.Request, b originRoute
 		writeRefusal(w, m.ID, notPermitted)
 		return
 	}
-	response, outcome := p.sendOnce(r, b, payload, m.ID)
+	response, outcome := p.sendOnce(r, b, payload, m.ID, current)
 	if auth.OutcomeDueBy != nil {
 		report := protected.Outcome{AuthorizationID: auth.AuthorizationID, Outcome: string(outcome)}
 		// A failed settlement leaves a durable claim for unknown Outcome handling.
@@ -134,9 +152,9 @@ func (p *Protected) current(r *http.Request, b originRoute) bool {
 	return err == nil && peer.ID == b.Origin
 }
 
-func (p *Protected) sendOnce(r *http.Request, b originRoute, payload, id json.RawMessage) ([]byte, gen.ReportedOutcome) {
+func (p *Protected) sendOnce(r *http.Request, b originRoute, payload, id json.RawMessage, current func() bool) ([]byte, gen.ReportedOutcome) {
 	req, err := b.server.newRequest(r.Context(), http.MethodPost, payload, nil)
-	if err != nil || !p.current(r, b) {
+	if err != nil || !current() {
 		return nil, gen.NotExecuted
 	}
 	res, err := p.provider.Do(req) //nolint:gosec // fixed operator-supplied route
@@ -157,7 +175,12 @@ func (p *Protected) sendOnce(r *http.Request, b originRoute, payload, id json.Ra
 // Discovery is local to the allowed route. It never opens a provider
 // session or forwards a connection selector supplied by an agent.
 func (p *Protected) discovery(w http.ResponseWriter, r *http.Request, b originRoute, m message) {
-	if !p.Ready(r.Context()) || !p.current(r, b) {
+	peer, err := p.verifier.VerifyPeer(r.TLS)
+	want := b.Origin
+	if b.Gateway != "" {
+		want = b.Gateway
+	}
+	if err != nil || peer.ID != want || !p.Ready(r.Context()) {
 		http.Error(w, "protected route unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -173,7 +196,13 @@ func (p *Protected) discovery(w http.ResponseWriter, r *http.Request, b originRo
 	case "tools/list":
 		var tools []map[string]any
 		for name := range b.server.Tools {
-			tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]string{"type": "object"}})
+			schema := map[string]any{"type": "object"}
+			if b.Gateway != "" {
+				schema["properties"] = map[string]any{"oa_ref": map[string]string{"type": "string"}}
+				schema["required"] = []string{"oa_ref"}
+				schema["additionalProperties"] = true
+			}
+			tools = append(tools, map[string]any{"name": name, "inputSchema": schema})
 		}
 		result["tools"] = tools
 	case "ping":

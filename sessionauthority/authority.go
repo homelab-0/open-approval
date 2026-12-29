@@ -44,6 +44,9 @@ type Invocation = protected.Invocation
 // Intent describes the operation chosen before routing. A subsequent
 // dispatch or result check names its original authorization and key.
 type Intent struct {
+	Gateway                             string    `json:",omitempty"`
+	GatewayRoute                        string    `json:",omitempty"`
+	Reference                           uuid.UUID `json:",omitzero"`
 	Tenant, Integration, Gate, Audience string
 	Origin, Binding                     string
 	Revision                            int64

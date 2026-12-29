@@ -89,6 +89,13 @@ func (s *Service) liveSession(ctx context.Context, p *protectedAttempt, op strin
 	expected := sa.Intent{Tenant: p.integ.Tenant.Slug, Integration: p.integ.ID, Gate: p.integ.GateID, Audience: e.Audience,
 		Origin: e.Origin, Binding: e.Binding, Revision: e.Revision, Delegation: e.DelegationID, Operation: op, Key: p.call.Key,
 		RequestID: p.call.RequestID, AuthorizationID: p.call.AuthorizationID, Invocation: p.call.Invocation, EffectivePermission: string(p.perm)}
+	if e.Gateway != "" {
+		// One confirmation spans the initial authorization and its guarded
+		// dispatch and result checks. claim also checks the exact Authorization.
+		expected.Gateway, expected.GatewayRoute, expected.Reference = e.Gateway, e.GatewayRoute, e.Reference
+		expected.Operation = "authorizations"
+		expected.AuthorizationID = uuid.Nil
+	}
 	p.proofUntil = answer.Expires
 	if answer.Binding != protected.Hash(expected) {
 		return ErrNotPermitted
