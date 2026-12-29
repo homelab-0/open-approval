@@ -32,12 +32,13 @@ type sharedLab struct {
 	*chatLab
 	base              string
 	connector, origin *http.Client
-	calls             atomic.Int32
+	calls             *atomic.Int32
+	config            string
 }
 
 func newSharedLab(t *testing.T) *sharedLab {
 	t.Helper()
-	l := &sharedLab{chatLab: newChatLab(t, func(doc string) string {
+	l := &sharedLab{calls: new(atomic.Int32), chatLab: newChatLab(t, func(doc string) string {
 		return strings.Replace(doc, "        interactive:", "        gateway_spiffe_id: "+connectorID+"\n        gateway_route: research\n        interactive:", 1)
 	})}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,11 +57,8 @@ func newSharedLab(t *testing.T) *sharedLab {
 		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%q,"result":{"content":[{"type":"text","text":"private-answer"}]}}`, m.ID)
 	}))
 	t.Cleanup(provider.Close)
-	socket := spiffetest.Start(t, l.ca.Issue(t, gateIdentity, time.Now().Add(time.Hour)))
-	env := protectedGateEnv(socket.Endpoint, l.oa.WorkloadURL)
-	env["OA_SPIFFE_PEERS"] = dedicatedIdentity + "," + connectorID
 	dir := t.TempDir()
-	env["OA_PROTECTED_GATE_CONFIG"] = filepath.Join(dir, "routes.yaml")
+	l.config = filepath.Join(dir, "routes.yaml")
 	cfg := `bindings:
   report:
     spiffe_id: ` + dedicatedIdentity + `
@@ -83,6 +81,16 @@ servers:
 			t.Fatal(err)
 		}
 	}
+	return l.replica(t, l.oa.WorkloadURL)
+}
+
+func (l *sharedLab) replica(t *testing.T, service string) *sharedLab {
+	t.Helper()
+	l = &sharedLab{chatLab: l.chatLab, calls: l.calls, config: l.config}
+	socket := spiffetest.Start(t, l.ca.Issue(t, gateIdentity, time.Now().Add(time.Hour)))
+	env := protectedGateEnv(socket.Endpoint, service)
+	env["OA_SPIFFE_PEERS"] = dedicatedIdentity + "," + connectorID
+	env["OA_PROTECTED_GATE_CONFIG"] = l.config
 	address, _ := startGateCommand(t, env)
 	waitFor(t, func() bool { code, _ := get(t, "http://"+address["metrics"]+"/readyz/workload"); return code == 200 })
 	l.base = "https://" + address["gate"]

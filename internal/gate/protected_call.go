@@ -97,6 +97,12 @@ func (p *Protected) execute(w http.ResponseWriter, r *http.Request, b originRout
 		return reply, status
 	}
 	auth, status := present("authorizations")
+	// A broken exchange can hide a committed Authorization. Let the caller
+	// recover the same operation with fresh proof without dispatching here.
+	if status >= http.StatusInternalServerError {
+		http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	if status != http.StatusOK {
 		writeRefusal(w, m.ID, notPermitted)
 		return
