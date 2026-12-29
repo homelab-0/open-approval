@@ -15,6 +15,8 @@ OA_SHARED_REPORT="$PWD/dist/shared.txt" e2e/kubernetes/verify local shared
 
 The [shared fixture](../e2e/kubernetes/shared.py) uses a single digest-pinned, unmodified Open Connector, a separate outbound sidecar, two Runtime Pods, a Session Authority, Dex, PostgreSQL and a synthetic CRM. The trusted test backend exchanges OIDC codes and stores separate server-side logins. It controls the fixture over private Kubernetes port forwards. The [fixture program](../e2e/sharedprobe/main.go) is for disposable tests only.
 
+The overlap test adds a second Gate and service pair using the same attested images and roles. Separate Services pin each challenge and its confirmation to the same Gate. The test checks the actual endpoints and races two independently confirmed Attempts for one operation, with a duplicate of each. This arrangement models a rolling update. It does not enable general load balancing of in-flight challenges.
+
 Sam proposes the assignments. Alice and Bob each accept their own scope. Sam then reviews three identical reads across two Alice chat logins and one Bob login. The [test](../e2e/kubernetes/shared_test.go) measures committed database changes, Audit Trail records and calls counted by the provider.
 
 | Step | New requests | Grants consumed | Provider calls |

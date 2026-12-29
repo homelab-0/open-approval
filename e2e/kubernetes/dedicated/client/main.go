@@ -150,11 +150,29 @@ func main() {
 		endpoint = "/fallback/mcp"
 	}
 	tool := "contacts.read"
+	contact := "42"
+	if mode == "narrowed" {
+		// A different Invocation cannot be blocked by the unsettled write.
+		contact = "43"
+	}
+	if mode == "write" || mode == "narrowed" {
+		tool = "contacts.update"
+	}
 	if mode == "builtin" {
 		tool = "builtin.contacts.read"
 	}
-	msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":%q,"method":"tools/call","params":{"name":%q,"arguments":{"id":"42"}}}`, os.Args[2], tool)
+	msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":%q,"method":"tools/call","params":{"name":%q,"arguments":{"id":%q}}}`, os.Args[2], tool, contact)
 	code, body := send("POST", endpoint, msg)
+	if mode == "outage" {
+		require(code == 503 && body == "authorization unavailable\n", "missing explicit service outage")
+		fmt.Println("unavailable")
+		return
+	}
+	if mode == "write" && code == 502 {
+		require(body == "provider unavailable\n", "unexpected provider response")
+		fmt.Println("unknown")
+		return
+	}
 	if mode == "hold" || mode == "mixed" || mode == "fallback" {
 		want := "workload authentication required\n"
 		if mode == "fallback" {

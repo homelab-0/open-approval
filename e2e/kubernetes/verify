@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-usage() { echo "usage: verify local|candidate|public [dedicated|shared|compatibility]" >&2; exit 2; }
+usage() { echo "usage: verify local|candidate|public [dedicated|shared|recovery|compatibility]" >&2; exit 2; }
 [[ $# -ge 1 && $# -le 2 ]] || usage
 case "$1" in local|candidate|public) ;; *) usage;; esac
 if (( $# == 1 )); then
-  # All three results are required in independent clusters. A compatibility
+  # All four results are required in independent clusters. A compatibility
   # control can never satisfy the protected workload proof.
   "$0" "$1" dedicated
   "$0" "$1" shared
+  "$0" "$1" recovery
   exec "$0" "$1" compatibility
 fi
-case "$2" in dedicated|shared|compatibility) suite="$2";; *) usage;; esac
+case "$2" in dedicated|shared|recovery|compatibility) suite="$2";; *) usage;; esac
 export MODE="$1" PYTHONDONTWRITEBYTECODE=1
 if [[ $MODE == local ]]; then
   unset OA_IMAGE
@@ -79,9 +80,21 @@ elif [[ $MODE == candidate ]]; then
       --all-platforms --base-name "${OA_IMAGE%@*}" - >/dev/null
   docker exec "$cluster-control-plane" ctr -n k8s.io images tag "${OA_IMAGE%@*}:verified" "$OA_IMAGE"
 fi
-if [[ $suite == dedicated ]]; then
+if [[ $suite == dedicated || $suite == recovery ]]; then
   dedicated/install
   import_local example.org/fixture:client "$work/client.tar" >"$work/client-ref"
+  if [[ $suite == recovery ]]; then
+    go test -mod=readonly -tags dedicated -count=1 -timeout 15m -v -run '^TestRecovery$' . | tee "$work/tests"
+    grep -q '^--- PASS: TestRecovery ' "$work/tests"
+    grep -qx 'PASS recovery baseline=0.2.0 minimum_api=2 trust=workload' "$work/recovery-passed"
+    if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+      sed 's/^/    /' "$work/recovery-passed" >> "$GITHUB_STEP_SUMMARY"
+    fi
+    if [[ -n ${OA_RECOVERY_REPORT:-} ]]; then
+      cp "$work/recovery-passed" "$OA_RECOVERY_REPORT"
+    fi
+    exit 0
+  fi
   go test -mod=readonly -tags dedicated -count=1 -timeout 15m -v -run '^TestDedicated$' . | tee "$work/tests"
   grep -q '^--- PASS: TestDedicated ' "$work/tests"
   grep -qx 'PASS dedicated SPIRE 1.16.1 requests=1 consumed=1 calls=1' "$work/dedicated-passed"

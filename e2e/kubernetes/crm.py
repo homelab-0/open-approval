@@ -42,6 +42,9 @@ class Provider(BaseHTTPRequestHandler):
         elif msg["method"] == "tools/call" and params["name"] == "contacts.update":
             with open("/tmp/writes", "a") as log:
                 print(params["arguments"]["id"], file=log)
+            if os.environ.get("UNCERTAIN_WRITE") == "1":
+                # The provider committed the write but cannot confirm it.
+                return self.send_error(503)
             result = {"content": [{"type": "text", "text": "recorded"}]}
         else:
             return self.send_error(400)

@@ -6,7 +6,7 @@ Use a disposable environment and synthetic data. The [Kubernetes acceptance proo
 
 ## Before activation
 
-1. Use separate migration and service logins. The service needs a non-owner role subject to [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html). Apply migrations through 00019 and upgrade the service replicas and Gates. Protected rows require a service binary that declares support for both v2 and consent. Keep credential traffic on separate Integrations.
+1. Use separate migration and service logins. The service needs a non-owner role subject to [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html). Apply migrations through 00021 and upgrade the service replicas and Gates. Protected rows require a service binary that declares support for both v2 and consent. Keep credential traffic on separate Integrations.
 2. Verify [both SPIFFE connections](workload-identity.md) and the real image and ServiceAccount selectors. Keep the provider credential only on the protected Gate. Restrict provider access to that Gate. Block equivalent paths through credential Gates, alternate tools and direct provider access. Check additive network policies.
 3. Drain older replicas and withdraw their access before activating protected Policy. Settle existing writes first. Keep the old Gate identity reachable for any outstanding protected Outcome reports.
 4. Review the new Policy and take a database backup. **Loading a protected Integration permanently raises its minimum to v2 and workload trust.** Use a new Integration ID for an isolated trial. Merely enabling the SPIFFE listeners does not activate a route.
@@ -122,6 +122,8 @@ Send this JSON-RPC message over the dedicated client's authenticated connection 
 The [v2 protocol](../api/protected-v2.md) describes status, waits, cancellation, retry and Outcome handling.
 
 ## Containment and rollback
+
+Follow the [upgrade and recovery procedure](upgrade-recovery.md) to check the stored minimums, close a failed route and verify recovery.
 
 Use [Emergency Disable](runtime-registration.md) to stop work immediately. A Kill Switch also blocks previously issued protected Authorizations, including the gap between Grant consumption and dispatch. Already dispatched work can still produce an Outcome. Neither resume nor routine proof renewal restores revoked Grants.
 

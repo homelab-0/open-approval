@@ -25,6 +25,8 @@ Run the [dedicated Runtime proof with real SPIRE](docs/dedicated-proof.md) in di
 
 [Check identity evidence and withdraw access](docs/identity-evidence.md) in the Inbox, Agents and Activity pages.
 
+[Rehearse upgrades and Helm rollback](docs/upgrade-recovery.md) before activating protected Integrations.
+
 ## Build a local image and Helm chart
 
 With Docker Buildx and Helm installed, run `scripts/build-local.sh`. It loads a development image into Docker and writes a matching chart package under `dist/`. Nothing is pushed. See the [chart guide](charts/open-approval/README.md) for the database, Policy, OIDC and optional MCP Gate setup.

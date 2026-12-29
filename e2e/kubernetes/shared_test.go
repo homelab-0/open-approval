@@ -85,6 +85,7 @@ type loginRecord struct {
 }
 type flight struct {
 	// This is the immutable in-flight binding, never taken from a response.
+	peer      bool
 	runtime   control
 	Key       uuid.UUID
 	Attempt   json.RawMessage
@@ -94,7 +95,7 @@ type flight struct {
 func (f flight) confirm(t *testing.T, ch string) string {
 	t.Helper()
 	var reply string
-	f.runtime.post(t, "confirm", map[string]any{"key": f.Key, "challenge": ch}, &reply)
+	f.runtime.post(t, "confirm", map[string]any{"key": f.Key, "challenge": ch, "peer": f.peer}, &reply)
 	return reply
 }
 func forwarded(t *testing.T, r route, f flight, refusal bool) string {
@@ -316,22 +317,43 @@ func TestShared(t *testing.T) {
 	step("expired-challenge", effects{})
 	grant(t, sam, pa, "active")
 	grant(t, sam, pb, "active")
-	still := start(alice, a2)
+	stillKey := uuid.New()
+	still := prepare(alice, a2, stillKey)
 	if pending(t, still.confirm(t, forwarded(t, ra, still, false))) != pc {
 		t.Fatal("borrowed Grant")
 	}
 	step("isolated-pending", effects{})
+	// Challenge state is local. Pin the second pair independently and
+	// send a fresh Attempt through the same Connector for each Gate.
+	sharedFixture(t, "overlap")
+	alternate := func(person string) route {
+		return registerAt(t, connector, keys["admin"], person+"-peer", keys[person+"-personal"], "http://"+address+":8091/shared/"+person+"/mcp", "contacts.read")
+	}
+	peerRoutes := map[control]route{alice: alternate("alice"), bob: alternate("bob")}
+	checkPeer := prepare(alice, a2, stillKey)
+	checkPeer.peer = true
+	if pending(t, checkPeer.confirm(t, forwarded(t, peerRoutes[alice], checkPeer, false))) != pc {
+		t.Fatal("peer could not observe the existing request")
+	}
+	step("peer-observation", effects{})
 	sam.decide(pc, "approve", 200)
 	step("third-decision", effects{})
 	execute := func(name string, c control, s loginRecord, r route, path string) {
 		op := uuid.New()
 		f := prepare(c, s, op)
 		ch := forwarded(t, r, f, false)
+		other := prepare(c, s, op)
+		other.peer = true
+		otherCh := forwarded(t, peerRoutes[c], other, false)
+		if ch == otherCh || f.Key == other.Key {
+			t.Fatal("independent confirmations required")
+		}
 		step(name+"-challenge", effects{})
 		replies := make(chan string, 4)
 		t.Run(name, func(t *testing.T) {
-			for range cap(replies) {
-				t.Run("confirm", func(t *testing.T) { t.Parallel(); replies <- f.confirm(t, ch) })
+			for range 2 {
+				t.Run("original", func(t *testing.T) { t.Parallel(); replies <- f.confirm(t, ch) })
+				t.Run("overlap", func(t *testing.T) { t.Parallel(); replies <- other.confirm(t, otherCh) })
 			}
 		})
 		close(replies)
@@ -351,6 +373,7 @@ func TestShared(t *testing.T) {
 		step(name+"-execute", effects{consumed: 1, calls: 1})
 		grant(t, sam, path, "consumed")
 		reject(f, ch)
+		reject(other, otherCh)
 		retry := prepare(c, s, op)
 		reject(retry, forwarded(t, r, retry, false))
 		step(name+"-replay", effects{})

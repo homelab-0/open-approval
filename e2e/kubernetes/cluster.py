@@ -112,7 +112,7 @@ def gate(keys, rotated=False):
            integration=keys["integration"], provider=keys["provider"])
 
 
-def dependencies(connector=True, connector_setup=None):
+def dependencies(connector=True, connector_setup=None, uncertain_write=False):
     kube("create", "namespace", namespace)
     credentials = [*owners, "new", "reassigned", "admin"] if connector else ["legacy", "unused"]
     keys = {name: secrets.token_hex(32) for name in
@@ -142,7 +142,8 @@ def dependencies(connector=True, connector_setup=None):
                        "OOMOL_CONNECT_ENCRYPTION_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
                        "OOMOL_CONNECT_ORIGIN": "https://connector.test"})
     pod("crm", "docker.io/library/python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-        8000, ["python", "/fixture/crm.py"], {"crm.py": Path("crm.py").read_text()}, {"BEARER": keys["provider"]})
+        8000, ["python", "/fixture/crm.py"], {"crm.py": Path("crm.py").read_text()}, {
+            "BEARER": keys["provider"], "UNCERTAIN_WRITE": "1" if uncertain_write else "0"})
     pod("postgres", "docker.io/library/postgres@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0",
         5432, env={"POSTGRES_PASSWORD": keys["db"]})
     kube("wait", "--for=condition=Ready", "pod", "--all", "--timeout=4m")

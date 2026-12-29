@@ -27,11 +27,12 @@ import (
 )
 
 const (
-	prefix   = "spiffe://example.org/ns/approvals/sa/"
-	gate     = prefix + "oa-approval-protected-gate"
-	service  = prefix + "oa-approval-service"
-	socket   = "unix:///spiffe-workload-api/spire-agent.sock"
-	endpoint = "https://oa-approval-protected-gate:8443"
+	prefix       = "spiffe://example.org/ns/approvals/sa/"
+	gate         = prefix + "oa-approval-protected-gate"
+	service      = prefix + "oa-approval-service"
+	socket       = "unix:///spiffe-workload-api/spire-agent.sock"
+	endpoint     = "https://oa-approval-protected-gate:8443"
+	peerEndpoint = "https://peer-protected-gate:8443"
 )
 
 func serve(addr string, h http.Handler, config *tls.Config) error {
@@ -131,7 +132,15 @@ func run(ctx context.Context, role string) error {
 		if ip == nil || !ip.IsGlobalUnicast() {
 			return errors.New("missing Pod IP")
 		}
-		return serve(net.JoinHostPort(ip.String(), "8090"), f, nil)
+		other, err := shared.NewForwarder(ctx, socket, prefix+role, gate, peerEndpoint, hashes)
+		if err != nil {
+			return err
+		}
+		defer other.Close()
+		done := make(chan error, 2)
+		go func() { done <- serve(net.JoinHostPort(ip.String(), "8090"), f, nil) }()
+		go func() { done <- serve(net.JoinHostPort(ip.String(), "8091"), other, nil) }()
+		return <-done
 	case "alice", "bob":
 		c, err := shared.NewClient(ctx, socket, prefix+role, gate, endpoint)
 		if err != nil {
@@ -145,16 +154,21 @@ func run(ctx context.Context, role string) error {
 			return err
 		}
 		defer id.Close()
-		runtime(mux, c, role, id)
+		other, err := shared.NewClient(ctx, socket, prefix+role, gate, peerEndpoint)
+		if err != nil {
+			return err
+		}
+		defer other.Close()
+		runtime(mux, c, other, role, id)
 	default:
 		return errors.New("unexpected role")
 	}
 	return serve("127.0.0.1:9000", mux, nil)
 }
 
-func runtime(mux *http.ServeMux, c *shared.Client, person string, id workload.Verifier) {
+func runtime(mux *http.ServeMux, c, other *shared.Client, person string, id workload.Verifier) {
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
-		if !c.Ready() || !id.Ready() {
+		if !c.Ready() || !other.Ready() || !id.Ready() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	})
@@ -194,6 +208,7 @@ func runtime(mux *http.ServeMux, c *shared.Client, person string, id workload.Ve
 		var in struct {
 			Key       uuid.UUID
 			Challenge string
+			Peer      bool
 		}
 		if json.NewDecoder(r.Body).Decode(&in) != nil {
 			w.WriteHeader(400)
@@ -204,7 +219,11 @@ func runtime(mux *http.ServeMux, c *shared.Client, person string, id workload.Ve
 			w.WriteHeader(400)
 			return
 		}
-		data, err := p.(*shared.Pending).Confirm(r.Context(), c, in.Challenge)
+		target := c
+		if in.Peer {
+			target = other
+		}
+		data, err := p.(*shared.Pending).Confirm(r.Context(), target, in.Challenge)
 		if errors.Is(err, shared.ErrRefused) {
 			_ = json.NewEncoder(w).Encode("refused")
 			return

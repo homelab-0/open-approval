@@ -134,6 +134,37 @@ def bind(*references):
     print(kube("get", "pod/connector", "-o", "jsonpath={.status.podIP}"))
 
 
+def overlap():
+    # Model a rolling update without assuming that a Service balances requests
+    # across replicas. Each confirmation returns to its challenge issuer.
+    for role, svc, deploy, port in [("service", "protected-api", "oa-approval", 8444),
+                                     ("protected-gate", "protected-gate", "oa-approval-protected-gate", 8443)]:
+        selector = "app.kubernetes.io/component=" + role
+        original, = json.loads(kube("get", "pod", "-l", selector, "-ojson"))["items"]
+        kube("label", "pod/" + original["metadata"]["name"], "track=original")
+        first = "oa-approval-" + svc
+        kube("patch", "service/" + first, "-p", json.dumps({"spec": {"selector": {"track": "original"}}}))
+        template = json.loads(kube("get", "deployment/" + deploy, "-ojson"))["spec"]["template"]
+        template["metadata"]["labels"]["track"] = "peer"
+        name = "peer-" + svc
+        spec = template["spec"]
+        if role == "protected-gate":
+            url, = [v for v in spec["containers"][0]["env"] if v["name"] == "OA_WORKLOAD_SERVICE_URL"]
+            url["value"] = "https://peer-protected-api:8444"
+        run(*ops, "create", "-f", "-", data=json.dumps({
+            "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "labels": template["metadata"]["labels"]},
+            "spec": spec}))
+        apply("Service", name, spec={"selector": template["metadata"]["labels"], "ports": [{"port": port}]})
+        kube("wait", "--for=condition=Ready", "pod/" + name, "--timeout=120s")
+        for target, expected in [(first, original["metadata"]["name"]), (name, name)]:
+            kube("wait", "endpointslice", "-l", "kubernetes.io/service-name=" + target,
+                 "--for=jsonpath={.endpoints[0].conditions.ready}=true", "--timeout=45s")
+            actual = kube("get", "endpointslice", "-l", "kubernetes.io/service-name=" + target,
+                          "-o", "jsonpath={.items[*].endpoints[*].targetRef.name}")
+            if actual != expected:
+                raise RuntimeError("inconclusive routing during replica overlap")
+
+
 def audit():
     rows = sql(f"""
         SELECT r.represented_user, count(*), count(DISTINCT r.originating_session),
@@ -175,7 +206,7 @@ def main(action, *args):
     if (not cluster.startswith("oa-") or os.environ["KUBECONFIG"] != str(work / "kubeconfig")
             or run("kubectl", "config", "current-context") != "kind-" + cluster):
         raise RuntimeError("expected a disposable kind cluster")
-    {"install": install, "bind": bind, "audit": audit}[action](*args)
+    {"install": install, "bind": bind, "overlap": overlap, "audit": audit}[action](*args)
 
 
 if __name__ == "__main__":
