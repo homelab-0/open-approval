@@ -42,8 +42,9 @@ The [release pipeline](docs/releases.md) prepares the following artifacts for a 
 - the image `ghcr.io/homelab-0/open-approval`, tagged `X.Y.Z` and `X.Y`, for linux/amd64 and linux/arm64. It runs the service (`serve`) and the MCP Gate (`gate`).
 - the matching Helm chart `oci://ghcr.io/homelab-0/charts/open-approval`, version `X.Y.Z`.
 - raw linux and darwin binaries for amd64 and arm64, with `checksums.txt`, on the [GitHub release](https://github.com/homelab-0/open-approval/releases).
+- `acceptance.json` with the per-case results and its Cosign bundle `acceptance.json.sigstore.json`.
 
-Each push to `main` targets an edge image tagged `sha-<short commit>`. The workflow avoids the `latest` tag. Both native Linux runners must pass the end-to-end suite before publication.
+Each push to `main` targets an edge image tagged `sha-<short commit>`. The workflow avoids the `latest` tag. Version releases require the Kubernetes suite on native Linux amd64 and arm64 twice, first against the candidate and then against the signed artifacts in fresh clusters. [Verify the signed acceptance report and repeat the checks](docs/releases.md#verify-a-signed-report).
 
 After publication, use Bash on Linux with ORAS, Cosign, GitHub CLI, jq, Helm and GNU coreutils. Start in a new private directory. Use a GitHub CLI login that can read the attestations. Keep registry credentials separate. Copy the full tag commit and both OCI digests from the trusted release workflow run, including the `sha256:` prefixes on the digests. Stop on any error or missing evidence. The example uses v0.1.0.
 
