@@ -1,6 +1,6 @@
 # Run a dedicated Runtime through the protected MCP Gate
 
-This development build supports one dedicated workload per Runtime and one fixed provider connection per binding. A named Reviewer must still approve the action. **Automation represents nobody.** A personal Runtime requires administrative authorization and the enrolled Person’s [Standing Delegation](https://github.com/homelab-0/open-approval/issues/86#issuecomment-8164782732). The [interactive service API](interactive-sessions.md) requires a separate Session Authority. To enable interactive access, configure a [separate shared route](shared-gateway.md) with independent confirmation.
+The protected MCP Gate supports one dedicated workload per Runtime and one fixed provider connection per binding. A named Reviewer must still approve the action. **Automation represents nobody.** A personal Runtime requires administrative authorization and the enrolled Person’s [Standing Delegation](https://github.com/homelab-0/open-approval/issues/86#issuecomment-8164782732). The [interactive service API](interactive-sessions.md) requires a separate Session Authority. To enable interactive access, configure a [separate shared route](shared-gateway.md) with independent confirmation.
 
 Use a disposable environment and synthetic data. The [Kubernetes acceptance proof](dedicated-proof.md) and signed release checks are separate.
 

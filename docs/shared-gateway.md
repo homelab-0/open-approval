@@ -1,6 +1,6 @@
 # Confirm a Runtime through a shared Open Connector
 
-Use this opt-in development path when several interactive Runtimes use one Tool Gateway. The gateway can discover tools and forward input. Only the independently authenticated originating Runtime can obtain an approval link or a tool result. A gateway connection, an agent name or a reference alone cannot select a Person.
+Use this opt-in path when several interactive Runtimes use one Tool Gateway. The gateway can discover tools and forward input. Only the independently authenticated originating Runtime can obtain an approval link or a tool result. A gateway connection, an agent name or a reference alone cannot select a Person.
 
 ## Run the proof
 
