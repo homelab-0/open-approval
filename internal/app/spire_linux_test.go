@@ -4,12 +4,16 @@ package app_test
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
+
+	"github.com/spiffe/go-spiffe/v2/workloadapi"
 )
 
 // TestSPIRELocal uses real SPIRE processes on loopback. Each role is given a
@@ -97,6 +101,11 @@ func TestSPIRELocal(t *testing.T) {
 	serviceSocket := agent("service", serviceIdentity)
 	gateSocket := agent("gate", gateIdentity)
 	agentSocket := agent("agent", dedicatedIdentity)
+	// A listening socket establishes neither assignment propagation nor
+	// issuance. Wait for all three roles before testing the application.
+	awaitIssuance(t, serviceSocket, serviceIdentity)
+	awaitIssuance(t, gateSocket, gateIdentity)
+	awaitIssuance(t, agentSocket, dedicatedIdentity)
 	oa := serviceWithIdentity(t, serviceSocket)
 	waitFor(t, func() bool { return probe(t, oa, "/readyz/identity") == 200 })
 	addrs, _ := startGateCommand(t, protectedGateEnv(gateSocket, oa.WorkloadURL))
@@ -106,4 +115,33 @@ func TestSPIRELocal(t *testing.T) {
 	checkProtected(t, c, addr+"/healthz", "", "", 204)
 	checkProtected(t, c, addr+"/fakecrm/mcp", "", "", 503)
 	checkProtected(t, c, addr+"/fakecrm/mcp", "Authorization", "Bearer synthetic", 403)
+}
+
+func awaitIssuance(t *testing.T, socket, id string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	c, err := workloadapi.New(ctx, workloadapi.WithAddr(socket))
+	if err != nil {
+		t.Fatal("cannot open test Workload API")
+	}
+	defer func() {
+		if err := c.Close(); err != nil {
+			t.Error("closing the test Workload API failed")
+		}
+	}()
+	for {
+		update, err := c.FetchX509Context(ctx)
+		if err == nil {
+			if len(update.SVIDs) != 1 || update.SVIDs[0].ID.String() != id {
+				t.Fatal("unexpected SPIRE assignment")
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("SPIRE did not issue %s", id)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
