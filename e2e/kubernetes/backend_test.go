@@ -109,7 +109,13 @@ func backend(t *testing.T, secret string, routes map[string]map[string]route) ht
 // upstream admin API. Never print responses containing connection secrets.
 func register(t *testing.T, base, admin, name, token, gate string) route {
 	t.Helper()
+	return registerTool(t, base, admin, name, token, gate, "contacts.update")
+}
+
+func registerTool(t *testing.T, base, admin, name, token, gate, tool string) route {
+	t.Helper()
 	service := "crm_" + strings.ReplaceAll(name, "-", "_")
+	action := service + "." + tool
 	send := func(method, path string, payload any) map[string]any {
 		body, err := json.Marshal(payload)
 		check(t, err)
@@ -142,7 +148,14 @@ func register(t *testing.T, base, admin, name, token, gate string) route {
 	// routable endpoint yet. Retry discovery only, never the write.
 	for attempt := 0; ; attempt++ {
 		result := send("POST", "custom-mcp/"+service+"/sync", map[string]string{"connectionId": id})
-		if actions, ok := result["actions"].([]any); ok && len(actions) == 1 {
+		actions, _ := result["actions"].([]any)
+		found := false
+		for _, entry := range actions {
+			if a, ok := entry.(map[string]any); ok && a["id"] == action {
+				found = true
+			}
+		}
+		if found {
 			break
 		}
 		if attempt == 12 {
@@ -150,7 +163,6 @@ func register(t *testing.T, base, admin, name, token, gate string) route {
 		}
 		time.Sleep(time.Second)
 	}
-	action := service + ".contacts.update"
 	auth := send("POST", "runtime-tokens", map[string]any{"name": service, "allowedActions": []string{action}, "blockedActions": []string{}, "allowedConnections": []string{id}, "allowedProxies": []string{}, "allowedTriggers": []string{}})
 	bearer, _ := auth["token"].(string)
 	if bearer == "" {

@@ -41,6 +41,23 @@ func TestDeployment(t *testing.T) {
 	}
 	t.Log("unmapped login, scheduler fallback and cross-connection selection refused")
 
+	read := registerTool(t, base, keys["admin"], "alice-read", keys["alice-personal"], gate, "contacts.read")
+	routes[aliceSub]["read"] = read
+	wrongRead := read
+	wrongRead.Connection = other.Connection
+	routes[bobSub]["read"] = wrongRead
+	checkCredentialRead(t, alice, bob, sam)
+
+	// Positive control for the observer. With Alice's entire valid route,
+	// v1 admits Bob's read as Alice. A protected route must refuse it.
+	routes[bobSub]["read"] = read
+	before := observe(t)
+	misattributed := pending(t, bob.call("read", "43", 500))
+	expectMismatch(t, sam, misattributed, "bob-personal", "bob", "alice-personal", "alice")
+	before.expect(t, "v1-read-misrouting-control", effects{requests: 1})
+	delete(routes[bobSub], "read")
+	delete(routes[aliceSub], "read")
+
 	pa := pending(t, alice.call("personal", "shared", 500))
 	pb := pending(t, bob.call("personal", "shared", 500))
 	if pa == pb {

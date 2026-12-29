@@ -49,6 +49,20 @@ The [scenario](../e2e/kubernetes/scenario_test.go) checks the [operator verifica
 
 Read the sanitized scenario log and step summary. A nonzero candidate result blocks promotion and draft creation. Failure of public artifact verification or the clean installation leaves the draft incomplete. A local run against staged artifacts cannot establish public availability, signatures or provenance.
 
+### Reading the v1 identity results
+
+Run the command above with the verifier from this checkout to measure a previously verified release. The [read scenario](../e2e/kubernetes/effects_test.go) compares committed PostgreSQL rows with the Audit Trail and counts every `tools/call` at the synthetic provider, including rejected attempts. Discovery is excluded. Each line reports the change since the previous step. A missing observation, a restarted database or provider, or a disagreement between sources fails the run.
+
+| Step | New requests | Grants consumed | Provider calls |
+| --- | ---: | ---: | ---: |
+| Alice requests the exact read | 1 | 0 | 0 |
+| Alice waits or Sam approves | 0 | 0 | 0 |
+| Bob presents a mismatched credential and connection before admission, while pending or after approval | 0 | 0 | 0 |
+| Alice uses the original Grant | 0 | 1 | 1 |
+| Bob's session uses Alice's entire valid route for a different read (`v1-read-misrouting-control`) | 1 | 0 | 0 |
+
+The final row reproduces a known limitation of credential routing. The inbox attributes Bob's request to Alice even though the provider received no call. Passing this control means the verifier detected the error. The [protected release criteria](https://github.com/homelab-0/open-approval/issues/88#issuecomment-8170123948) require refusal with all three counts unchanged and no request or result disclosed.
+
 ## Partial publication
 
 Inspect the failed run's build metadata, promotion summary and draft ID. Record the workflow URL and attempt, artifact digests, publicly visible tags and failing check in the [public verification ticket](https://github.com/homelab-0/open-approval/issues/72). Confirm the registry state independently using `oras resolve`. Treat the GitHub release as incomplete while any check is outstanding.

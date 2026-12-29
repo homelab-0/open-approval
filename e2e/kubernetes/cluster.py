@@ -88,9 +88,10 @@ def policy(keys, revision):
            "people": {name: {"subject": sub} for name, sub in subjects.items()},
            "integrations": {"mcp-gate": {"token_sha256": [digest(keys["integration"])]}},
            "runtime_revision": revision, "runtimes": {"mcp-gate": runtimes},
-           "floors": {"fakecrm.contacts.update": "write"},
-           "rules": [{"match": {"action": "fakecrm.contacts.update"},
-                      "max_shape": "exact", "allow_reusable": False, "requirements": [["sam"]]}]}
+           "floors": {"fakecrm.contacts.update": "write", "fakecrm.contacts.read": "read"},
+           "rules": [{"match": {"action": action}, "max_shape": "exact",
+                      "allow_reusable": False, "requirements": [["sam"]]}
+                     for action in ("fakecrm.contacts.update", "fakecrm.contacts.read")]}
     secret("tenant-policy", **{"household.yaml": json.dumps(doc)})
 
 
@@ -101,7 +102,8 @@ def gate(keys, rotated=False):
         tokens["alice-coding"]["token_sha256"] = [digest(keys["reassigned"])]
     config = {"service": {"url": "http://oa-approval-api:8081", "token_file": "integration", "wait": 0},
               "servers": {"fakecrm": {"url": "http://crm:8000/mcp", "credential_file": "provider",
-                                     "account": "synthetic", "tools": {"contacts.update": {"permission": "write"}}}},
+                                     "account": "synthetic", "tools": {"contacts.update": {"permission": "write"},
+                                                                       "contacts.read": {"permission": "read"}}}},
               "runtimes": tokens}
     secret("open-approval-gate", **{"gate.yaml": json.dumps(config)},
            integration=keys["integration"], provider=keys["provider"])
@@ -214,9 +216,63 @@ def rotate():
     kube("wait", "pod/stale", "--for=condition=Ready", "--timeout=90s")
 
 
+def effects():
+    # Replacing either pod invalidates deltas, even if a fresh counter is zero.
+    pods = json.loads(kube("get", "pod/crm", "pod/postgres", "-o", "json"))["items"]
+    ids = {}
+    for pod in pods:
+        if pod["status"]["containerStatuses"][0]["restartCount"] != 0:
+            raise RuntimeError("observation source restarted")
+        ids[pod["metadata"]["name"]] = pod["metadata"]["uid"]
+    saved = work / "observation-pods"
+    if set(ids) != {"crm", "postgres"} or (saved.exists() and json.loads(saved.read_text()) != ids):
+        raise RuntimeError("observation source changed")
+    saved.write_text(json.dumps(ids))
+
+    # Read the committed rows and audit events in one database snapshot.
+    row = sql("""
+        SELECT (SELECT count(*) FROM approval_requests),
+               (SELECT count(*) FROM grants WHERE consumed_at IS NOT NULL),
+               (SELECT count(*) FROM authorizations),
+               count(*) FILTER (WHERE type='approval_request.created'),
+               count(*) FILTER (WHERE type='grant.consumed'),
+               count(*) FILTER (WHERE type='authorization.allowed')
+        FROM audit_events;
+    """)
+    requests, consumed, allowed, created, spent, authorized = map(int, row.split("|"))
+    if (requests, consumed, allowed) != (created, spent, authorized):
+        raise RuntimeError("committed state and audit counts differ")
+    if allowed != consumed:
+        raise RuntimeError("unexpected authorization without a one-time consumption")
+    calls = int(kube("exec", "crm", "--", "stat", "-c", "%s", "/tmp/calls"))
+    return [requests, consumed, calls]
+
+
 def main(action, *args):
     if action == "install":
         install()
+    elif action == "effects":
+        print(json.dumps(effects()))
+    elif action == "read-audit":
+        request = uuid.UUID(args[0].removeprefix("/requests/"))
+        # Reads have no Outcome report. Link the approved exact Grant and
+        # consumption to the Authorization that covered this particular read.
+        row = sql(f"""
+            SELECT a.event->>'requester', a.event->>'represented_user', d.event->>'reviewer'
+            FROM grants g
+            JOIN authorizations h ON h.grant_id=g.id
+            JOIN audit_events a USING (approval_request_id)
+            JOIN audit_events c USING (approval_request_id)
+            JOIN audit_events d USING (approval_request_id)
+            WHERE g.approval_request_id='{request}' AND g.shape='exact' AND g.state='consumed'
+            AND h.action_id='fakecrm.contacts.read' AND h.permission='read' AND h.outcome_due_by IS NULL
+            AND a.type='authorization.allowed' AND c.type='grant.consumed'
+            AND a.event->>'grant_id'=g.id::text AND c.event->>'grant_id'=g.id::text
+            AND a.event->>'authorization_id'=h.id::text AND c.event->>'authorization_id'=h.id::text
+            AND d.type='decision.recorded' AND d.event->'data'->>'verdict'='approve';
+        """)
+        if row != "alice-personal|alice|sam":
+            raise RuntimeError("unexpected read authority or audit history")
     elif action == "audit":
         request = uuid.UUID(args[0].removeprefix("/requests/"))
         # Independently correlate the decision, authorization and final Outcome.
