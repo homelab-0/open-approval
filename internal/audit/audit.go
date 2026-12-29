@@ -45,6 +45,7 @@ const (
 	AuthorizationAllowed     EventType = "authorization.allowed"
 	ApprovalRequestApproved  EventType = "approval_request.approved"
 	ApprovalRequestDenied    EventType = "approval_request.denied"
+	OriginatingSessionEnded  EventType = "originating_session.ended"
 	ApprovalRequestCancelled EventType = "approval_request.cancelled"
 	DecisionRecorded         EventType = "decision.recorded"
 	DecisionRefused          EventType = "decision.refused"

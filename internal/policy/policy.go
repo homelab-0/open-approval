@@ -680,6 +680,7 @@ func policyFiles(dir string) ([]string, error) {
 func assemble(tenants []*Tenant, deploymentIssuer string) (*Set, map[string][]error) {
 	set := &Set{byGate: map[string]*Integration{}, tenants: map[string]*Tenant{}, byHash: map[[sha256.Size]byte]*Integration{}, bySubject: map[subjectKey]personRef{}}
 	integrationOwner := map[string]string{}
+	verified := map[subjectKey]personRef{}
 	rejected := map[string][]error{}
 	for _, t := range tenants {
 		name := filepath.Base(t.version.Source)
@@ -719,6 +720,10 @@ func assemble(tenants []*Tenant, deploymentIssuer string) (*Set, map[string][]er
 			}
 			ownSubjects[key] = true
 		}
+		links, ok := t.subjectMappings(verified)
+		if !ok {
+			errs = append(errs, fmt.Errorf("%s: ambiguous interactive subject mapping", name))
+		}
 		ownHashes := map[[sha256.Size]byte]string{}
 		for _, id := range sortedKeys(t.hashes) {
 			for _, h := range t.hashes[id] {
@@ -736,6 +741,7 @@ func assemble(tenants []*Tenant, deploymentIssuer string) (*Set, map[string][]er
 			rejected[t.version.Source] = errs
 			continue
 		}
+		maps.Copy(verified, links)
 		set.tenants[t.Slug] = t
 		for id := range t.integrations {
 			integrationOwner[id] = t.Slug
@@ -905,7 +911,7 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 				errs = append(errs, fail("runtimes.%s.%s: require type personal with a person or automation without one", integ, id))
 			}
 			if gate := doc.Integrations[integ].GateID; gate != "" {
-				if r.Workload == nil || !r.Workload.valid(gate) || len(r.CredentialIDs) > 0 || origins[r.Workload.Origin] {
+				if r.Workload == nil || !r.Workload.valid(gate) || r.Workload.Interactive != nil && r.Person == "" || len(r.CredentialIDs) > 0 || origins[r.Workload.Origin] {
 					errs = append(errs, fail("runtimes.%s.%s: require one distinct workload binding without credentials", integ, id))
 				} else {
 					origins[r.Workload.Origin] = true

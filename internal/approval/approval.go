@@ -20,6 +20,7 @@ import (
 	"github.com/homelab-0/open-approval/internal/audit"
 	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/protected"
 	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
@@ -90,6 +91,7 @@ type Invocation struct {
 	// Set only by the protected entry point under the registration lock.
 	authority    string
 	delegationID string
+	session      *uuid.UUID
 	RuntimeID    string
 	CredentialID string
 	Digest       Digest
@@ -151,6 +153,7 @@ type Request struct {
 
 // Options tune the Service.
 type Options struct {
+	Sessions             *SessionAuthority
 	MaxPendingPerRuntime int
 	// ClaimWindow is how long an Integration has to report an authorized
 	// write's Outcome.
@@ -338,6 +341,9 @@ func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth
 		return auth, false, err
 	}
 	for _, g := range grants {
+		if err := a.currentReview(ctx, q, g); err != nil {
+			return auth, false, err
+		}
 		perm := a.perm
 		if g.Digest != nil {
 			// An exact Grant authorizes the very Invocation approved, at the
@@ -601,7 +607,7 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 		return nil
 	}
 	existing, err := q.FindPending(ctx, db.FindPendingParams{
-		Integration: integ.ID, RuntimeID: rt.ID,
+		Integration: integ.ID, RuntimeID: rt.ID, OriginatingSession: inv.session,
 		DigestVersion: int32(inv.Digest.Version), Digest: inv.Digest.Value, //nolint:gosec // the contract allows only version 1
 	})
 	switch {
@@ -613,7 +619,7 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 		return err
 	}
 	denied, err := q.FindDenied(ctx, db.FindDeniedParams{
-		Integration: integ.ID, RuntimeID: rt.ID,
+		Integration: integ.ID, RuntimeID: rt.ID, OriginatingSession: inv.session,
 		DigestVersion: int32(inv.Digest.Version), Digest: inv.Digest.Value, //nolint:gosec // the contract allows only version 1
 		Now: a.now,
 	})
@@ -703,6 +709,10 @@ func (a *attempt) event(typ audit.EventType) audit.Event {
 		if a.inv.delegationID != "" {
 			ev.Data["delegation_id"] = a.inv.delegationID
 			ev.Data["mode"] = "standing"
+			if a.inv.session != nil {
+				ev.Data["mode"] = "interactive"
+				ev.Data["session_ref"] = protected.Hash(*a.inv.session)
+			}
 		}
 	}
 	if a.req != nil {
@@ -841,6 +851,7 @@ func insertParams(a *attempt) db.InsertApprovalRequestParams {
 		scopes = []string{}
 	}
 	return db.InsertApprovalRequestParams{
+		OriginatingSession:  inv.session,
 		ID:                  uuid.Must(uuid.NewV7()),
 		Tenant:              integ.Tenant.Slug,
 		Integration:         integ.ID,

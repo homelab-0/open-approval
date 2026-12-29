@@ -3,6 +3,8 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -13,14 +15,34 @@ import (
 // WorkloadBinding is an administrative limit, independent of the Review
 // Requirements. The Gate observes identities. It never assigns a Person.
 type WorkloadBinding struct {
-	Origin   string     `yaml:"spiffe_id"`
-	ID       string     `yaml:"binding_id"`
-	Revision int64      `yaml:"assignment_revision"`
-	Route    string     `yaml:"route"`
-	Account  string     `yaml:"account"`
-	Actions  []string   `yaml:"actions"`
-	Resource *string    `yaml:"resource"`
-	Ceiling  Permission `yaml:"ceiling"`
+	Interactive *InteractiveBinding `yaml:"interactive" json:",omitempty"`
+	Origin      string              `yaml:"spiffe_id"`
+	ID          string              `yaml:"binding_id"`
+	Revision    int64               `yaml:"assignment_revision"`
+	Route       string              `yaml:"route"`
+	Account     string              `yaml:"account"`
+	Actions     []string            `yaml:"actions"`
+	Resource    *string             `yaml:"resource"`
+	Ceiling     Permission          `yaml:"ceiling"`
+}
+
+// InteractiveBinding pins the independently verified chat application
+// identity of the enrolled Person. A Gate cannot supply or override it.
+type InteractiveBinding struct {
+	Authority string `yaml:"authority"`
+	Issuer    string `yaml:"issuer"`
+	ClientID  string `yaml:"client_id"`
+	Subject   string `yaml:"subject"`
+}
+
+func (b InteractiveBinding) valid() bool {
+	u, err := url.Parse(b.Issuer)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.TrimSpace(b.Subject) == "" || strings.TrimSpace(b.ClientID) == "" {
+		return false
+	}
+	// A loopback issuer supports the disposable OIDC fixture.
+	ip, _ := netip.ParseAddr(u.Hostname())
+	return u.Scheme == "https" || u.Scheme == "http" && ip.IsLoopback()
 }
 
 func exactID(s string) bool {
@@ -30,6 +52,9 @@ func exactID(s string) bool {
 
 func (b WorkloadBinding) valid(gate string) bool {
 	if !exactID(b.Origin) || b.Origin == gate || !idRe.MatchString(b.ID) || b.Revision < 1 || !idRe.MatchString(b.Route) || b.Account == "" || !b.Ceiling.known() || len(b.Actions) == 0 {
+		return false
+	}
+	if x := b.Interactive; x != nil && (!exactID(x.Authority) || x.Authority == gate || x.Authority == b.Origin || !x.valid()) {
 		return false
 	}
 	for _, a := range b.Actions {
@@ -122,5 +147,53 @@ func saveWorkload(ctx context.Context, tx pgx.Tx, rt *Runtime) error {
 	if result.RowsAffected() != 1 {
 		return conflict("cannot restore an older workload assignment")
 	}
+	if b.Interactive != nil {
+		_, err = tx.Exec(ctx, "INSERT INTO interactive_runtimes VALUES($1,$2) ON CONFLICT DO NOTHING", rt.Integration, rt.ID)
+		return err
+	}
+	var interactive bool
+	if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM interactive_runtimes WHERE integration=$1 AND runtime_id=$2)", rt.Integration, rt.ID).Scan(&interactive); err != nil {
+		return err
+	}
+	if interactive {
+		return conflict("an interactive Runtime cannot be downgraded")
+	}
 	return nil
+}
+
+// Check pinned chat identities alongside inbox enrollments without making
+// those subjects inbox login aliases. One issuer/subject has one owner.
+// Multiple Runtimes for the same Person and app must agree on that subject.
+func (t *Tenant) subjectMappings(verified map[subjectKey]personRef) (map[subjectKey]personRef, bool) {
+	links := make(map[subjectKey]personRef)
+	for handle, p := range t.people {
+		links[subjectKey{p.Issuer, p.Subject}] = personRef{t, handle}
+	}
+	type app struct{ handle, issuer, client string }
+	subjects := map[app]string{}
+	for _, runtimes := range t.runtimes {
+		for _, rt := range runtimes {
+			if rt.Workload == nil || rt.Workload.Interactive == nil {
+				continue
+			}
+			b := rt.Workload.Interactive
+			key := subjectKey{b.Issuer, b.Subject}
+			ref := personRef{t, rt.Person}
+			if prev, ok := links[key]; ok && prev != ref {
+				return nil, false
+			}
+			application := app{rt.Person, b.Issuer, b.ClientID}
+			if prev, ok := subjects[application]; ok && prev != b.Subject {
+				return nil, false
+			}
+			links[key] = ref
+			subjects[application] = b.Subject
+		}
+	}
+	for key := range links {
+		if _, taken := verified[key]; taken {
+			return nil, false
+		}
+	}
+	return links, true
 }

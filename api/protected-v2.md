@@ -34,4 +34,10 @@ For a dedicated personal Runtime, set `delegation_id` in both the Route and the 
 
 Consent is part of operation identity. A new Delegation requires new keys and fresh approvals. Losing consent also blocks observation, cancellation, recovery, dispatch and release of protected results. The original Gate can still submit an Outcome. An inbox sign-out has no effect on Standing Delegation.
 
-Shared gateway and interactive evidence remain unsupported. See the [operator guide](../docs/protected-operations.md) and [accepted decision](https://github.com/homelab-0/open-approval/issues/89#issuecomment-8169895678).
+## Interactive Delegation
+
+An interactive binding requires the active `delegation_id`, a `session_id` UUID and the `attempt_id` UUID issued by the authenticated chat backend in `evidence`. Other modes refuse session evidence. The backend creates an Attempt before routing and binds it to the intended operation, including its target request or Authorization. A dispatch or result check gets its own Attempt and uses the original Authorization key. Retry the same logical operation with fresh evidence in the same session. The session forms part of stable authority. Attempt IDs and certificate serial numbers do not.
+
+For every observation the service sends a fresh nonce, the session ID and the Attempt ID directly to `POST /v1/session-checks` on the configured Session Authority over mutual TLS. Session-only checks during review and expiry reconciliation omit the Attempt ID. The authority independently returns the verified identity, status and, for a call, the stored intent digest. The service matches the digest against its own reconstruction. The [wire types](../internal/protected/session.go) and [Go helper](../sessionauthority/authority.go) define the contract. Keep raw sign-in tokens, chat cookies and identity claims out of v2.
+
+See [interactive sessions](../docs/interactive-sessions.md) and the [accepted decision](https://github.com/homelab-0/open-approval/issues/89#issuecomment-8169895678). The dedicated Gate refuses interactive route preflight. Shared gateway confirmation is tracked in [#96](https://github.com/homelab-0/open-approval/issues/96).

@@ -71,7 +71,7 @@ func (q *Queries) GetRequestGrant(ctx context.Context, approvalRequestID uuid.UU
 }
 
 const getTenantRequest = `-- name: GetTenantRequest :one
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session FROM approval_requests
 WHERE id = $1 AND tenant = $2
 `
 
@@ -111,6 +111,7 @@ func (q *Queries) GetTenantRequest(ctx context.Context, arg GetTenantRequestPara
 		&i.PolicyVersion,
 		&i.SuggestedShape,
 		&i.CancelReason,
+		&i.OriginatingSession,
 	)
 	return i, err
 }
@@ -344,7 +345,7 @@ func (q *Queries) ListDecisionsFor(ctx context.Context, ids []uuid.UUID) ([]Deci
 }
 
 const listTenantDecided = `-- name: ListTenantDecided :many
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session FROM approval_requests
 WHERE tenant = $1 AND state IN ('approved', 'denied', 'cancelled') AND decided_at > $2::timestamptz
 ORDER BY decided_at DESC, id
 `
@@ -392,6 +393,7 @@ func (q *Queries) ListTenantDecided(ctx context.Context, arg ListTenantDecidedPa
 			&i.PolicyVersion,
 			&i.SuggestedShape,
 			&i.CancelReason,
+			&i.OriginatingSession,
 		); err != nil {
 			return nil, err
 		}
@@ -404,7 +406,7 @@ func (q *Queries) ListTenantDecided(ctx context.Context, arg ListTenantDecidedPa
 }
 
 const lockIntegrationRequest = `-- name: LockIntegrationRequest :one
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session FROM approval_requests
 WHERE id = $1 AND integration = $2
 FOR UPDATE
 `
@@ -446,12 +448,13 @@ func (q *Queries) LockIntegrationRequest(ctx context.Context, arg LockIntegratio
 		&i.PolicyVersion,
 		&i.SuggestedShape,
 		&i.CancelReason,
+		&i.OriginatingSession,
 	)
 	return i, err
 }
 
 const lockTenantRequest = `-- name: LockTenantRequest :one
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session FROM approval_requests
 WHERE id = $1 AND tenant = $2
 FOR UPDATE
 `
@@ -494,6 +497,7 @@ func (q *Queries) LockTenantRequest(ctx context.Context, arg LockTenantRequestPa
 		&i.PolicyVersion,
 		&i.SuggestedShape,
 		&i.CancelReason,
+		&i.OriginatingSession,
 	)
 	return i, err
 }

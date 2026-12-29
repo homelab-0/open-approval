@@ -48,6 +48,8 @@ workload:
   trustDomain: ""
   # -- Dedicated callers. Each entry needs a namespace, serviceAccount and nonempty podLabels selector. These settings control transport only.
   clients: []
+  # -- Optional outbound Session Authority for interactive v2 calls. Set namespace, serviceAccount and url (HTTPS origin). Only the service receives these settings.
+  sessionAuthority: {}
   # -- Optional Secret containing routes.yaml and downstream credentials. Empty keeps the protected Gate in transport-only mode.
   existingSecret: ""
   # -- Same-namespace protected providers. Set name, port and podLabels for each. Required with workload.existingSecret.

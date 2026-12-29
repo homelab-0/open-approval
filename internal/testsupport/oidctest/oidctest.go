@@ -30,6 +30,7 @@ type Issuer struct {
 	URL          string
 	ClientID     string
 	ClientSecret string
+	additional   map[string]string
 
 	now func() time.Time
 	key *rsa.PrivateKey
@@ -52,6 +53,7 @@ type Issuer struct {
 }
 
 type grant struct {
+	client                                 string
 	subject, nonce, challenge, redirectURI string
 	authTime                               time.Time
 }
@@ -69,6 +71,11 @@ func IgnoringMaxAge() Option { return func(i *Issuer) { i.ignoreAge = true } }
 
 // WithoutAuthTime makes the issuer leave auth_time out of its ID tokens.
 func WithoutAuthTime() Option { return func(i *Issuer) { i.noAuthTime = true } }
+
+// WithApplication adds a second relying party to the disposable issuer.
+func WithApplication(id, secret string) Option {
+	return func(i *Issuer) { i.additional = map[string]string{id: secret} }
+}
 
 // Start runs an issuer whose tokens are dated by now, and stops it when the
 // test ends.
@@ -206,7 +213,7 @@ var loginPage = template.Must(template.New("login").Parse(`<!doctype html>
 func (i *Issuer) loginForm(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch {
-	case q.Get("client_id") != i.ClientID:
+	case q.Get("client_id") != i.ClientID && i.additional[q.Get("client_id")] == "":
 		http.Error(w, "unknown client", http.StatusBadRequest)
 	case q.Get("response_type") != "code":
 		http.Error(w, "response_type must be code", http.StatusBadRequest)
@@ -238,7 +245,7 @@ func (i *Issuer) authorize(w http.ResponseWriter, r *http.Request) {
 		i.firstAuth[f.Get("subject")] = authTime
 	}
 	i.codes[code] = grant{
-		subject: f.Get("subject"), nonce: f.Get("nonce"), challenge: f.Get("code_challenge"), redirectURI: f.Get("redirect_uri"),
+		client: f.Get("client_id"), subject: f.Get("subject"), nonce: f.Get("nonce"), challenge: f.Get("code_challenge"), redirectURI: f.Get("redirect_uri"),
 		authTime: authTime,
 	}
 	i.mu.Unlock()
@@ -265,7 +272,11 @@ func (i *Issuer) SetProfile(subject string, claims map[string]any) {
 
 func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	id, secret, ok := r.BasicAuth()
-	if !ok || id != i.ClientID || subtle.ConstantTimeCompare([]byte(secret), []byte(i.ClientSecret)) != 1 {
+	expected := i.ClientSecret
+	if id != i.ClientID {
+		expected = i.additional[id]
+	}
+	if !ok || expected == "" || subtle.ConstantTimeCompare([]byte(secret), []byte(expected)) != 1 {
 		tokenError(w, http.StatusUnauthorized, "invalid_client")
 		return
 	}
@@ -282,7 +293,7 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	i.mu.Unlock()
 	sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
 	switch {
-	case !found, g.redirectURI != r.PostForm.Get("redirect_uri"),
+	case !found, g.client != id, g.redirectURI != r.PostForm.Get("redirect_uri"),
 		base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge:
 		tokenError(w, http.StatusBadRequest, "invalid_grant")
 		return
@@ -304,7 +315,7 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 		extra["auth_time"] = g.authTime.Unix()
 	}
 	idToken, err := jwt.Signed(signer).Claims(jwt.Claims{
-		Issuer: iss, Subject: g.subject, Audience: jwt.Audience{i.ClientID},
+		Issuer: iss, Subject: g.subject, Audience: jwt.Audience{id},
 		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(time.Hour)),
 	}).Claims(extra).Serialize()
 	if err != nil {

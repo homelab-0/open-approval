@@ -38,6 +38,7 @@ type ApprovalRequest struct {
 	PolicyVersion       *int64
 	SuggestedShape      *string
 	CancelReason        *string
+	OriginatingSession  *uuid.UUID
 }
 
 type AuditEvent struct {
@@ -206,6 +207,11 @@ type IntegrationTenant struct {
 	BoundAt     time.Time
 }
 
+type InteractiveRuntime struct {
+	Integration string
+	RuntimeID   string
+}
+
 type LinkedAccount struct {
 	ID                 uuid.UUID
 	Tenant             string
@@ -216,6 +222,15 @@ type LinkedAccount struct {
 	LinkedAt           time.Time
 	RevokedAt          *time.Time
 	UndeliverableSince *time.Time
+}
+
+type OriginatingSession struct {
+	ID        uuid.UUID
+	Tenant    string
+	Authority string
+	PersonID  uuid.UUID
+	Binding   string
+	EndedAt   *time.Time
 }
 
 type PendingLink struct {
@@ -360,6 +375,7 @@ type StandingDelegation struct {
 	AcceptedAt         *time.Time
 	ExpiresAt          *time.Time
 	State              string
+	Interactive        bool
 }
 
 type WorkloadBinding struct {

@@ -28,16 +28,17 @@ type Invocation struct {
 
 // Evidence describes one observation, never the idempotency identity.
 type Evidence struct {
-	DelegationID string    `json:"delegation_id,omitempty"`
-	Attempt      uuid.UUID `json:"attempt_id"`
-	Origin       string    `json:"origin"`
-	Binding      string    `json:"binding_id"`
-	Revision     int64     `json:"assignment_revision"`
-	Route        string    `json:"route"`
-	Audience     string    `json:"audience"`
-	Verified     time.Time `json:"verified_at"`
-	Expires      time.Time `json:"expires_at"`
-	Digest       string    `json:"digest"`
+	Session      *uuid.UUID `json:"session_id,omitempty"`
+	DelegationID string     `json:"delegation_id,omitempty"`
+	Attempt      uuid.UUID  `json:"attempt_id"`
+	Origin       string     `json:"origin"`
+	Binding      string     `json:"binding_id"`
+	Revision     int64      `json:"assignment_revision"`
+	Route        string     `json:"route"`
+	Audience     string     `json:"audience"`
+	Verified     time.Time  `json:"verified_at"`
+	Expires      time.Time  `json:"expires_at"`
+	Digest       string     `json:"digest"`
 }
 
 type Call struct {

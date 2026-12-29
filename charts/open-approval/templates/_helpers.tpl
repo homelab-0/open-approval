@@ -87,5 +87,12 @@ readinessProbe:
   value: {{ printf "%s%s" $prefix (include "oa.role" (list $root "service")) | quote }}
 - name: OA_WORKLOAD_SERVICE_URL
   value: {{ printf "https://%s:8444" (include "oa.role" (list $root "protected-api")) | quote }}
+{{- else }}
+{{- with $root.Values.workload.sessionAuthority }}
+- name: OA_SESSION_AUTHORITY_ID
+  value: {{ printf "spiffe://%s/ns/%s/sa/%s" $domain .namespace .serviceAccount | quote }}
+- name: OA_SESSION_AUTHORITY_URL
+  value: {{ .url | quote }}
+{{- end }}
 {{- end }}
 {{- end }}

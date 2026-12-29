@@ -246,10 +246,10 @@ func (s *Service) decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 		if state := toRequest(row, now).State; state != StatePending {
 			return refuse(&NotPendingError{State: state, Reason: deref(row.CancelReason)}, "not_pending", "The request is no longer pending: it is "+string(state)+".")
 		}
-		if valid, err := currentConsent(ctx, q, tenant, row, now); err != nil {
+		if valid, err := s.currentConsent(ctx, q, tenant, row, now); err != nil {
 			return err
 		} else if !valid {
-			return refuse(ErrNotEligible, "delegation_ended", "The Standing Delegation is no longer current.")
+			return refuse(ErrNotEligible, "delegation_ended", "The Delegation or Originating Session could not be verified.")
 		}
 		if !tenant.Eligible(policyInvocation(row), reviewer) {
 			return refuse(ErrNotEligible, "not_eligible", "The Person is not an eligible Reviewer under the current Policy.")
@@ -312,7 +312,7 @@ func (s *Service) decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 	if err == nil {
 		return refusal
 	}
-	return err
+	return s.finishSessionCheck(ctx, err, ErrNotEligible)
 }
 
 // approve approves a locked pending request and issues the chosen Grant, its

@@ -164,6 +164,9 @@ func (p *protectedAttempt) recover(ctx context.Context, o operation, op string) 
 	if !matches(g, p.inv) || p.invalidation(g) != "" || due != nil && !p.now.Before(*due) {
 		return protected.Reply{}, ErrNotPermitted
 	}
+	if err := p.currentReview(ctx, p.q, g); err != nil {
+		return protected.Reply{}, err
+	}
 	switch op {
 	case "dispatch":
 		if o.dispatched != nil || reported {

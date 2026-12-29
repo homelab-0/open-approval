@@ -46,7 +46,7 @@ const cancelRuntimeRequests = `-- name: CancelRuntimeRequests :many
 UPDATE approval_requests SET state='cancelled', cancel_reason = $1::text, decided_at = $2::timestamptz
 WHERE integration = $3 AND runtime_id = $4 AND state='pending'
   AND NOT (action_id=ANY($5::text[]) AND effective_permission=ANY($6::text[]))
-RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason
+RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session
 `
 
 type CancelRuntimeRequestsParams struct {
@@ -102,6 +102,7 @@ func (q *Queries) CancelRuntimeRequests(ctx context.Context, arg CancelRuntimeRe
 			&i.PolicyVersion,
 			&i.SuggestedShape,
 			&i.CancelReason,
+			&i.OriginatingSession,
 		); err != nil {
 			return nil, err
 		}
@@ -146,7 +147,10 @@ const currentConsent = `-- name: CurrentConsent :one
 SELECT EXISTS (
     SELECT FROM protected_requests p JOIN standing_delegations d ON d.id=p.delegation_id
     JOIN workload_bindings w USING (integration,runtime_id)
-    WHERE p.request_id = $1 AND d.state='active' AND d.expires_at > $2::timestamptz
+    JOIN approval_requests r ON r.id=p.request_id
+    LEFT JOIN originating_sessions s ON s.id=r.originating_session
+    WHERE d.interactive=(r.originating_session IS NOT NULL) AND s.ended_at IS NULL
+      AND p.request_id = $1 AND d.state='active' AND d.expires_at > $2::timestamptz
       AND NOT w.disabled AND w.review_due > $2 AND d.assignment_revision=w.assignment_revision
 )::boolean
 `

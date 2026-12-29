@@ -57,6 +57,7 @@ func (s *Service) Sweep(ctx context.Context, policies *policy.Set) error {
 			return err
 		}))
 	}
+	errs = append(errs, s.sweepSessions(ctx, policies, now))
 	return errors.Join(errs...)
 }
 

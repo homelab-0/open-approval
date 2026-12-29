@@ -1,12 +1,12 @@
 # Run a dedicated Runtime through the protected MCP Gate
 
-This development build supports one dedicated workload per Runtime and one fixed provider connection per binding. A named Reviewer must still approve the action. **Automation represents nobody.** A personal Runtime requires administrative authorization and the enrolled Person’s [Standing Delegation](https://github.com/homelab-0/open-approval/issues/86#issuecomment-8164782732). Interactive sessions and shared gateways remain disabled.
+This development build supports one dedicated workload per Runtime and one fixed provider connection per binding. A named Reviewer must still approve the action. **Automation represents nobody.** A personal Runtime requires administrative authorization and the enrolled Person’s [Standing Delegation](https://github.com/homelab-0/open-approval/issues/86#issuecomment-8164782732). The [interactive service API](interactive-sessions.md) requires a separate Session Authority. The dedicated Gate cannot use that mode or a shared gateway.
 
 Use a disposable environment and synthetic data. The [Kubernetes acceptance proof](dedicated-proof.md) and signed release checks are separate.
 
 ## Before activation
 
-1. Use separate migration and service logins. The service needs a non-owner role subject to [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html). Apply migration 00018 and upgrade the service replicas and Gates. Protected rows require a service binary that declares support for both v2 and consent. Keep credential traffic on separate Integrations.
+1. Use separate migration and service logins. The service needs a non-owner role subject to [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html). Apply migrations through 00019 and upgrade the service replicas and Gates. Protected rows require a service binary that declares support for both v2 and consent. Keep credential traffic on separate Integrations.
 2. Verify [both SPIFFE connections](workload-identity.md) and the real image and ServiceAccount selectors. Keep the provider credential only on the protected Gate. Restrict provider access to that Gate. Block equivalent paths through credential Gates, alternate tools and direct provider access. Check additive network policies.
 3. Drain older replicas and withdraw their access before activating protected Policy. Settle existing writes first. Keep the old Gate identity reachable for any outstanding protected Outcome reports.
 4. Review the new Policy and take a database backup. **Loading a protected Integration permanently raises its minimum to v2 and workload trust.** Use a new Integration ID for an isolated trial. Merely enabling the SPIFFE listeners does not activate a route.

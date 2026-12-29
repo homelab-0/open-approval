@@ -58,6 +58,23 @@ protected="$workload,networkPolicy.enabled=true,image.digest=$digest"
 for mode in true false; do
   helm template approval "$chart" -n approvals --set "$protected,$caller,gate.enabled=$mode" | kubeconform -strict -summary
 done
+# Only the service can query the independently authenticated chat backend.
+sa=workload.sessionAuthority
+chat="$sa.namespace=chat,$sa.serviceAccount=sessions,$sa.url=https://sessions.chat.svc:8443"
+rendered=$(helm template approval "$chart" -n approvals --set "$protected,$caller,$chat,gate.enabled=true")
+test "$(grep -Fc 'name: OA_SESSION_AUTHORITY_' <<<"$rendered")" = 2
+grep -Fq 'spiffe://example.org/ns/chat/sa/sessions' <<<"$rendered"
+grep -Fq 'https://sessions.chat.svc:8443' <<<"$rendered"
+kubeconform -strict -summary <<<"$rendered"
+for bad in "$chat" "$protected,$caller,$sa.namespace=chat" \
+  "$protected,$caller,$chat,$sa.url=http://chat.example.org" \
+  "$protected,$caller,$chat,$sa.namespace=agents,$sa.serviceAccount=research" \
+  "$protected,$caller,$chat,$sa.namespace=approvals,$sa.serviceAccount=oa-approval-protected-gate"; do
+  if helm template approval "$chart" -n approvals --set "$bad" >/dev/null 2>&1; then
+    echo "Invalid Session Authority configuration rendered" >&2
+    exit 1
+  fi
+done
 long=$(printf 'a%.0s' {1..53})
 helm template "$long" "$chart" --set "$protected,$caller" | kubeconform -strict -summary
 # An upgrade must preserve the existing metrics Service, even at Helm's length limit.

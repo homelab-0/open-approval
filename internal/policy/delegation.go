@@ -197,12 +197,12 @@ func (t *Tenant) applyAssignment(ctx context.Context, tx pgx.Tx, a Agent, ch Ass
 		if !active {
 			return ErrAssignment
 		}
-		d = &db.StandingDelegation{ID: uuid.New(), Tenant: t.Slug, Integration: a.Integration, RuntimeID: a.ID, PersonID: owner, Administrator: actor,
+		d = &db.StandingDelegation{ID: uuid.New(), Tenant: t.Slug, Integration: a.Integration, RuntimeID: a.ID, PersonID: owner, Administrator: actor, Interactive: a.Workload.Interactive != nil,
 			AssignmentRevision: a.Workload.Revision, BindingID: a.Workload.ID, Actions: ch.Actions, Ceiling: string(ch.Ceiling), Days: int32(ch.Days), ProposedAt: now, State: "proposed"}
 		base.Type = audit.AssignmentAuthorized
 		_, err = tx.Exec(ctx, `INSERT INTO standing_delegations(id,tenant,integration,runtime_id,assignment_revision,binding_id,
-   person_id,administrator,actions,ceiling,days,proposed_at,state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'proposed')`,
-			d.ID, t.Slug, a.Integration, a.ID, d.AssignmentRevision, d.BindingID, owner, actor, d.Actions, d.Ceiling, d.Days, now)
+   person_id,administrator,actions,ceiling,days,proposed_at,state,interactive) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'proposed',$13)`,
+			d.ID, t.Slug, a.Integration, a.ID, d.AssignmentRevision, d.BindingID, owner, actor, d.Actions, d.Ceiling, d.Days, now, d.Interactive)
 	case "accept", "decline", "withdraw":
 		if d == nil || d.ID != ch.Reference || d.AssignmentRevision != a.Workload.Revision || d.BindingID != a.Workload.ID {
 			return ErrAssignment
@@ -294,6 +294,9 @@ func describeDelegation(e *audit.Event, d *db.StandingDelegation) {
 	}
 	e.Data["delegation_id"] = d.ID.String()
 	e.Data["mode"] = "standing"
+	if d.Interactive {
+		e.Data["mode"] = "interactive"
+	}
 	e.Data["binding_id"] = d.BindingID
 	e.Data["assignment_revision"] = strconv.FormatInt(d.AssignmentRevision, 10)
 	e.Data["person_id"] = d.PersonID.String()

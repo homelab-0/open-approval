@@ -164,6 +164,19 @@
           "maxLength": 253,
           "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
         },
+        "sessionAuthority": {
+          "type": "object",
+          "additionalProperties": false,
+          "oneOf": [
+            {"maxProperties": 0},
+            {"required": ["namespace", "serviceAccount", "url"]}
+          ],
+          "properties": {
+            "namespace": {"$ref": "#/properties/workload/properties/clients/items/properties/namespace"},
+            "serviceAccount": {"$ref": "#/properties/workload/properties/clients/items/properties/serviceAccount"},
+            "url": {"type": "string", "pattern": "^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?/?$"}
+          }
+        },
         "clients": {
           "type": "array",
           "items": {

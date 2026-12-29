@@ -143,7 +143,8 @@ func (s *Service) Recheck(ctx context.Context, tenant *policy.Tenant) error {
 	}
 	var errs []error
 	for _, p := range pending {
-		errs = append(errs, s.inTx(ctx, func(q *db.Queries) error { return s.recheck(ctx, q, tenant, p.ID) }))
+		err := s.inTx(ctx, func(q *db.Queries) error { return s.recheck(ctx, q, tenant, p.ID) })
+		errs = append(errs, s.finishSessionCheck(ctx, err, nil))
 	}
 	return errors.Join(errs...)
 }
@@ -173,7 +174,7 @@ func (s *Service) recheck(ctx context.Context, q *db.Queries, tenant *policy.Ten
 	if active, err := tenant.RuntimeAvailable(ctx, q, row.Integration, row.RuntimeID); err != nil || !active {
 		return err
 	}
-	if valid, err := currentConsent(ctx, q, tenant, row, now); err != nil || !valid {
+	if valid, err := s.currentConsent(ctx, q, tenant, row, now); err != nil || !valid {
 		return err
 	}
 	decisions, err := q.ListDecisions(ctx, id)

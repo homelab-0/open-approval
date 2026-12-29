@@ -27,6 +27,9 @@
 {{- if ne (len $secrets) (len (uniq $secrets)) }}
 {{- fail "Use distinct Secrets for the service, database owner, Policy and Gate" }}
 {{- end }}
+{{- if and .Values.workload.sessionAuthority (not .Values.workload.enabled) }}
+{{- fail "A Session Authority requires workload.enabled" }}
+{{- end }}
 {{- if .Values.workload.enabled }}
 {{- if not (and .Values.image.digest .Values.networkPolicy.enabled .Values.workload.trustDomain .Values.workload.clients) }}
 {{- fail "workload.enabled requires image.digest, networkPolicy.enabled, workload.trustDomain and at least one workload.clients entry" }}
@@ -34,6 +37,13 @@
 {{- $seen := dict }}
 {{- range $role := list "service" "gate" "protected-gate" }}
 {{- $_ := set $seen (printf "%s/%s" $.Release.Namespace (include "oa.role" (list $ $role))) true }}
+{{- end }}
+{{- with .Values.workload.sessionAuthority }}
+{{- $identity := printf "%s/%s" .namespace .serviceAccount }}
+{{- if hasKey $seen $identity }}
+{{- fail "The Session Authority must use a separate ServiceAccount" }}
+{{- end }}
+{{- $_ := set $seen $identity true }}
 {{- end }}
 {{- range .Values.workload.clients }}
 {{- $identity := printf "%s/%s" .namespace .serviceAccount }}

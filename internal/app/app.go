@@ -51,6 +51,7 @@ type Options struct {
 
 // Server is a running open-approval service.
 type Server struct {
+	sessions  *approval.SessionAuthority
 	identity  *workload.SPIFFE
 	log       *slog.Logger
 	pool      *pgxpool.Pool
@@ -92,6 +93,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	}
 	poolCfg.ConnConfig.RuntimeParams["open_approval.api_version"] = "2"
 	poolCfg.ConnConfig.RuntimeParams["open_approval.delegations"] = "1"
+	poolCfg.ConnConfig.RuntimeParams["open_approval.interactive"] = "1"
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
@@ -111,7 +113,22 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		}
 	}()
 
-	svc := approval.New(pool, opts.Clock, approval.Options{MaxPendingPerRuntime: cfg.MaxPendingPerRuntime, ClaimWindow: cfg.ClaimWindow})
+	jobs, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
+	s.stopJobs = stopJobs
+	if cfg.Workload != nil {
+		s.identity, err = openIdentity(jobs, cfg.Workload)
+		if err != nil {
+			return nil, fmt.Errorf("workload identity: %w", err)
+		}
+
+		if cfg.Workload.SessionID != "" {
+			s.sessions, err = approval.NewSessionAuthority(s.identity, cfg.Workload.SessionID, cfg.Workload.SessionURL)
+			if err != nil {
+				return nil, fmt.Errorf("session authority: %w", err)
+			}
+		}
+	}
+	svc := approval.New(pool, opts.Clock, approval.Options{Sessions: s.sessions, MaxPendingPerRuntime: cfg.MaxPendingPerRuntime, ClaimWindow: cfg.ClaimWindow})
 	policies, err := policy.NewLive(ctx, initial, policy.LiveOptions{
 		ClientID: cfg.OIDC.ClientID, SessionIdle: cfg.Sessions.IdleTimeout,
 		Dir: cfg.PolicyDir, DeploymentIssuer: cfg.OIDC.Issuer, Pool: pool, Clock: opts.Clock, Log: log,
@@ -125,8 +142,6 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("policy versions: %w", err)
 	}
-	jobs, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
-	s.stopJobs = stopJobs
 	s.jobs.Go(func() { policies.Run(jobs, cfg.PolicyReloadInterval) })
 	s.jobs.Go(func() {
 		every(jobs, cfg.SweepInterval, func() {
@@ -206,10 +221,6 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		{name: "metrics", addr: cfg.MetricsAddr, h: ops},
 	}
 	if cfg.Workload != nil {
-		s.identity, err = openIdentity(jobs, cfg.Workload)
-		if err != nil {
-			return nil, fmt.Errorf("workload identity: %w", err)
-		}
 		workloadProbes(ops, func(context.Context) bool { return s.identity.Ready() }, func(ctx context.Context) bool {
 			if !s.identity.Ready() {
 				return false
@@ -274,6 +285,9 @@ func (s *Server) close() {
 func (s *Server) stopBackground() {
 	if s.stopJobs != nil {
 		s.stopJobs()
+	}
+	if s.sessions != nil {
+		s.sessions.Close()
 	}
 	if s.identity != nil {
 		s.identity.Close()

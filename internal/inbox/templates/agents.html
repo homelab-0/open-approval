@@ -43,8 +43,8 @@
   {{if .Available}}
   {{with .Active}}
   <div class="card-b stack">
-    <h3>Standing Delegation</h3>
-    <p>Expires {{template "when" .ExpiresAt}}. Signing out does not end this access.</p>
+    <h3>{{if .Interactive}}Interactive{{else}}Standing{{end}} Delegation</h3>
+    <p>Expires {{template "when" .ExpiresAt}}. {{if .Interactive}}Each chat session needs live verification. Ending it ends access for that session.{{else}}Signing out does not end this access.{{end}}</p>
     <div>{{range .Actions}}<code>{{.}}</code> {{end}}{{template "permission" .Ceiling}}</div>
     <p class="small muted">Delegation ID <span class="mono" id="active-{{$id}}">{{.ID}}</span></p>
     <details><summary>Narrow access</summary>
@@ -63,8 +63,8 @@
   {{end}}
   {{with .Proposal}}
   <div id="proposal-{{$id}}" class="card-b stack">
-    <h3>Proposed Standing Delegation · {{.Days}} day{{if ne .Days 1}}s{{end}}</h3>
-    <p>Allow <b>{{$a.ID}}</b> to request these actions for <b dir="auto">{{if $a.Owner}}you{{else}}{{$a.Person}}{{end}}</b> on {{$a.Workload.Route}} · {{$a.Workload.Account}}, even while signed out.</p>
+    <h3>Proposed {{if .Interactive}}Interactive{{else}}Standing{{end}} Delegation · {{.Days}} day{{if ne .Days 1}}s{{end}}</h3>
+    <p>Allow <b>{{$a.ID}}</b> to request these actions for <b dir="auto">{{if $a.Owner}}you{{else}}{{$a.Person}}{{end}}</b> on {{$a.Workload.Route}} · {{$a.Workload.Account}}{{if .Interactive}} only during verified chat sessions. Each session has its own approvals.{{else}}, even while signed out.{{end}}</p>
     <div class="mono">{{$a.Workload.Origin}}</div>
     <p class="small muted">The Gate checks this SPIFFE ID on each call. Accepting permits requests only.</p>
     <div>{{range .Actions}}<code>{{.}}</code> {{end}}{{template "permission" .Ceiling}}</div>
@@ -82,7 +82,7 @@
   <div class="card-b stack">
   {{if and .Owner $.Limits.SeparateAdministrator}}<p>Another administrator must propose your assignment.</p>
   {{else}}
-    <h3>{{if .Active}}Request new consent{{else}}Propose Standing Delegation{{end}}</h3>
+    <h3>{{if .Active}}Request new consent{{else}}Propose {{if .Workload.Interactive}}Interactive{{else}}Standing{{end}} Delegation{{end}}</h3>
     <form id="propose-{{$id}}" method="post" action="{{$path}}/propose" class="scope">
       {{template "assignment" .}}
       <fieldset><legend>Actions</legend>{{range .Workload.Actions}}<label><input type="checkbox" name="action" value="{{.}}"> {{.}}</label>{{end}}</fieldset>

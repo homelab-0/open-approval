@@ -53,6 +53,9 @@ WHERE a.integration = @integration AND a.runtime_id = @runtime_id
 SELECT EXISTS (
     SELECT FROM protected_requests p JOIN standing_delegations d ON d.id=p.delegation_id
     JOIN workload_bindings w USING (integration,runtime_id)
-    WHERE p.request_id = @request_id AND d.state='active' AND d.expires_at > @now::timestamptz
+    JOIN approval_requests r ON r.id=p.request_id
+    LEFT JOIN originating_sessions s ON s.id=r.originating_session
+    WHERE d.interactive=(r.originating_session IS NOT NULL) AND s.ended_at IS NULL
+      AND p.request_id = @request_id AND d.state='active' AND d.expires_at > @now::timestamptz
       AND NOT w.disabled AND w.review_due > @now AND d.assignment_revision=w.assignment_revision
 )::boolean;
