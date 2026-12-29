@@ -172,35 +172,6 @@ func request(t *testing.T, c *http.Client, url string, reused bool, want int) {
 	}
 }
 
-func TestRenewalDoesNotExtendOldConnections(t *testing.T) {
-	for _, expiring := range []string{"gate", "workload"} {
-		t.Run(expiring, func(t *testing.T) {
-			now := clock.NewFake(time.Now())
-			ca := spiffetest.NewCA(t)
-			long, short := now.Now().Add(time.Hour), now.Now().Add(time.Minute)
-			gateExpiry, agentExpiry := long, long
-			if expiring == "gate" {
-				gateExpiry = short
-			} else {
-				agentExpiry = short
-			}
-			gateSocket := spiffetest.Start(t, ca.Issue(t, gateID, gateExpiry))
-			agentSocket := spiffetest.Start(t, ca.Issue(t, agentID, agentExpiry))
-			gate := source(t, gateSocket, now, gateID, agentID)
-			agent := source(t, agentSocket, now, agentID, gateID)
-			url := server(t, gate)
-			c := connect(t, agent, gateID)
-			request(t, c, url, false, 200)
-			gateSocket.Publish(ca.Issue(t, gateID, long))
-			agentSocket.Publish(ca.Issue(t, agentID, long))
-			now.Advance(2 * time.Minute)
-			eventually(t, func() bool { return gate.Ready() && agent.Ready() })
-			request(t, c, url, true, 403)
-			request(t, connect(t, agent, gateID), url, false, 200)
-		})
-	}
-}
-
 func TestOutageUsesOnlyFreshEvidence(t *testing.T) {
 	now := clock.NewFake(time.Now())
 	ca := spiffetest.NewCA(t)

@@ -22,6 +22,8 @@ Use direct internal connections or TLS passthrough. A terminating proxy becomes 
 
 For a client without native SPIFFE support, [ADR-0011](adr/0011-native-workload-verification.md) permits a tightly constrained sidecar for a single dedicated workload. Record the pod as the identity boundary. This exception never covers shared gateways. The [outbound sidecar for Open Connector](shared-gateway.md#connect-the-gateway) establishes only the gateway identity. Each originating Runtime must still authenticate independently.
 
+Configure a dedicated sidecar to negotiate TLS 1.3 upstream and send only the [accepted transport headers](../internal/workload/verify.go). For example, check Envoy's `tls_maximum_protocol_version` and remove generated forwarding and proxy headers such as `X-Forwarded-Proto` and `X-Envoy-*` on this hop. Verify the actual outgoing request against the Gate. Retry the authenticated health check with bounded backoff while waiting for initial identity issuance.
+
 ## Configure the listeners
 
 Use the [Helm chart from this checkout](../charts/open-approval/README.md#test-protected-listeners) for an isolated test. It derives the service and Gate settings below from the namespace, release name, trust domain and dedicated clients. The `approval` release in `approvals` uses container names `open-approval` and `protected-gate`. The separate compatibility Gate must receive neither a socket nor an identity.
@@ -68,6 +70,8 @@ The dedicated client must present its own X.509-SVID and verify the Gate's exact
 Unknown peers and clients without certificates cannot complete mutual TLS. Conflicting credentials or forwarded identity headers on a valid connection return 403. Each incoming request rechecks the two certificates used for its handshake against the current trust bundles. TLS session resumption is disabled.
 
 The adapter watches the Workload API and reopens a quiet stream after 150 seconds to obtain a fresh snapshot. A transport interruption can use the last valid snapshot for up to five minutes **from receipt**, bounded by certificate validity. Invalid identity updates and trust withdrawal take effect on observation. A renewed certificate for the same ID can establish a new connection. It cannot extend the expired certificate on an existing connection.
+
+For pooled HTTP/1.1 clients, a request in the last ten seconds of either certificate chain's lifetime signals `Connection: close`. The next call opens a new authenticated connection. If a connection is idle across expiry, the first expired request receives 403 and the connection closes. Renew both endpoints independently. Never replay an operation automatically on a refusal. A temporary loss of trust also blocks requests, but the connection can recover if trust returns while the original certificates are still valid.
 
 ## Repeat the checks
 

@@ -4,14 +4,18 @@ package workload
 
 import (
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"time"
 )
+
+var errExpired = errors.New("expired workload connection")
 
 // Peer is the transport observation. Runtime bindings belong to the service.
 type Peer struct {
 	ID         string
 	ValidUntil time.Time
+	retire     bool
 }
 
 // Verifier authenticates both sides at connection establishment and checks
@@ -28,6 +32,9 @@ type Verifier interface {
 func Require(v Verifier, next func(http.ResponseWriter, *http.Request, Peer)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, err := v.VerifyPeer(r.TLS)
+		if p.retire || errors.Is(err, errExpired) {
+			w.Header().Set("Connection", "close")
+		}
 		if err != nil || !transportHeaders(r) {
 			http.Error(w, "workload authentication required", http.StatusForbidden)
 			return

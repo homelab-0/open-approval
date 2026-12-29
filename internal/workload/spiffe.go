@@ -182,7 +182,31 @@ func (s *SPIFFE) ClientTLS(expected string) (*tls.Config, error) {
 }
 
 func (s *SPIFFE) VerifyPeer(state *tls.ConnectionState) (Peer, error) {
-	return s.verify(state, s.peers)
+	peer, err := s.verify(state, s.peers)
+	if err != nil && expiredHandshake(state, s.source.clock.Now()) {
+		return Peer{}, errExpired
+	}
+	return peer, err
+}
+
+// A missing snapshot or withdrawn trust can recover on the same connection.
+// Expired handshake certificates cannot. Inspect them even if verification
+// stopped before reaching the chain checks.
+func expiredHandshake(state *tls.ConnectionState, now time.Time) bool {
+	if state == nil {
+		return false
+	}
+	for _, cert := range state.PeerCertificates {
+		if !now.Before(cert.NotAfter) {
+			return true
+		}
+	}
+	for _, raw := range state.LocalCertificate {
+		if cert, err := x509.ParseCertificate(raw); err == nil && !now.Before(cert.NotAfter) {
+			return true
+		}
+	}
+	return false
 }
 
 // VerifyServer rechecks an outgoing connection after reading the response.
@@ -215,9 +239,16 @@ func (s *SPIFFE) verify(state *tls.ConnectionState, peers []spiffeid.ID) (Peer, 
 	if err != nil || tlsconfig.AuthorizeOneOf(peers...)(id, chains) != nil {
 		return Peer{}, errUnverified
 	}
+	// Ask active HTTP pools to reconnect while both chains are still valid.
+	// Never extend validity or interrupt an in-flight operation.
+	retireAt := s.source.clock.Now().Add(10 * time.Second)
+	retire := false
 	until := c.until
 	for _, chain := range [][]*x509.Certificate{localChains[0], chains[0]} {
 		for _, cert := range chain {
+			if !retireAt.Before(cert.NotAfter) {
+				retire = true
+			}
 			if cert.NotAfter.Before(until) {
 				until = cert.NotAfter
 			}
@@ -226,5 +257,5 @@ func (s *SPIFFE) verify(state *tls.ConnectionState, peers []spiffeid.ID) (Peer, 
 	if !s.source.clock.Now().Before(until) {
 		return Peer{}, errUnverified
 	}
-	return Peer{ID: id.String(), ValidUntil: until}, nil
+	return Peer{ID: id.String(), ValidUntil: until, retire: retire}, nil
 }
