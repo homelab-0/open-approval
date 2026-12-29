@@ -4,7 +4,7 @@ Use this opt-in development path when several interactive Runtimes use one Tool 
 
 ## Run the proof
 
-Use the [dedicated proof prerequisites](dedicated-proof.md). Start from a clean checkout with Docker running. These commands build a local image and chart, then create and remove two separate kind clusters. Both use the hardened SPIRE chart 0.31.2 with SPIRE 1.16.1.
+Use the [dedicated proof prerequisites](dedicated-proof.md). Start from a clean checkout with Docker running. These commands build a local image and chart and run three separate kind clusters. The dedicated proof checks SPIRE 1.16.1 and 1.17.0. The shared proof uses 1.16.1. All three use hardened SPIRE chart 0.31.2.
 
 ```sh
 set -e

@@ -6,14 +6,17 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
@@ -42,6 +45,10 @@ func main() {
 		}
 	}
 	mode := os.Args[1]
+	if mode == "pool" {
+		pooledHealth()
+		return
+	}
 	noIdentity := mode == "unregistered" || mode == "copied"
 	if mode == "network" {
 		for _, target := range os.Args[2:] {
@@ -163,6 +170,11 @@ func main() {
 	}
 	msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":%q,"method":"tools/call","params":{"name":%q,"arguments":{"id":%q}}}`, os.Args[2], tool, contact)
 	code, body := send("POST", endpoint, msg)
+	if mode == "transport" {
+		require(code == 503 && body == "protected operations unavailable\n", "expected transport-only listener")
+		fmt.Println("disabled")
+		return
+	}
 	if mode == "outage" {
 		require(code == 503 && body == "authorization unavailable\n", "missing explicit service outage")
 		fmt.Println("unavailable")
@@ -217,4 +229,60 @@ func main() {
 
 func sensitive(s string) bool {
 	return strings.Contains(s, "/requests/") || strings.Contains(s, "request_id") || strings.Contains(s, "authorization_id") || strings.Contains(s, "synthetic-contact")
+}
+
+// Observe the certificates actually presented by one pool during review.
+// Reading newer SVIDs from the socket alone cannot prove reconnection.
+func pooledHealth() {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	source, err := workloadapi.NewX509Source(ctx)
+	require(err == nil, "missing rotation source")
+	defer source.Close()
+	cfg := tlsconfig.MTLSClientConfig(source, source, tlsconfig.AuthorizeID(spiffeid.RequireFromString(gateID)))
+	cfg.MinVersion = tls.VersionTLS13
+	client := &http.Client{
+		Transport:     &http.Transport{TLSClientConfig: cfg, MaxConnsPerHost: 1},
+		Timeout:       12 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	defer client.CloseIdleConnections()
+	var first, last time.Time
+	var renewals, closes int
+	var reused atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		if info.Reused {
+			reused.Store(true)
+		}
+	}}
+	ctx = httptrace.WithClientTrace(ctx, trace)
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+gateService+"/healthz", nil)
+		require(err == nil, "pool request")
+		res, err := client.Do(req)
+		require(err == nil, "pooled health exchange failed")
+		n, err := io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		require(err == nil && n == 0 && res.StatusCode == 204, "pooled client lost access during renewal")
+		require(res.TLS != nil && !res.TLS.DidResume && len(res.TLS.LocalCertificate) > 0, "missing client certificate")
+		cert, err := x509.ParseCertificate(res.TLS.LocalCertificate[0])
+		require(err == nil && time.Now().Before(cert.NotAfter), "invalid client certificate")
+		id, err := x509svid.IDFromCert(cert)
+		require(err == nil && id.String() == "spiffe://example.org/ns/agents/sa/research", "wrong pool identity")
+		if last.IsZero() {
+			first = cert.NotAfter
+		} else if cert.NotAfter.After(last) {
+			renewals++
+		}
+		require(!cert.NotAfter.Before(last), "pooled client regressed to an older certificate")
+		last = cert.NotAfter
+		if res.Close {
+			closes++
+		}
+		if renewals >= 2 && closes >= 2 && reused.Load() && time.Now().After(first) {
+			fmt.Println("renewed-twice")
+			return
+		}
+		time.Sleep(2 * time.Second)
+	}
 }

@@ -22,13 +22,13 @@ Use direct internal connections or TLS passthrough. A terminating proxy becomes 
 
 For a client without native SPIFFE support, [ADR-0011](adr/0011-native-workload-verification.md) permits a tightly constrained sidecar for a single dedicated workload. Record the pod as the identity boundary. This exception never covers shared gateways. The [outbound sidecar for Open Connector](shared-gateway.md#connect-the-gateway) establishes only the gateway identity. Each originating Runtime must still authenticate independently.
 
-Configure a dedicated sidecar to negotiate TLS 1.3 upstream and send only the [accepted transport headers](../internal/workload/verify.go). For example, check Envoy's `tls_maximum_protocol_version` and remove generated forwarding and proxy headers such as `X-Forwarded-Proto` and `X-Envoy-*` on this hop. Verify the actual outgoing request against the Gate. Retry the authenticated health check with bounded backoff while waiting for initial identity issuance.
+Configure a dedicated sidecar to negotiate TLS 1.3 upstream and send only the [accepted transport headers](../internal/workload/verify.go). For Envoy, explicitly allow `TLSv1_3` in `tls_maximum_protocol_version`. The client defaults differ between [Envoy 1.33](https://www.envoyproxy.io/docs/envoy/v1.33.0/api-v3/extensions/transport_sockets/tls/v3/common.proto) and [newer builds](https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/transport_sockets/tls/v3/common.proto). Remove generated forwarding and proxy headers such as `X-Forwarded-Proto` and `X-Envoy-*` on this hop. Verify the actual outgoing request against the Gate. Retry the authenticated health check with bounded backoff while waiting for initial identity issuance.
 
 ## Configure the listeners
 
 Use the [Helm chart from this checkout](../charts/open-approval/README.md#test-protected-listeners) for an isolated test. It derives the service and Gate settings below from the namespace, release name, trust domain and dedicated clients. The `approval` release in `approvals` uses container names `open-approval` and `protected-gate`. The separate compatibility Gate must receive neither a socket nor an identity.
 
-The chart does not provision SPIRE. Check the exact digest reported by the kubelet before registering each container. An image index, its platform manifest and a local archive import may have different digests. Preserve verified artifact provenance when resolving these references. If the digest differs, correct the import or registration before retrying. Keep the digest selector in place.
+The chart does not provision SPIRE. Check the image selector reported by the workload attestor before registering each container. The disposable proof uses `k8s:container-image:<repository>@sha256:<digest>` with no tag. An image index, its platform manifest and a local archive import may have different digests. Preserve verified artifact provenance when resolving these references. If the digest differs, correct the import or registration before retrying. Keep the digest selector in place.
 
 ### Direct process settings
 

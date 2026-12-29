@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-usage() { echo "usage: verify local|candidate|public [dedicated|shared|recovery|compatibility]" >&2; exit 2; }
-[[ $# -ge 1 && $# -le 2 ]] || usage
+usage() { echo "usage: verify local|candidate|public [dedicated [1.16.1|1.17.0]|shared|recovery|compatibility]" >&2; exit 2; }
+[[ $# -ge 1 && $# -le 3 ]] || usage
 case "$1" in local|candidate|public) ;; *) usage;; esac
 if (( $# == 1 )); then
-  # All four results are required in independent clusters. A compatibility
+  # All results are required in independent clusters. A compatibility
   # control can never satisfy the protected workload proof.
   "$0" "$1" dedicated
   "$0" "$1" shared
@@ -13,6 +13,23 @@ if (( $# == 1 )); then
   exec "$0" "$1" compatibility
 fi
 case "$2" in dedicated|shared|recovery|compatibility) suite="$2";; *) usage;; esac
+if [[ $suite == dedicated && $# == 2 ]]; then
+  reports=$(mktemp -d)
+  trap 'rm -r -- "$reports"' EXIT
+  for version in 1.16.1 1.17.0; do
+    OA_DEDICATED_REPORT="$reports/$version" "$0" "$1" dedicated "$version"
+  done
+  if [[ -n ${OA_DEDICATED_REPORT:-} ]]; then
+    cat "$reports/1.16.1" "$reports/1.17.0" > "$OA_DEDICATED_REPORT"
+  fi
+  exit 0
+fi
+if (( $# == 3 )); then
+  [[ $suite == dedicated && ( $3 == 1.16.1 || $3 == 1.17.0 ) ]] || usage
+fi
+export OA_SPIRE_VERSION="${3:-1.16.1}"
+suite_version=""
+if [[ $suite == dedicated ]]; then suite_version=" SPIRE $OA_SPIRE_VERSION"; fi
 export MODE="$1" PYTHONDONTWRITEBYTECODE=1
 if [[ $MODE == local ]]; then
   unset OA_IMAGE
@@ -38,7 +55,7 @@ cleanup() {
   rm -r -- "$work"
   if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
     if ((status)); then result=failed; else result=passed; fi
-    echo "Kubernetes $suite $MODE $OA_VERSION $result (${OA_IMAGE:-no image})" >> "$GITHUB_STEP_SUMMARY"
+    echo "Kubernetes $suite${suite_version} $MODE $OA_VERSION $result (${OA_IMAGE:-no image})" >> "$GITHUB_STEP_SUMMARY"
   fi
 }
 trap cleanup EXIT
@@ -97,7 +114,7 @@ if [[ $suite == dedicated || $suite == recovery ]]; then
   fi
   go test -mod=readonly -tags dedicated -count=1 -timeout 15m -v -run '^TestDedicated$' . | tee "$work/tests"
   grep -q '^--- PASS: TestDedicated ' "$work/tests"
-  grep -qx 'PASS dedicated SPIRE 1.16.1 requests=1 consumed=1 calls=1' "$work/dedicated-passed"
+  grep -Fxq "PASS dedicated SPIRE $OA_SPIRE_VERSION requests=1 consumed=1 calls=1" "$work/dedicated-passed"
   if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
     sed 's/^/    /' "$work/dedicated-passed" >> "$GITHUB_STEP_SUMMARY"
   fi

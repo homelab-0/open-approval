@@ -153,12 +153,10 @@ func TestDedicated(t *testing.T) {
 	}
 	first := expiry(t)
 	deny("pending", request)
-	for end := time.Now().Add(100 * time.Second); expiry(t) <= first; {
-		if time.Now().After(end) {
-			t.Fatal("no rotation during review")
-		}
-		time.Sleep(2 * time.Second)
+	if probe(t, "research", "pool", "") != "renewed-twice" || expiry(t) <= first {
+		t.Fatal("missing pooled certificate renewals during review")
 	}
+	step("pooled-two-renewals", effects{})
 	if probe(t, "research", "call", request) != path {
 		t.Fatal("pending request changed across renewal")
 	}
@@ -218,7 +216,7 @@ func TestDedicated(t *testing.T) {
 	if counts != (effects{1, 1, 1}) {
 		t.Fatal("unexpected totals")
 	}
-	fmt.Fprintln(&report, "PASS dedicated SPIRE 1.16.1 requests=1 consumed=1 calls=1")
+	fmt.Fprintf(&report, "PASS dedicated SPIRE %s requests=1 consumed=1 calls=1\n", os.Getenv("OA_SPIRE_VERSION"))
 	check(t, os.WriteFile(filepath.Join(os.Getenv("WORK"), "dedicated-passed"), []byte(report.String()), 0600))
 }
 

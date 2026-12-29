@@ -31,7 +31,7 @@ def parent():
     # The SPIRE CLI writes --version to stderr.
     version = subprocess.check_output([*server_cli, "--version"], stderr=subprocess.STDOUT,
                                       text=True, timeout=15).strip()
-    if version != "1.16.1" or agent["agent_version"] != version:
+    if version != os.environ["OA_SPIRE_VERSION"] or agent["agent_version"] != version:
         raise RuntimeError("unexpected SPIRE version")
     if (agent["id"] != {"trust_domain": "example.org", "path": path}
             or agent["attestation_type"] != "k8s_psat" or agent["banned"]):
@@ -113,13 +113,18 @@ def network(before):
     direct = ["crm.approvals:8000", provider]
     legacy = "oa-approval-gate.approvals:8090"
 
+    if not before:
+        service_ip = kube("get", "pods", "-l", "app.kubernetes.io/component=service",
+                          "-o", "jsonpath={.items[0].status.podIP}")
+
     def check(name):
         if before:
             if probe(name, "network", *direct).splitlines() != ["connected"] * 2:
                 raise RuntimeError("missing provider baseline")
         elif probe(name, "network", *direct, legacy, "oa-approval-api.approvals:8081",
-                   "oa-approval-protected-api.approvals:8444").splitlines() != [
-                       "blocked", "blocked", "connected", "blocked", "blocked"]:
+                   "oa-approval-protected-api.approvals:8444", "oa-approval-inbox.approvals:8080",
+                   service_ip + ":9090").splitlines() != [
+                       "blocked", "blocked", "connected", "blocked", "blocked", "blocked", "blocked"]:
             raise RuntimeError("unexpected chart network isolation")
 
     with ThreadPoolExecutor(max_workers=len(clients)) as pool:

@@ -10,7 +10,13 @@ curl --fail --silent --show-error --location --retry 3 --proto '=https' \
   "https://github.com/spiffe/helm-charts-hardened/releases/download/spire-0.31.2/$chart" -o "$WORK/$chart"
 sha=103efcfc439c3a8e59e0b35b1d301e66e4070c9630edaf480aecc85c0e8d57c1
 (cd "$WORK" && echo "$sha  $chart" | sha256sum -c -)
-helm install spire "$WORK/$chart" -n spire --create-namespace -f dedicated/spire.yaml --wait --timeout 5m
+values=(-f dedicated/spire.yaml)
+case "$OA_SPIRE_VERSION" in
+  1.16.1) ;;
+  1.17.0) values+=(-f dedicated/spire-1.17.0.yaml) ;;
+  *) exit 2 ;;
+esac
+helm install spire "$WORK/$chart" -n spire --create-namespace "${values[@]}" --wait --timeout 5m
 
 # Build only the synthetic caller, even when verifying a public release.
 # Keep the build context separate from all fixture configuration.

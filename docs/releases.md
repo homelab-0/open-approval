@@ -21,7 +21,7 @@ export VERSION="$version" DIGEST="$digest" CHART_DIGEST="$chart_digest" CHART_SH
 scripts/release/test-images.sh "$out" candidate
 ```
 
-The output contains `image.tar` and `chart.tar` in OCI format, an installable Helm `.tgz`, the two SPDX JSON files and four binaries under `binaries/` with `checksums.txt`. On Linux amd64 this rehearsal tests a digest pull and the packaged chart in a temporary registry, runs the native Compose suite and then creates a disposable kind cluster. Omit `candidate` to exercise Compose alone on either native architecture. The archives are unsigned and stay local.
+The output contains `image.tar` and `chart.tar` in OCI format, an installable Helm `.tgz`, the two SPDX JSON files and four binaries under `binaries/` with `checksums.txt`. On Linux amd64 this rehearsal tests a digest pull and the packaged chart in a temporary registry, runs the native Compose suite and then runs the disposable Kubernetes scenarios. Omit `candidate` to exercise Compose alone on either native architecture. The archives are unsigned and stay local.
 
 ## Publication gates
 
@@ -33,7 +33,7 @@ The output contains `image.tar` and `chart.tar` in OCI format, an installable He
 
 ## Kubernetes verifier interface
 
-The [candidate script](../scripts/release/test-images.sh) and the workflow pass three inputs to the same test bundle. `OA_VERSION` is the chart and app version, `OA_IMAGE` is a repository with the immutable index digest, and `OA_CHART` is the verified package path. Both release commands require the [dedicated SPIRE proof](dedicated-proof.md), the [shared Open Connector proof](shared-gateway.md#run-the-proof) and the v1 compatibility scenario in that order. Each runs on a fresh kind cluster with a private kubeconfig and deletes its own cluster on exit. A missing or skipped scenario fails verification. For development, use `e2e/kubernetes/verify local` after `scripts/build-local.sh`. Append `dedicated`, `shared` or `compatibility` to select a scenario. Run the dedicated proof first.
+The [candidate script](../scripts/release/test-images.sh) and the workflow pass three inputs to the same test bundle. `OA_VERSION` is the chart and app version, `OA_IMAGE` is a repository with the immutable index digest, and `OA_CHART` is the verified package path. Both release commands require the [dedicated SPIRE proof](dedicated-proof.md) on 1.16.1 and 1.17.0, the [shared Open Connector proof](shared-gateway.md#run-the-proof), the [Helm recovery rehearsal](upgrade-recovery.md) and the v1 compatibility scenario in that order. Each runs on a fresh kind cluster with a private kubeconfig and deletes its own cluster on exit. A missing or skipped scenario fails verification. For development, use `e2e/kubernetes/verify local` after `scripts/build-local.sh`. Append `dedicated`, `shared`, `recovery` or `compatibility` to select a scenario. Run the dedicated proof first.
 
 - `verify candidate` copies the tested index from the temporary loopback registry into the kind node and requires `imagePullPolicy: Never`.
 - `verify public` runs after [artifact verification](../scripts/release/verify-public.sh) on a fresh runner with only the verifier bundle. The kubelet pulls the digest with `imagePullPolicy: Always`. To repeat with the verified package and variables from [release verification](../README.md#release-targets), extract the workflow's verifier tarball in a clean directory and run the command below.
