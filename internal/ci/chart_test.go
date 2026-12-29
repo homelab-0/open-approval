@@ -330,7 +330,7 @@ func TestChartProtectedProviderNamespaces(t *testing.T) {
 	items := chart(t, chartValues+`  existingSecret: providers
   servers:
     - {name: remote, namespace: records, port: 8448, podLabels: {run: crm}}
-    - {name: local, namespace: approvals, port: 8000, podLabels: {run: local}}
+    - {name: local, namespace: approvals, port: 8000, podLabels: {run: local, marker: ""}}
 `)
 	egress := items["NetworkPolicy/oa-approval-protected-gate"].Spec.Egress
 	if len(egress) != 4 {
@@ -346,6 +346,9 @@ func TestChartProtectedProviderNamespaces(t *testing.T) {
 			r.To[0].Namespace.Labels["kubernetes.io/metadata.name"] != want.namespace {
 			t.Fatalf("expected one peer matching both namespace and pod on %d", want.port)
 		}
+	}
+	if marker, ok := egress[3].To[0].Pod.Labels["marker"]; !ok || marker != "" {
+		t.Fatal("missing existing empty-valued provider label")
 	}
 	if _, ok := items["NetworkPolicy/oa-approval-protected-mcp-remote"]; ok {
 		t.Fatal("remote provider must not create a chart-owned ingress rule")
