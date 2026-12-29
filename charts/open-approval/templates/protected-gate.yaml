@@ -1,0 +1,40 @@
+{{- if .Values.workload.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "oa.role" (list . "protected-gate") }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "oa.labels" . | nindent 6 }}
+      app.kubernetes.io/component: protected-gate
+  template:
+    metadata:
+      labels:
+        {{- include "oa.labels" . | nindent 8 }}
+        app.kubernetes.io/component: protected-gate
+    spec:
+      {{- include "oa.pod" . | nindent 6 }}
+      serviceAccountName: {{ include "oa.role" (list . "protected-gate") }}
+      terminationGracePeriodSeconds: 70
+      containers:
+        - name: protected-gate
+          {{- include "oa.container" . | nindent 10 }}
+          args: ["gate"]
+          ports:
+            - {name: protected-mcp, containerPort: 8443}
+            - {name: metrics, containerPort: 9090}
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+          # Transport is the only supported operation until v2 verifies bindings.
+          readinessProbe:
+            httpGet: {path: /readyz/identity, port: metrics}
+            timeoutSeconds: 3
+          env:
+            {{- include "oa.workloadEnv" (list . "protected-gate") | nindent 12 }}
+          volumeMounts:
+            {{- include "oa.workloadMount" . | nindent 12 }}
+      volumes:
+        {{- include "oa.workloadVolume" . | nindent 8 }}
+{{- end }}

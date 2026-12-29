@@ -37,10 +37,17 @@ policy:
   inline: ""
 
 gate:
-  # -- Deploy the MCP Gate and its Service.
+  # -- Deploy the credential-based compatibility Gate and its Service.
   enabled: false
   # -- Separate Secret with gate.yaml and referenced credential files.
   existingSecret: open-approval-gate
+workload:
+  # -- Enable the protected service listener and a separate protected Gate for mutual TLS checks. Requires image.digest and networkPolicy.enabled.
+  enabled: false
+  # -- SPIFFE trust domain, without a scheme. Required in protected mode.
+  trustDomain: ""
+  # -- Dedicated callers. Each entry needs a namespace, serviceAccount and nonempty podLabels selector. These settings control transport only.
+  clients: []
 networkPolicy:
   # -- Restrict ingress to the Integration API and any selected MCP servers.
   enabled: false

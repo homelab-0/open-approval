@@ -2,6 +2,10 @@
 {{- if .Values.gate.enabled }}
 {{- $_ := set $ports "gate" 8090 }}
 {{- end }}
+{{- if .Values.workload.enabled }}
+{{- $_ := set $ports "protected-api" 8444 }}
+{{- $_ := set $ports "protected-gate" 8443 }}
+{{- end }}
 {{- if .Values.serviceMonitor.enabled }}
 {{- $_ := set $ports "metrics" 9090 }}
 {{- end }}
@@ -10,7 +14,11 @@
 apiVersion: v1
 kind: Service
 metadata:
+  {{- if hasPrefix "protected-" $name }}
+  name: {{ include "oa.role" (list $ $name) }}
+  {{- else }}
   name: {{ printf "oa-%s-%s" $.Release.Name $name | trunc 63 }}
+  {{- end }}
   labels:
     {{- include "oa.labels" $ | nindent 4 }}
     app.kubernetes.io/component: {{ $name }}
@@ -18,7 +26,7 @@ spec:
   type: ClusterIP
   selector:
     {{- include "oa.labels" $ | nindent 4 }}
-    app.kubernetes.io/component: {{ ternary "gate" "service" (eq $name "gate") }}
+    app.kubernetes.io/component: {{ ternary $name "service" (has $name (list "gate" "protected-gate")) }}
   ports:
     - name: {{ $name }}
       port: {{ $port }}

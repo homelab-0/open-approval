@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	serviceIdentity   = "spiffe://example.org/approval/service"
-	gateIdentity      = "spiffe://example.org/approval/gate"
-	dedicatedIdentity = "spiffe://example.org/agents/research"
+	serviceIdentity   = "spiffe://example.org/ns/approvals/sa/oa-approval-service"
+	gateIdentity      = "spiffe://example.org/ns/approvals/sa/oa-approval-protected-gate"
+	dedicatedIdentity = "spiffe://example.org/ns/agents/sa/research"
 )
 
 func identityClient(t *testing.T, ca *spiffetest.CA, self, peer string) *http.Client {

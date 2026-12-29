@@ -48,3 +48,33 @@ for bad in 'replicaCount=0' 'migration.existingSecret=open-approval-service' \
     exit 1
   fi
 done
+
+# The protected listener requires an immutable image, its own peer bindings
+# and ingress isolation, independently of the compatibility Gate.
+workload='workload.enabled=true,workload.trustDomain=example.org'
+client='workload.clients[0]'
+caller="$client.namespace=agents,$client.serviceAccount=research,$client.podLabels.app=research"
+protected="$workload,networkPolicy.enabled=true,image.digest=$digest"
+for mode in true false; do
+  helm template approval "$chart" -n approvals --set "$protected,$caller,gate.enabled=$mode" | kubeconform -strict -summary
+done
+long=$(printf 'a%.0s' {1..53})
+helm template "$long" "$chart" --set "$protected,$caller" | kubeconform -strict -summary
+# An upgrade must preserve the existing metrics Service, even at Helm's length limit.
+helm template "$long" "$chart" --set serviceMonitor.enabled=true --show-only templates/services.yaml |
+  grep -Fx "  name: oa-$long-metric" >/dev/null
+for bad in "$workload,$caller" "$protected" "$workload,$caller,networkPolicy.enabled=true" \
+  "$workload,$caller,image.digest=$digest" "$protected,$caller,workload.trustDomain=" \
+  "$protected,$caller,workload.trustDomain=spiffe://example.org" \
+  "$protected,$client.namespace=agents,$client.serviceAccount=research" \
+  "$protected,$caller,$client.serviceAccount=default" \
+  "$protected,$caller,$client.namespace=approvals,$client.serviceAccount=oa-approval-service" \
+  "$protected,$caller,$client.namespace=approvals,$client.serviceAccount=oa-approval-protected-gate" \
+  "$protected,$caller,$client.namespace=approvals,$client.serviceAccount=oa-approval-gate" \
+  "$protected,$caller,${caller//\[0\]/[1]}"; do
+  if helm template approval "$chart" -n approvals --set "$bad" >/dev/null 2>&1; then
+    echo "Expected Helm to reject $bad" >&2
+    exit 1
+  fi
+done
+go test -tags helm -count=1 -run '^TestChart' ./internal/ci

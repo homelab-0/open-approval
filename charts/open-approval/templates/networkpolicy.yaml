@@ -29,6 +29,48 @@ spec:
               kubernetes.io/metadata.name: {{ . | quote }}
         {{- end }}
     {{- end }}
+    {{- if .Values.workload.enabled }}
+    - ports:
+        - {protocol: TCP, port: 8444}
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "oa.labels" . | nindent 14 }}
+              app.kubernetes.io/component: protected-gate
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "oa.role" (list . "protected-gate") }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "oa.labels" . | nindent 6 }}
+      app.kubernetes.io/component: protected-gate
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - {protocol: TCP, port: 8443}
+      from:
+        {{- range .Values.workload.clients }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | quote }}
+          podSelector:
+            matchLabels: {{ .podLabels | toJson }}
+        {{- end }}
+  egress:
+    - ports:
+        - {protocol: TCP, port: 8444}
+      to:
+        - podSelector:
+            matchLabels:
+              {{- include "oa.labels" . | nindent 14 }}
+              app.kubernetes.io/component: service
+    - ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    {{- end }}
 {{- end }}
 {{- $names := dict }}
 {{- range .Values.networkPolicy.gatedServers }}

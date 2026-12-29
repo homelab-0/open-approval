@@ -1,0 +1,289 @@
+//go:build helm
+
+package ci
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Render through Helm's public interface. The schema validator alone cannot
+// check that a Deployment uses the right account, credentials and endpoints.
+type container struct {
+	Env          []struct{ Name, Value string }
+	VolumeMounts []struct {
+		Name     string
+		Path     string `yaml:"mountPath"`
+		ReadOnly bool   `yaml:"readOnly"`
+	} `yaml:"volumeMounts"`
+	Ports []struct {
+		Port int `yaml:"containerPort"`
+	}
+	Readiness struct {
+		HTTP struct{ Path string } `yaml:"httpGet"`
+	} `yaml:"readinessProbe"`
+}
+
+type selector struct {
+	Labels map[string]string `yaml:"matchLabels"`
+}
+type peer struct {
+	Namespace selector `yaml:"namespaceSelector"`
+	Pod       selector `yaml:"podSelector"`
+}
+type rule struct {
+	Ports []struct {
+		Port     int
+		Protocol string
+	}
+	From, To []peer
+}
+
+type resource struct {
+	Kind      string
+	Metadata  struct{ Name string }
+	Automount *bool `yaml:"automountServiceAccountToken"`
+	Spec      struct {
+		Selector    map[string]any
+		PodSelector selector `yaml:"podSelector"`
+		Ingress     []rule
+		Egress      []rule
+		PolicyTypes []string `yaml:"policyTypes"`
+		Ports       []struct {
+			Port   int
+			Target int `yaml:"targetPort"`
+		}
+		Template struct {
+			Spec struct {
+				Containers []container
+				Volumes    []struct {
+					Name string
+					CSI  *struct {
+						Driver   string
+						ReadOnly bool `yaml:"readOnly"`
+					}
+					Secret any
+				}
+				Account   string `yaml:"serviceAccountName"`
+				Automount *bool  `yaml:"automountServiceAccountToken"`
+			}
+		}
+	}
+}
+
+func chart(t *testing.T, values string) map[string]resource {
+	t.Helper()
+	cmd := exec.Command("helm", "template", "approval", "../../charts/open-approval", "--namespace", "approvals", "-f", "-")
+	cmd.Stdin = bytes.NewBufferString(values)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	resources := map[string]resource{}
+	dec := yaml.NewDecoder(bytes.NewReader(out))
+	for {
+		var item resource
+		if err := dec.Decode(&item); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if item.Kind == "" {
+			continue
+		}
+		key := item.Kind + "/" + item.Metadata.Name
+		if _, ok := resources[key]; ok {
+			t.Fatalf("duplicate %s", key)
+		}
+		resources[key] = item
+	}
+	return resources
+}
+
+func requireAccount(t *testing.T, resources map[string]resource, deployment, account string) {
+	t.Helper()
+	pod := resources["Deployment/"+deployment].Spec.Template.Spec
+	sa := resources["ServiceAccount/"+account]
+	if pod.Account != account || sa.Kind == "" || sa.Automount == nil || *sa.Automount || pod.Automount == nil || *pod.Automount {
+		t.Fatalf("%s must use its own tokenless ServiceAccount %s, got %q", deployment, account, pod.Account)
+	}
+}
+
+func TestChartCompatibilityAccounts(t *testing.T) {
+	items := chart(t, "gate: {enabled: true}")
+	requireAccount(t, items, "oa-approval", "oa-approval-service")
+	requireAccount(t, items, "oa-approval-gate", "oa-approval-gate")
+	if _, ok := items["Deployment/oa-approval-protected-gate"]; ok {
+		t.Fatal("protected Gate must be opt-in")
+	}
+}
+
+const chartValues = `image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
+networkPolicy:
+  enabled: true
+workload:
+  enabled: true
+  trustDomain: example.org
+  clients:
+    - namespace: agents
+      serviceAccount: research
+      podLabels: {app: research}
+`
+
+func TestChartProtectedListeners(t *testing.T) {
+	for _, compat := range []bool{false, true} {
+		values := chartValues
+		if compat {
+			values += "gate: {enabled: true}\n"
+		}
+		items := chart(t, values)
+		const service = "oa-approval-service"
+		const gate = "oa-approval-protected-gate"
+		const prefix = "spiffe://example.org/ns/approvals/sa/"
+		requireAccount(t, items, "oa-approval", service)
+		requireAccount(t, items, gate, gate)
+		for _, spec := range []struct {
+			name, svc, component, ready, addr, local, peers string
+			port                                            int
+		}{
+			{"oa-approval", "oa-approval-protected-api", "service", "/readyz", ":8444", prefix + service, prefix + gate, 8444},
+			{gate, gate, "protected-gate", "/readyz/identity", ":8443", prefix + gate, "spiffe://example.org/ns/agents/sa/research", 8443},
+		} {
+			pod := items["Deployment/"+spec.name].Spec.Template.Spec
+			if len(pod.Containers) != 1 {
+				t.Fatalf("expected one container for %s", spec.name)
+			}
+			c := pod.Containers[0]
+			hasPort, hasDriver, hasMount := false, false, false
+			for _, p := range c.Ports {
+				if p.Port == spec.port {
+					hasPort = true
+				}
+			}
+			for _, v := range pod.Volumes {
+				if v.Name == "workload-api" && v.CSI != nil && v.CSI.Driver == "csi.spiffe.io" && v.CSI.ReadOnly {
+					hasDriver = true
+				}
+				if spec.name == gate && v.Secret != nil {
+					t.Fatal("credential Secret on protected Gate")
+				}
+			}
+			for _, m := range c.VolumeMounts {
+				if m.Name == "workload-api" && m.Path == "/spiffe-workload-api" && m.ReadOnly {
+					hasMount = true
+				}
+			}
+			if !hasPort || !hasDriver || !hasMount || c.Readiness.HTTP.Path != spec.ready {
+				t.Fatalf("wrong protected wiring on %s", spec.name)
+			}
+			env := map[string]string{}
+			for _, v := range c.Env {
+				env[v.Name] = v.Value
+			}
+			if env["OA_SPIFFE_ID"] != spec.local || env["OA_SPIFFE_PEERS"] != spec.peers || env["OA_WORKLOAD_ADDR"] != spec.addr || env["SPIFFE_ENDPOINT_SOCKET"] != "unix:///spiffe-workload-api/spire-agent.sock" {
+				t.Fatalf("wrong identities on %s", spec.name)
+			}
+			if spec.name == gate && (env["OA_SPIFFE_SERVICE_ID"] != prefix+service || env["OA_WORKLOAD_SERVICE_URL"] != "https://oa-approval-protected-api:8444" || len(env) != 6) {
+				t.Fatal("Gate must authenticate only to the protected service")
+			}
+			svc := items["Service/"+spec.svc].Spec
+			if svc.Selector["app.kubernetes.io/component"] != spec.component || len(svc.Ports) != 1 || svc.Ports[0].Port != spec.port || svc.Ports[0].Target != spec.port {
+				t.Fatalf("wrong routing for %s", spec.svc)
+			}
+		}
+		legacy, ok := items["Deployment/oa-approval-gate"]
+		if ok != compat {
+			t.Fatal("compatibility mode changed")
+		}
+		if ok {
+			c := legacy.Spec.Template.Spec.Containers[0]
+			if c.Readiness.HTTP.Path != "/readyz" || len(c.Env) > 0 || len(c.VolumeMounts) != 1 || c.VolumeMounts[0].Name != "gate" {
+				t.Fatal("compatibility Gate inherited protected configuration")
+			}
+		}
+	}
+}
+
+func TestChartNoWorkloadByDefault(t *testing.T) {
+	for name, item := range chart(t, "{}") {
+		if strings.Contains(name, "protected") {
+			t.Fatal(name)
+		}
+		if item.Kind != "Deployment" {
+			continue
+		}
+		pod := item.Spec.Template.Spec
+		for _, v := range pod.Volumes {
+			if v.CSI != nil {
+				t.Fatal("unexpected CSI mount")
+			}
+		}
+		for _, e := range pod.Containers[0].Env {
+			if strings.Contains(e.Name, "SPIFFE") || strings.Contains(e.Name, "WORKLOAD") {
+				t.Fatal(e.Name)
+			}
+		}
+	}
+}
+
+func TestChartProtectedNetworkPolicy(t *testing.T) {
+	items := chart(t, chartValues+"gate: {enabled: true}\n")
+	const component = "app.kubernetes.io/component"
+	gate := items["NetworkPolicy/oa-approval-protected-gate"].Spec
+	if strings.Join(gate.PolicyTypes, ",") != "Ingress,Egress" || len(gate.Egress) != 2 {
+		t.Fatal("protected Gate must restrict both directions and allow only service and DNS egress")
+	}
+	api, dns := gate.Egress[0], gate.Egress[1]
+	if len(api.Ports) != 1 || api.Ports[0].Port != 8444 || api.Ports[0].Protocol != "TCP" ||
+		len(api.To) != 1 || api.To[0].Pod.Labels[component] != "service" || api.To[0].Pod.Labels["app.kubernetes.io/instance"] != "approval" || api.To[0].Namespace.Labels != nil {
+		t.Fatal("protected Gate must reach only its release's protected API")
+	}
+	if len(dns.Ports) != 2 || dns.Ports[0].Port != 53 || dns.Ports[1].Port != 53 || dns.Ports[0].Protocol != "UDP" || dns.Ports[1].Protocol != "TCP" {
+		t.Fatal("expected TCP and UDP DNS ports")
+	}
+	for name, want := range map[string]struct {
+		port                      int
+		target, source, namespace string
+	}{
+		"oa-approval-api":            {8444, "service", "protected-gate", ""},
+		"oa-approval-protected-gate": {8443, "protected-gate", "research", "agents"},
+	} {
+		policy := items["NetworkPolicy/"+name].Spec
+		if policy.PodSelector.Labels[component] != want.target {
+			t.Fatalf("missing or misdirected %s", name)
+		}
+		matches := 0
+		for _, r := range policy.Ingress {
+			if len(r.Ports) == 0 {
+				t.Fatalf("unrestricted ports on %s", name)
+			}
+			for _, p := range r.Ports {
+				if p.Port != want.port {
+					continue
+				}
+				matches++
+				if len(r.From) != 1 {
+					t.Fatalf("unexpected sources on %s", name)
+				}
+				from := r.From[0]
+				key := component
+				if want.namespace != "" {
+					key = "app"
+				}
+				if from.Pod.Labels[key] != want.source || from.Namespace.Labels["kubernetes.io/metadata.name"] != want.namespace {
+					t.Fatalf("unexpected selector on %s", name)
+				}
+			}
+		}
+		if matches != 1 {
+			t.Fatalf("%d rules on %d", matches, want.port)
+		}
+	}
+}

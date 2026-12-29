@@ -10,9 +10,9 @@ Use a separate SPIFFE ID for each role. Equivalent replicas of one role may shar
 
 | Process | Local SPIFFE ID | Exact peer it expects |
 | --- | --- | --- |
-| Dedicated client | `spiffe://example.org/agents/research` | Gate |
-| MCP Gate | `spiffe://example.org/approval/gate` | Dedicated client inbound, service outbound |
-| Service | `spiffe://example.org/approval/service` | Gate |
+| Dedicated client | `spiffe://example.org/ns/agents/sa/research` | Gate |
+| MCP Gate | `spiffe://example.org/ns/approvals/sa/oa-approval-protected-gate` | Dedicated client inbound, service outbound |
+| Service | `spiffe://example.org/ns/approvals/sa/oa-approval-service` | Gate |
 
 Give each process access to its own [SPIFFE Workload API](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/workloadapi) through a local Unix socket. Each process must receive one X.509-SVID matching its configured ID. Duplicate, wildcard and prefix registrations are unsuitable. `OA_SPIFFE_PEERS` accepts a comma-separated list of distinct, complete incoming peer IDs. This list controls the transport only. It grants no ability to register a Runtime or represent a Person.
 
@@ -20,17 +20,23 @@ For Kubernetes, use the [SPIFFE CSI driver](https://github.com/spiffe/spiffe-csi
 
 Use direct internal connections or TLS passthrough. A terminating proxy becomes the authenticated peer. Keep the operator port private and prevent the workload from connecting directly to providers or the service. Do not expose the same privileged target through a compatibility route.
 
+For a client without native SPIFFE support, [ADR-0011](adr/0011-native-workload-verification.md) permits a tightly constrained sidecar for a single dedicated workload. Record the pod as the identity boundary. This exception never covers shared gateways.
+
 ## Configure the listeners
 
-Use a build from this checkout for an isolated test. The released credential chart does not configure these listeners.
+Use the [Helm chart from this checkout](../charts/open-approval/README.md#test-protected-listeners) for an isolated test. It derives the service and Gate settings below from the namespace, release name, trust domain and dedicated clients. The `approval` release in `approvals` uses container names `open-approval` and `protected-gate`. The separate compatibility Gate must receive neither a socket nor an identity.
+
+The chart does not provision SPIRE. Check the exact digest reported by the kubelet before registering each container. An image index, its platform manifest and a local archive import may have different digests. Preserve verified artifact provenance when resolving these references. If the digest differs, correct the import or registration before retrying. Keep the digest selector in place.
+
+### Direct process settings
 
 Add these variables to the normal `open-approval serve` environment. The protected listener is separate from the v1 Integration API.
 
 ```sh
 OA_WORKLOAD_ADDR=:8444
 SPIFFE_ENDPOINT_SOCKET=unix:///spiffe-workload-api/spire-agent.sock
-OA_SPIFFE_ID=spiffe://example.org/approval/service
-OA_SPIFFE_PEERS=spiffe://example.org/approval/gate
+OA_SPIFFE_ID=spiffe://example.org/ns/approvals/sa/oa-approval-service
+OA_SPIFFE_PEERS=spiffe://example.org/ns/approvals/sa/oa-approval-protected-gate
 ```
 
 Run a separate `open-approval gate` process with the following settings. Set the HTTPS origin to the protected service port. The Gate checks the service SPIFFE ID, opens a fresh TLS connection for each probe and follows no redirects.
@@ -38,10 +44,10 @@ Run a separate `open-approval gate` process with the following settings. Set the
 ```sh
 OA_WORKLOAD_ADDR=:8443
 SPIFFE_ENDPOINT_SOCKET=unix:///spiffe-workload-api/spire-agent.sock
-OA_SPIFFE_ID=spiffe://example.org/approval/gate
-OA_SPIFFE_PEERS=spiffe://example.org/agents/research
-OA_WORKLOAD_SERVICE_URL=https://approval-api.example.org:8444
-OA_SPIFFE_SERVICE_ID=spiffe://example.org/approval/service
+OA_SPIFFE_ID=spiffe://example.org/ns/approvals/sa/oa-approval-protected-gate
+OA_SPIFFE_PEERS=spiffe://example.org/ns/agents/sa/research
+OA_WORKLOAD_SERVICE_URL=https://oa-approval-protected-api:8444
+OA_SPIFFE_SERVICE_ID=spiffe://example.org/ns/approvals/sa/oa-approval-service
 ```
 
 Leave `OA_GATE_CONFIG` and `OA_GATE_ADDR` unset on this process. It never loads the credential configuration, opens a plaintext Gate port, or contacts a provider. Missing or conflicting settings fail startup. A socket injected by the platform alone does not select protected mode.
@@ -71,7 +77,9 @@ The regular tests use a synthetic streaming Workload API on Unix sockets, real T
 go test -race ./internal/workload ./internal/app
 ```
 
-For the real SPIRE check, use a disposable Linux environment with Docker and the verified `spire-server` and `spire-agent` binaries from [SPIRE 1.17.0](https://github.com/spiffe/spire/releases/tag/v1.17.0) on PATH. Look for a passing `TestSPIRELocal`.
+On Linux amd64 with Docker, reproduce the two CI runs with `scripts/check-spire.sh 1.16.1` and `scripts/check-spire.sh 1.17.0`. Each run verifies the upstream archive against its pinned SHA-256 digest before extracting and running the test.
+
+To use existing installations instead, use a disposable Linux environment with Docker and the verified `spire-server` and `spire-agent` binaries from [SPIRE 1.16.1](https://github.com/spiffe/spire/releases/tag/v1.16.1) or [1.17.0](https://github.com/spiffe/spire/releases/tag/v1.17.0) on PATH. Repeat the command separately for each version with a matching server and agent. The [hardened SPIRE chart 0.31.2](https://github.com/spiffe/helm-charts-hardened/releases/tag/spire-0.31.2) uses 1.16.1. Look for a passing `TestSPIRELocal`.
 
 ```sh
 go test -tags spiretest -race -count=1 -run '^TestSPIRELocal$' -v ./internal/app
