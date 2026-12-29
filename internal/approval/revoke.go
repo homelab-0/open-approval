@@ -233,6 +233,11 @@ func (s *Service) KillSwitch(ctx context.Context, tenant *policy.Tenant, handle,
 		if !mayKill(tenant, integration, runtime, handle) {
 			return ErrNotPermitted
 		}
+		if rt.Workload != nil {
+			if err := q.BlockProtectedAuthorizations(ctx, db.BlockProtectedAuthorizationsParams{Integration: integration, RuntimeID: runtime}); err != nil {
+				return err
+			}
+		}
 		revoked, err := q.RevokeRuntimeGrants(ctx, db.RevokeRuntimeGrantsParams{Integration: integration, RuntimeID: runtime, Now: now})
 		if err != nil {
 			return err

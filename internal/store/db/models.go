@@ -252,6 +252,35 @@ type PolicyVersion struct {
 	LoadedAt time.Time
 }
 
+type ProtectedAttempt struct {
+	Integration string
+	AttemptID   uuid.UUID
+	Signature   string
+	ExpiresAt   time.Time
+}
+
+type ProtectedIntegration struct {
+	Integration  string
+	GateID       string
+	MinimumApi   int16
+	MinimumTrust string
+}
+
+type ProtectedOperation struct {
+	Integration     string
+	KeyHash         string
+	Signature       string
+	RequestID       *uuid.UUID
+	AuthorizationID *uuid.UUID
+	DispatchedAt    *time.Time
+}
+
+type ProtectedRequest struct {
+	RequestID  uuid.UUID
+	Authority  string
+	Invocation string
+}
+
 type RoleAssertion struct {
 	PersonID   uuid.UUID
 	IssuedAt   time.Time
@@ -304,4 +333,13 @@ type Session struct {
 	IsAdmin     bool
 	IsReviewer  bool
 	RoleEpoch   int64
+}
+
+type WorkloadBinding struct {
+	Integration        string
+	RuntimeID          string
+	Origin             string
+	BindingID          string
+	AssignmentRevision int64
+	ScopeHash          string
 }

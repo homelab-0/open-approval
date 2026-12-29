@@ -1,6 +1,6 @@
 # Verify Workload Identity directly at the MCP Gate
 
-A proxy that translates a workload certificate into a bearer token leaves the Gate unable to distinguish the original workload from another holder of that token. The [workload identity decision](https://github.com/homelab-0/open-approval/issues/85#issuecomment-8164362883) places verification in the MCP Gate, with SPIFFE and SPIRE as the first provider. The [protected listeners](../workload-identity.md) implement mutual TLS. Operations remain disabled until the service enforces the [required Trust Level](https://github.com/homelab-0/open-approval/issues/84#issuecomment-8164176463).
+A proxy that translates a workload certificate into a bearer token leaves the Gate unable to distinguish the original workload from another holder of that token. The [workload identity decision](https://github.com/homelab-0/open-approval/issues/85#issuecomment-8164362883) places verification in the MCP Gate, with SPIFFE and SPIRE as the first provider. The [protected listeners](../workload-identity.md) implement mutual TLS. [Dedicated automation](../protected-operations.md) requires v2 enforcement of the [configured Trust Level](https://github.com/homelab-0/open-approval/issues/84#issuecomment-8164176463). Personal and shared paths remain disabled.
 
 ## Consequences
 
@@ -23,4 +23,4 @@ Require all of the following before admitting a sidecar deployment.
 - Mount the Workload API only into the proxy. Keep its private key and reusable evidence inside that boundary. Accept local requests only over a private Unix socket or pod loopback with host networking disabled. Expose no inbound proxy Service, host port or external listener. Allow only the intended Gate and verify its exact identity.
 - Register this trust boundary explicitly. Distinguish pod-level assurance from a process identity in operator guidance and evidence. Keep administrative authorization, Delegation, session checks and per-action Decisions intact. If the constraints cannot be enforced or verified, keep that path disabled.
 
-This does not authorize a shared gateway to claim an originating identity. The Gate and service still terminate their own mutual TLS. A sidecar test cannot replace the dedicated native proof or the two-person shared-gateway proof. The chart does not inject a sidecar or activate protected operations.
+This does not authorize a shared gateway to claim an originating identity. The Gate and service still terminate their own mutual TLS. A sidecar test cannot replace the dedicated native proof or the two-person shared-gateway proof. The chart never injects a sidecar. Operators must explicitly configure protected routes.

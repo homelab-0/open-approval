@@ -2,7 +2,7 @@ package policy
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"slices"
@@ -27,6 +27,8 @@ type binding struct {
 	Integration, RuntimeID, Person string
 	Enabled                        bool
 	Credentials                    []string
+	Assignment                     int64
+	WorkloadHash                   string
 }
 
 func conflict(message string) error { return registrationError{errors.New(message)} }
@@ -34,11 +36,13 @@ func conflict(message string) error { return registrationError{errors.New(messag
 // Call under LockPolicyTenant. The document number can go backwards, the
 // registration revision cannot. An identical snapshot can load on any replica.
 func (t *Tenant) reconcile(ctx context.Context, tx pgx.Tx, now time.Time) error {
-	raw, err := json.Marshal(t.runtimes)
+	fingerprint, err := t.registrationHash()
 	if err != nil {
 		return err
 	}
-	fingerprint := hashOf(raw)
+	if err := t.protectIntegrations(ctx, tx); err != nil {
+		return err
+	}
 	var rev int64
 	var previous string
 	err = tx.QueryRow(ctx, "SELECT revision, fingerprint FROM runtime_sets WHERE tenant=$1 FOR UPDATE", t.Slug).Scan(&rev, &previous)
@@ -58,8 +62,8 @@ func (t *Tenant) reconcile(ctx context.Context, tx pgx.Tx, now time.Time) error 
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT b.integration,b.runtime_id,b.person,b.enabled,
- ARRAY(SELECT credential_id FROM runtime_credentials c WHERE c.integration=b.integration AND c.runtime_id=b.runtime_id AND NOT c.retired ORDER BY credential_id)
- FROM runtime_bindings b JOIN integration_tenants i USING(integration)
+ ARRAY(SELECT credential_id FROM runtime_credentials c WHERE c.integration=b.integration AND c.runtime_id=b.runtime_id AND NOT c.retired ORDER BY credential_id), coalesce(w.assignment_revision,0),coalesce(w.scope_hash,'')
+ FROM runtime_bindings b LEFT JOIN workload_bindings w USING(integration,runtime_id) JOIN integration_tenants i USING(integration)
  WHERE i.tenant=$1 AND NOT b.retired ORDER BY b.integration,b.runtime_id`, t.Slug)
 	if err != nil {
 		return err
@@ -86,9 +90,14 @@ func (t *Tenant) reconcile(ctx context.Context, tx pgx.Tx, now time.Time) error 
 		seen[[2]string{b.Integration, b.RuntimeID}] = true
 		rt, _ := t.Runtime(b.Integration, b.RuntimeID)
 		reason := ""
+		if rt != nil && rt.Workload != nil && b.Assignment > 0 && (rt.Person != b.Person || rt.Workload.Hash() != b.WorkloadHash) && rt.Workload.Revision <= b.Assignment {
+			return conflict("changed workload or Person requires a higher assignment_revision")
+		}
 		switch {
 		case rt == nil:
 			reason = "The Runtime is no longer registered to the Integration."
+		case rt.Workload != nil && b.WorkloadHash != rt.Workload.Hash():
+			reason = "The workload assignment changed."
 		case rt.Person != b.Person:
 			reason = "The Runtime's Represented User changed."
 		case b.Enabled && !rt.Enabled:
@@ -166,6 +175,9 @@ func replaceBinding(ctx context.Context, tx pgx.Tx, b binding, rt *Runtime, now 
 	if _, err := tx.Exec(ctx, "UPDATE runtime_bindings SET person=$3,enabled=$4 WHERE integration=$1 AND runtime_id=$2", i, id, rt.Person, rt.Enabled); err != nil {
 		return err
 	}
+	if err := saveWorkload(ctx, tx, rt); err != nil {
+		return err
+	}
 	for _, c := range b.Credentials {
 		if !slices.Contains(rt.CredentialIDs, c) {
 			if _, err := tx.Exec(ctx, "UPDATE runtime_credentials SET retired=true WHERE credential_id=$1", c); err != nil {
@@ -213,6 +225,10 @@ func (t *Tenant) registrationEvent(b binding, rt *Runtime, reason string, now ti
 	ev := audit.Event{Type: audit.RuntimeChanged, Actor: audit.Actor{Kind: audit.ActorSystem, ID: "policy"}, Tenant: t.Slug, OccurredAt: now, Integration: b.Integration, Requester: b.RuntimeID, PolicyVersion: &t.version.Number, Reason: reason, Data: data}
 	if rt != nil {
 		ev.RepresentedUser = rt.Person
+		if rt.Workload != nil {
+			data["binding_id"] = rt.Workload.ID
+			data["assignment_revision"] = strconv.FormatInt(rt.Workload.Revision, 10)
+		}
 		data["credentials"] = strings.Join(rt.CredentialIDs, ",")
 		data["enabled"] = strconv.FormatBool(rt.Enabled)
 	}

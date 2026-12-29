@@ -287,3 +287,41 @@ func TestChartProtectedNetworkPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestChartProtectedOperationReadinessAndDownstreamIsolation(t *testing.T) {
+	values := chartValues + `  existingSecret: reports-v2
+  servers:
+    - name: crm
+      port: 8000
+      podLabels: {app: crm}
+gate:
+  enabled: true
+`
+	items := chart(t, values)
+	gate := items["Deployment/oa-approval-protected-gate"].Spec.Template.Spec
+	c := gate.Containers[0]
+	if c.Readiness.HTTP.Path != "/readyz/workload" {
+		t.Fatal("an activated Gate must verify operation readiness")
+	}
+	if len(gate.Volumes) != 2 || len(c.VolumeMounts) != 2 || !c.VolumeMounts[1].ReadOnly || c.VolumeMounts[1].Path != "/etc/open-approval/protected" {
+		t.Fatal("protected routes Secret must be read-only and distinct from the CSI socket")
+	}
+	configured := false
+	for _, e := range c.Env {
+		if e.Name == "OA_PROTECTED_GATE_CONFIG" && e.Value == "/etc/open-approval/protected/routes.yaml" {
+			configured = true
+		}
+	}
+	if !configured {
+		t.Fatal("Gate never loads the configured bindings")
+	}
+	policy := items["NetworkPolicy/oa-approval-protected-gate"].Spec
+	if len(policy.Egress) != 3 || len(policy.Egress[2].To) != 1 || policy.Egress[2].To[0].Pod.Labels["app"] != "crm" || policy.Egress[2].Ports[0].Port != 8000 {
+		t.Fatal("wrong protected Gate egress")
+	}
+	downstream := items["NetworkPolicy/oa-approval-protected-mcp-crm"].Spec
+	if downstream.PodSelector.Labels["app"] != "crm" || len(downstream.Ingress) != 1 || len(downstream.Ingress[0].From) != 1 ||
+		downstream.Ingress[0].From[0].Pod.Labels["app.kubernetes.io/component"] != "protected-gate" || downstream.Ingress[0].Ports[0].Port != 8000 {
+		t.Fatal("a protected provider must only admit this protected Gate")
+	}
+}

@@ -86,7 +86,12 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		}
 	}
 
-	pool, err := pgxpool.New(ctx, cfg.Database.URL)
+	poolCfg, err := pgxpool.ParseConfig(cfg.Database.URL)
+	if err != nil {
+		return nil, fmt.Errorf("database: %w", err)
+	}
+	poolCfg.ConnConfig.RuntimeParams["open_approval.api_version"] = "2"
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
@@ -175,10 +180,11 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	metrics := httpx.NewMetrics(reg)
 
-	apiHandler, err := api.NewHandler(api.Deps{
+	apiDeps := api.Deps{
 		Service: svc, Policies: policies, Pool: pool,
 		Clock: opts.Clock, PublicURL: cfg.PublicURL, Log: log,
-	})
+	}
+	apiHandler, err := api.NewHandler(apiDeps)
 	if err != nil {
 		return nil, err
 	}
@@ -203,9 +209,20 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		if err != nil {
 			return nil, fmt.Errorf("workload identity: %w", err)
 		}
-		workloadProbes(ops, func(context.Context) bool { return s.identity.Ready() })
+		workloadProbes(ops, func(context.Context) bool { return s.identity.Ready() }, func(ctx context.Context) bool {
+			if !s.identity.Ready() {
+				return false
+			}
+			for _, peer := range cfg.Workload.Peers {
+				i, ok := policies.Current().IntegrationByGate(peer)
+				if ok && svc.WorkloadReady(ctx, i, nil) {
+					return true
+				}
+			}
+			return false
+		})
 		listeners = append(listeners, listener{name: "workload", addr: cfg.Workload.Addr,
-			h: httpx.Wrap(protectedAPI(s.identity), "workload", log, metrics), tlsConfig: s.identity.ServerTLS()})
+			h: httpx.Wrap(api.ProtectedHandler(apiDeps, s.identity, cfg.Workload.ID), "workload", log, metrics), tlsConfig: s.identity.ServerTLS()})
 	}
 	// Long-polls wait up to 50 s.
 	s.listeners, s.servers, err = listen(log, 75*time.Second, listeners)

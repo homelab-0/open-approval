@@ -77,4 +77,17 @@ for bad in "$workload,$caller" "$protected" "$workload,$caller,networkPolicy.ena
     exit 1
   fi
 done
+# Activation adds one isolated downstream and switches to operation readiness.
+provider="workload.servers[0].name=crm,workload.servers[0].port=8000,workload.servers[0].podLabels.app=crm"
+routes="workload.existingSecret=protected-routes"
+helm template approval "$chart" -n approvals --set "$protected,$caller,$provider,$routes" | kubeconform -strict -summary
+for bad in "$provider,$routes" "$protected,$caller,$provider" "$protected,$caller,$routes" \
+  "$protected,$caller,$provider,workload.existingSecret=open-approval-service" \
+  "$protected,$caller,$provider,gate.enabled=true,workload.existingSecret=open-approval-gate" \
+  "$protected,$caller,$provider,$routes,gate.enabled=true,$selector,$server.name=legacy"; do
+  if helm template approval "$chart" -n approvals --set "$bad" >/dev/null 2>&1; then
+    echo "Expected Helm to reject $bad" >&2
+    exit 1
+  fi
+done
 go test -tags helm -count=1 -run '^TestChart' ./internal/ci

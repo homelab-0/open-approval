@@ -5,6 +5,25 @@
 {{- with .Values.policy.existingSecret }}
 {{- $secrets = append $secrets . }}
 {{- end }}
+{{- if or .Values.workload.existingSecret .Values.workload.servers }}
+{{- if not (and .Values.workload.enabled .Values.workload.existingSecret .Values.workload.servers) }}
+{{- fail "Protected operations require workload.enabled, workload.existingSecret and workload.servers together" }}
+{{- end }}
+{{- $secrets = append $secrets .Values.workload.existingSecret }}
+{{- range $provider := .Values.workload.servers }}
+{{- range $legacy := $.Values.networkPolicy.gatedServers }}
+{{- $disjoint := false }}
+{{- range $k,$v := $provider.podLabels }}
+{{- if and (hasKey $legacy.podLabels $k) (ne (get $legacy.podLabels $k) $v) }}
+{{- $disjoint = true }}
+{{- end }}
+{{- end }}
+{{- if not $disjoint }}
+{{- fail "Protected and compatibility provider selectors must be disjoint" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if ne (len $secrets) (len (uniq $secrets)) }}
 {{- fail "Use distinct Secrets for the service, database owner, Policy and Gate" }}
 {{- end }}

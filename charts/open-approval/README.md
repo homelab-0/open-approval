@@ -67,9 +67,24 @@ workload:
 Each enabled Deployment uses a dedicated ServiceAccount with token automount disabled. The service uses `oa-approval-service`. The optional credential Gate uses `oa-approval-gate`. Only the service and `oa-approval-protected-gate` receive the read-only Workload API socket. The chart derives exact IDs as `spiffe://<trust-domain>/ns/<namespace>/sa/<serviceaccount>`. Inspect the rendered names for long releases. The client ServiceAccounts and SPIRE registrations are managed separately.
 
 - Clients must match the configured namespace and pod labels for ingress to `oa-approval-protected-gate:8443`. The Gate also verifies the client ID over mutual TLS.
-- Only the protected Gate is admitted to `oa-approval-protected-api:8444`. Its egress policy allows this service port and TCP/UDP 53 for DNS. Check other additive policies in the namespace.
-- The protected Gate uses `/readyz/identity` to join the Service once it can authenticate to the service. The protected TLS health check can then return 204. The normal service and compatibility Gate probes stay on `/readyz`.
-- **Protected operations remain unavailable.** `/readyz/workload` returns 503. Keep application traffic off this listener until the service enforces protected Runtime bindings. `gate.enabled` controls only the credential Gate. Never expose an equivalent privileged provider through both paths.
+- Only the protected Gate is admitted to `oa-approval-protected-api:8444`. Its transport-only egress policy allows this service port and TCP/UDP 53 for DNS. Check other additive policies in the namespace.
+- The transport-only protected Gate uses `/readyz/identity` to join the Service once it can authenticate to the service. The protected TLS health check can then return 204. The normal service and compatibility Gate probes stay on `/readyz`.
+- Without an operations configuration, `/readyz/workload` returns 503 on the Gate. `gate.enabled` controls only the credential Gate. Never expose an equivalent privileged provider through both paths.
+
+## Activate dedicated automation
+
+Follow the [v2 operator guide](../../docs/protected-operations.md) first. Configuring a protected Integration permanently raises its stored trust and API requirements. Use distinct owner and service database logins. Deploy the Policy, mount a separate Secret containing `routes.yaml` and the referenced provider credentials, and extend the example above with the following values.
+
+```yaml
+workload:
+  existingSecret: protected-routes
+  servers:
+    - name: crm
+      port: 8000
+      podLabels: {app: crm}
+```
+
+Only the protected Gate receives this Secret. It switches to `/readyz/workload` for readiness. The chart permits egress to the selected same-namespace provider pods on the configured TCP port and restricts their ingress to the protected Gate. Use disjoint selectors for compatibility providers. Verify the provider URL resolves to the intended Service and the configured port is the provider pod port. Inspect additional policies for other allowed paths. Restart the Gate after changing its Secret. This configuration supports dedicated automation only.
 
 ## Optional features
 
@@ -131,4 +146,6 @@ Use a unique name and labels that select only the intended provider pods. This r
 | serviceMonitor.enabled | bool | `false` | Create a metrics Service and Prometheus Operator ServiceMonitor. |
 | workload.clients | list | `[]` | Dedicated callers. Each entry needs a namespace, serviceAccount and nonempty podLabels selector. These settings control transport only. |
 | workload.enabled | bool | `false` | Enable the protected service listener and a separate protected Gate for mutual TLS checks. Requires image.digest and networkPolicy.enabled. |
+| workload.existingSecret | string | `""` | Optional Secret containing routes.yaml and downstream credentials. Empty keeps the protected Gate in transport-only mode. |
+| workload.servers | list | `[]` | Same-namespace protected providers. Set name, port and podLabels for each. Required with workload.existingSecret. |
 | workload.trustDomain | string | `""` | SPIFFE trust domain, without a scheme. Required in protected mode. |

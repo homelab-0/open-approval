@@ -59,40 +59,14 @@ var (
 // Relative paths in it are relative to the file. Every problem found is
 // returned, so the gate never starts half-configured.
 func Load(path string) (Config, error) {
-	raw, err := os.ReadFile(path) //nolint:gosec // the operator names the configuration file
-	if err != nil {
+	var f file
+	if err := decodeFile(path, &f); err != nil {
 		return Config{}, err
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	var f file
-	if err := dec.Decode(&f); err != nil {
-		return Config{}, fmt.Errorf("%s: %s", filepath.Base(path), yamlValue.ReplaceAllString(err.Error(), "a value"))
-	}
-	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
-		return Config{}, fmt.Errorf("%s: the configuration must be exactly one YAML document", filepath.Base(path))
-	}
-
-	dir := filepath.Dir(path)
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
-	secret := func(key, name string) string {
-		if !filepath.IsAbs(name) {
-			name = filepath.Join(dir, name)
-		}
-		b, err := os.ReadFile(name) //nolint:gosec // the operator names the secret file
-		if err != nil {
-			fail("%s: %v", key, err)
-			return ""
-		}
-		v := strings.TrimSpace(string(b))
-		if v == "" {
-			fail("%s names an empty file", key)
-		}
-		return v
-	}
-
-	cfg := Config{Service: Service{URL: f.Service.URL, Wait: defaultWait}, Servers: map[string]Server{}, Runtimes: map[string]Runtime{}}
+	secret := readSecret(path, fail)
+	cfg := Config{Service: Service{URL: f.Service.URL, Wait: defaultWait}, Runtimes: map[string]Runtime{}}
 	if !isHTTPURL(f.Service.URL) {
 		fail("service.url must be an http or https URL")
 	}
@@ -108,11 +82,90 @@ func Load(path string) (Config, error) {
 		}
 	}
 
-	if len(f.Servers) == 0 {
+	cfg.Servers = loadServers(f.Servers, fail, secret)
+	if len(f.Runtimes) == 0 {
+		fail("the configuration needs at least one runtime")
+	}
+	owner := map[string]string{}
+	for _, id := range slices.Sorted(maps.Keys(f.Runtimes)) {
+		hashes := f.Runtimes[id].TokenSHA256
+		key := "runtimes." + id
+		if !runtimeID.MatchString(id) {
+			key = fmt.Sprintf("runtimes.%q", id)
+			fail("%s: not a Runtime id", key)
+		}
+		if len(hashes) < 1 || len(hashes) > 2 {
+			fail("%s.token_sha256 needs one hash, or two while rotating", key)
+		}
+		for _, h := range hashes {
+			if !tokenHash.MatchString(h) {
+				fail("%s.token_sha256: each is the lowercase hex SHA-256 of a gate token", key)
+				continue
+			}
+			if other, taken := owner[h]; taken {
+				fail("%s.token_sha256: a hash is already %s's; each Runtime needs its own gate token", key, other)
+			}
+			owner[h] = id
+		}
+		cfg.Runtimes[id] = Runtime{TokenSHA256: hashes}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	return cfg, nil
+}
+
+func isHTTPURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+func decodeFile(path string, dst any) error {
+	raw, err := os.ReadFile(path) //nolint:gosec // the operator names the configuration file
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("%s: %s", filepath.Base(path), yamlValue.ReplaceAllString(err.Error(), "a value"))
+	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s: the configuration must be exactly one YAML document", filepath.Base(path))
+	}
+
+	return nil
+}
+
+func readSecret(path string, fail func(string, ...any)) func(string, string) string {
+	dir := filepath.Dir(path)
+
+	return func(key, name string) string {
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(dir, name)
+		}
+		b, err := os.ReadFile(name) //nolint:gosec // the operator names the secret file
+		if err != nil {
+			fail("%s: %v", key, err)
+			return ""
+		}
+		v := strings.TrimSpace(string(b))
+		if v == "" {
+			fail("%s names an empty file", key)
+		}
+		return v
+	}
+
+}
+
+func loadServers(in map[string]serverFile, fail func(string, ...any), secret func(string, string) string) map[string]Server {
+	out := map[string]Server{}
+	if len(in) == 0 {
 		fail("the configuration needs at least one server")
 	}
-	for _, name := range slices.Sorted(maps.Keys(f.Servers)) {
-		s := f.Servers[name]
+	for _, name := range slices.Sorted(maps.Keys(in)) {
+		s := in[name]
 		key := "servers." + name
 		if !serverName.MatchString(name) {
 			key = fmt.Sprintf("servers.%q", name)
@@ -150,42 +203,8 @@ func Load(path string) (Config, error) {
 			}
 			server.Tools[tool] = Tool(t)
 		}
-		cfg.Servers[name] = server
+		out[name] = server
 	}
 
-	if len(f.Runtimes) == 0 {
-		fail("the configuration needs at least one runtime")
-	}
-	owner := map[string]string{}
-	for _, id := range slices.Sorted(maps.Keys(f.Runtimes)) {
-		hashes := f.Runtimes[id].TokenSHA256
-		key := "runtimes." + id
-		if !runtimeID.MatchString(id) {
-			key = fmt.Sprintf("runtimes.%q", id)
-			fail("%s: not a Runtime id", key)
-		}
-		if len(hashes) < 1 || len(hashes) > 2 {
-			fail("%s.token_sha256 needs one hash, or two while rotating", key)
-		}
-		for _, h := range hashes {
-			if !tokenHash.MatchString(h) {
-				fail("%s.token_sha256: each is the lowercase hex SHA-256 of a gate token", key)
-				continue
-			}
-			if other, taken := owner[h]; taken {
-				fail("%s.token_sha256: a hash is already %s's; each Runtime needs its own gate token", key, other)
-			}
-			owner[h] = id
-		}
-		cfg.Runtimes[id] = Runtime{TokenSHA256: hashes}
-	}
-	if err := errors.Join(errs...); err != nil {
-		return Config{}, fmt.Errorf("%s: %w", filepath.Base(path), err)
-	}
-	return cfg, nil
-}
-
-func isHTTPURL(s string) bool {
-	u, err := url.Parse(s)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	return out
 }

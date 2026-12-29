@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -115,6 +116,9 @@ func TestSPIRELocal(t *testing.T) {
 	checkProtected(t, c, addr+"/healthz", "", "", 204)
 	checkProtected(t, c, addr+"/fakecrm/mcp", "", "", 503)
 	checkProtected(t, c, addr+"/fakecrm/mcp", "Authorization", "Bearer synthetic", 403)
+	exerciseProtectedGates(t, serviceSocket, gateSocket, func() *http.Client {
+		return socketClient(t, agentSocket, dedicatedIdentity, gateIdentity)
+	})
 }
 
 func awaitIssuance(t *testing.T, socket, id string) {

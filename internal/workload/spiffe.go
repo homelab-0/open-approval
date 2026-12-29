@@ -182,6 +182,21 @@ func (s *SPIFFE) ClientTLS(expected string) (*tls.Config, error) {
 }
 
 func (s *SPIFFE) VerifyPeer(state *tls.ConnectionState) (Peer, error) {
+	return s.verify(state, s.peers)
+}
+
+// VerifyServer rechecks an outgoing connection after reading the response.
+// The service is never included in the inbound origin allowlist.
+func (s *SPIFFE) VerifyServer(state *tls.ConnectionState, expected string) bool {
+	id, err := exact(expected)
+	if err != nil || id == s.source.self {
+		return false
+	}
+	_, err = s.verify(state, []spiffeid.ID{id})
+	return err == nil
+}
+
+func (s *SPIFFE) verify(state *tls.ConnectionState, peers []spiffeid.ID) (Peer, error) {
 	if state == nil || !state.HandshakeComplete || state.DidResume {
 		return Peer{}, errUnverified
 	}
@@ -197,7 +212,7 @@ func (s *SPIFFE) VerifyPeer(state *tls.ConnectionState) (Peer, error) {
 		return Peer{}, errUnverified
 	}
 	id, chains, err := x509svid.Verify(state.PeerCertificates, c.Bundles, when)
-	if err != nil || tlsconfig.AuthorizeOneOf(s.peers...)(id, chains) != nil {
+	if err != nil || tlsconfig.AuthorizeOneOf(peers...)(id, chains) != nil {
 		return Peer{}, errUnverified
 	}
 	until := c.until

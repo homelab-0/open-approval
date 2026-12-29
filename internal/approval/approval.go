@@ -87,6 +87,8 @@ const (
 
 // Invocation is the one concrete call an Integration is about to dispatch.
 type Invocation struct {
+	// Set only by the protected entry point under the registration lock.
+	authority    string
 	RuntimeID    string
 	CredentialID string
 	Digest       Digest
@@ -306,6 +308,15 @@ func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt)
 	for _, g := range grants {
 		if !matches(g, a.inv) {
 			continue
+		}
+		if a.inv.authority != "" {
+			ok, err := q.MatchesAuthority(ctx, db.MatchesAuthorityParams{RequestID: g.ApprovalRequestID, Authority: a.inv.authority})
+			if err != nil {
+				return nil, "", err
+			}
+			if !ok {
+				continue
+			}
 		}
 		if c := a.invalidation(g); c != "" {
 			cause = c
@@ -529,16 +540,21 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	}
 	// Read the time only once the lock is held: waiting for it can take a while.
 	a.now = s.clock.Now()
-	active, err := q.CredentialActive(ctx, db.CredentialActiveParams{Integration: integ.ID, RuntimeID: rt.ID, CredentialID: inv.CredentialID, Now: a.now})
-	if err != nil {
-		return nil, err
-	}
-	if !active {
-		return refuse(CodeRuntimeDisabled, "The credential is not active for this Runtime.")
-	}
-	// A disabled Runtime still shows which account the connection reaches.
-	if err := s.settleStale(ctx, q, a); err != nil {
-		return nil, err
+	if inv.authority == "" {
+		if rt.Workload != nil || integ.GateID != "" {
+			return refuse(CodeRuntimeDisabled, "A verified workload is required.")
+		}
+		active, err := q.CredentialActive(ctx, db.CredentialActiveParams{Integration: integ.ID, RuntimeID: rt.ID, CredentialID: inv.CredentialID, Now: a.now})
+		if err != nil {
+			return nil, err
+		}
+		if !active {
+			return refuse(CodeRuntimeDisabled, "The credential is not active for this Runtime.")
+		}
+		// A disabled credential Runtime still reports its provider account.
+		if err := s.settleStale(ctx, q, a); err != nil {
+			return nil, err
+		}
 	}
 	if !rt.Enabled {
 		return refuse(CodeRuntimeDisabled, reasonDisabled)
@@ -680,6 +696,9 @@ func (a *attempt) event(typ audit.EventType) audit.Event {
 	if a.rt != nil {
 		ev.Actor = audit.Actor{Kind: audit.ActorRuntime, ID: a.rt.ID}
 		ev.RepresentedUser = a.rt.Person
+	}
+	if a.inv.authority != "" {
+		ev.Data = map[string]string{"binding_id": a.rt.Workload.ID, "assignment_revision": fmt.Sprint(a.rt.Workload.Revision), "trust": "workload"}
 	}
 	if a.req != nil {
 		ev.ApprovalRequestID = &a.req.ID

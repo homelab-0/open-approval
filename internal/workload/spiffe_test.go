@@ -307,3 +307,28 @@ func TestBearerCannotReplaceTheClientSVID(t *testing.T) {
 		t.Fatal("request without a client SVID reached HTTP")
 	}
 }
+
+func TestServiceResponseRechecksTheActualConnection(t *testing.T) {
+	now := clock.NewFake(time.Now())
+	ca := spiffetest.NewCA(t)
+	until := now.Now().Add(time.Hour)
+	gate := source(t, spiffetest.Start(t, ca.Issue(t, gateID, until)), now, gateID, agentID)
+	serviceID := "spiffe://example.org/ns/approvals/sa/service"
+	srv := source(t, spiffetest.Start(t, ca.Issue(t, serviceID, now.Now().Add(time.Minute))), now, serviceID, gateID)
+	cfg, err := gate.ClientTLS(serviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client(t, cfg).Get(server(t, srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if !gate.VerifyServer(res.TLS, serviceID) || gate.VerifyServer(res.TLS, agentID) {
+		t.Fatal("response peer not pinned")
+	}
+	now.Advance(2 * time.Minute)
+	if gate.VerifyServer(res.TLS, serviceID) {
+		t.Fatal("expired connection authorized result delivery")
+	}
+}

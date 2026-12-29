@@ -1,0 +1,118 @@
+package policy
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
+)
+
+// WorkloadBinding is an administrative limit, independent of the Review
+// Requirements. The Gate observes identities. It never assigns a Person.
+type WorkloadBinding struct {
+	Origin   string     `yaml:"spiffe_id"`
+	ID       string     `yaml:"binding_id"`
+	Revision int64      `yaml:"assignment_revision"`
+	Route    string     `yaml:"route"`
+	Account  string     `yaml:"account"`
+	Actions  []string   `yaml:"actions"`
+	Resource *string    `yaml:"resource"`
+	Ceiling  Permission `yaml:"ceiling"`
+}
+
+func exactID(s string) bool {
+	id, err := spiffeid.FromString(s)
+	return err == nil && id.String() == s && id.Path() != ""
+}
+
+func (b WorkloadBinding) valid(gate string) bool {
+	if !exactID(b.Origin) || b.Origin == gate || !idRe.MatchString(b.ID) || b.Revision < 1 || !idRe.MatchString(b.Route) || b.Account == "" || !b.Ceiling.known() || len(b.Actions) == 0 {
+		return false
+	}
+	for _, a := range b.Actions {
+		if !strings.HasPrefix(a, b.Route+".") || !actionPatRe.MatchString(a) || strings.Contains(a, "*") {
+			return false
+		}
+	}
+	return true
+}
+
+func (b WorkloadBinding) Covers(route, account, action string, resource *string, perm Permission) bool {
+	return b.Route == route && b.Account == account && slices.Contains(b.Actions, action) &&
+		perm.known() && perm.Rank() <= b.Ceiling.Rank() &&
+		(resource == nil && b.Resource == nil || resource != nil && b.Resource != nil && *resource == *b.Resource)
+}
+
+func (b WorkloadBinding) Hash() string {
+	raw, _ := json.Marshal(b)
+	return hashOf(raw)
+}
+
+// IntegrationByGate never uses a Tenant or Integration supplied in a request.
+func (s *Set) IntegrationByGate(peer string) (*Integration, bool) {
+	i, ok := s.byGate[peer]
+	return i, ok
+}
+
+// Revisions in protected Tenants also fence changes to admission rules.
+// Identity recovery separately verifies the replacement issuer and subject.
+func (t *Tenant) registrationHash() (string, error) {
+	raw, err := json.Marshal(t.runtimes)
+	if err != nil {
+		return "", err
+	}
+	return hashOf(append(raw, t.protectedRules...)), nil
+}
+
+func (t *Tenant) protectIntegrations(ctx context.Context, tx pgx.Tx) error {
+	for _, id := range sortedKeys(t.integrations) {
+		i := t.integrations[id]
+		if i.GateID != "" {
+			var fenced bool
+			if err := tx.QueryRow(ctx, `SELECT row_security_active('runtime_sets') AND row_security_active('approval_requests')
+ AND row_security_active('grants') AND row_security_active('authorizations') AND row_security_active('idempotency_keys')
+ AND coalesce(current_setting('open_approval.api_version',true),'')='2'`).Scan(&fenced); err != nil {
+				return err
+			}
+			if !fenced {
+				return conflict("protected operations require row security and a separate, versioned service role")
+			}
+
+			if _, err := tx.Exec(ctx, `INSERT INTO protected_integrations(integration,gate_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, i.GateID); err != nil {
+				return err
+			}
+		}
+		var ok bool
+		err := tx.QueryRow(ctx, `SELECT coalesce((SELECT gate_id FROM protected_integrations WHERE integration=$1),'')=$2`, id, i.GateID).Scan(&ok)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return conflict("cannot downgrade or reassign a protected Integration or reuse its Gate")
+		}
+	}
+	return nil
+}
+
+// Caller holds the Tenant revision lock. Retired origins and bindings remain
+// reserved. Replacing an assignment permanently ends the old authority.
+func saveWorkload(ctx context.Context, tx pgx.Tx, rt *Runtime) error {
+	b := rt.Workload
+	if b == nil {
+		return nil
+	}
+	result, err := tx.Exec(ctx, `INSERT INTO workload_bindings(integration,runtime_id,origin,binding_id,assignment_revision,scope_hash)
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(integration,runtime_id) DO UPDATE SET
+ origin=excluded.origin,binding_id=excluded.binding_id,assignment_revision=excluded.assignment_revision,scope_hash=excluded.scope_hash
+ WHERE workload_bindings.assignment_revision<=excluded.assignment_revision`, rt.Integration, rt.ID, b.Origin, b.ID, b.Revision, b.Hash())
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() != 1 {
+		return conflict("cannot restore an older workload assignment")
+	}
+	return nil
+}

@@ -33,6 +33,7 @@ import (
 	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/httpx"
 	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
 // Deps are what the Integration API needs.
@@ -95,7 +96,32 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 		httpx.AddLogAttrs(r.Context(), "integration", integ.ID, "tenant", integ.Tenant.Slug)
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), integrationKey{}, integ)))
+		// Check the durable floor before cached replies and again after any
+		// wait. Do not hold a connection for the duration of a long poll.
+		allowed := func() bool {
+			ok, err := db.New(s.Pool).AllowsCredentials(r.Context(), integ.ID)
+			if err != nil {
+				s.unavailable(w, r, "credential floor unavailable", err)
+				return false
+			}
+			if !ok {
+				httpx.WriteProblem(w, http.StatusForbidden, "runtime_disabled", "Credential access disabled.", nil)
+			}
+			return ok
+		}
+		if !allowed() {
+			return
+		}
+		out := &recorder{header: make(http.Header), status: http.StatusOK}
+		next.ServeHTTP(out, r.WithContext(context.WithValue(r.Context(), integrationKey{}, integ)))
+		if !allowed() {
+			return
+		}
+		for name, values := range out.header {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(out.status)
+		_, _ = w.Write(out.body.Bytes())
 	})
 }
 

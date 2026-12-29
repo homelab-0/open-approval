@@ -9,6 +9,7 @@ import (
 // Workload configures an isolated listener. Peers authorize connections,
 // never a Runtime, a Person, or a tool call.
 type Workload struct {
+	GateConfig string
 	Addr       string
 	Socket     string
 	ID         string
@@ -19,6 +20,7 @@ type Workload struct {
 
 func (r *reader) workload(gate bool) *Workload {
 	c := &Workload{
+		GateConfig: r.str("OA_PROTECTED_GATE_CONFIG", ""),
 		Addr:       r.str("OA_WORKLOAD_ADDR", ""),
 		Socket:     r.str("SPIFFE_ENDPOINT_SOCKET", ""),
 		ID:         r.str("OA_SPIFFE_ID", ""),
@@ -27,7 +29,7 @@ func (r *reader) workload(gate bool) *Workload {
 	}
 	peers := r.str("OA_SPIFFE_PEERS", "")
 	// A platform-injected socket alone must not change the command's mode.
-	if c.Addr == "" && c.ID == "" && peers == "" && c.ServiceURL == "" && c.ServiceID == "" {
+	if c.Addr == "" && c.ID == "" && peers == "" && c.ServiceURL == "" && c.ServiceID == "" && c.GateConfig == "" {
 		return nil
 	}
 	if c.Addr == "" || c.ID == "" || peers == "" || c.Socket == "" {
@@ -37,6 +39,9 @@ func (r *reader) workload(gate bool) *Workload {
 		c.Peers = append(c.Peers, strings.TrimSpace(p))
 	}
 	if !gate {
+		if c.GateConfig != "" {
+			r.fail("OA_PROTECTED_GATE_CONFIG is only used by a protected Gate")
+		}
 		if c.ServiceURL != "" || c.ServiceID != "" {
 			r.fail("OA_WORKLOAD_SERVICE_URL and OA_SPIFFE_SERVICE_ID are only used by the Gate")
 		}

@@ -1,8 +1,8 @@
 # Verify an MCP Gate and a dedicated workload with SPIFFE
 
-The optional protected listeners support **transport verification only**. A dedicated workload authenticates the MCP Gate and the Gate authenticates the workload. On a second connection, the Gate and the Open Approval service authenticate each other.
+Start with **transport verification**. A dedicated workload authenticates the MCP Gate and the Gate authenticates the workload. On a second connection, the Gate and the Open Approval service authenticate each other.
 
-A successful health check proves the peers can establish mutual TLS. It does not bind a Runtime to a Person, accept Delegation or permit a tool call. The [protected Integration API](https://github.com/homelab-0/open-approval/issues/92) must enforce those checks before protected operations become available. The listeners are off by default. Keep existing credential routes separate.
+A successful health check proves the peers can establish mutual TLS. It does not bind a Runtime to a Person, accept Delegation or permit a tool call. To test a dedicated automation Runtime, follow the [protected operations guide](protected-operations.md) after verifying both hops. The listeners are off by default. Keep existing credential routes separate.
 
 ## Prepare the three identities
 
@@ -50,7 +50,7 @@ OA_WORKLOAD_SERVICE_URL=https://oa-approval-protected-api:8444
 OA_SPIFFE_SERVICE_ID=spiffe://example.org/ns/approvals/sa/oa-approval-service
 ```
 
-Leave `OA_GATE_CONFIG` and `OA_GATE_ADDR` unset on this process. It never loads the credential configuration, opens a plaintext Gate port, or contacts a provider. Missing or conflicting settings fail startup. A socket injected by the platform alone does not select protected mode.
+Leave `OA_GATE_CONFIG` and `OA_GATE_ADDR` unset on this process. The Gate never loads the v1 configuration or opens a plaintext port. Leave `OA_PROTECTED_GATE_CONFIG` unset for transport checks. In this mode it never contacts a provider. Missing or conflicting settings fail startup. A socket injected by the platform alone does not select protected mode.
 
 The dedicated client must present its own X.509-SVID and verify the Gate's exact ID against its current bundles. Use the [SPIFFE mutual TLS client](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig#MTLSClientConfig) with an exact ID authorizer. Omit bearer tokens, cookies, proxy identity headers and trailers.
 
@@ -60,10 +60,10 @@ The dedicated client must present its own X.509-SVID and verify the Gate's exact
 | --- | --- | --- |
 | Private metrics | `GET /healthz` | 200 while the process serves |
 | Private metrics | `GET /readyz/identity` | 200 with usable local identity and peer bundles. On the Gate this also requires a successful service handshake and probe. Otherwise 503. |
-| Private metrics | `GET /readyz/workload` | 503 while protected operations are unavailable |
-| Private metrics | `GET /readyz` | 503 on a protected Gate. The service retains its existing database and Policy checks. |
+| Private metrics | `GET /readyz/workload` | 503 in transport-only mode. For v2 the service needs a current enabled automation binding. The Gate checks each configured tool against live registration and Policy. |
+| Private metrics | `GET /readyz` | The protected Gate reports workload readiness. The service retains its database and Policy checks. |
 | Protected TLS | `GET /healthz` | 204 for an authenticated peer with a healthy transport path |
-| Protected TLS | MCP and Integration operations | 503 even for a valid peer. No approval or dispatch. |
+| Protected TLS | MCP and Integration operations | 503 in transport-only mode. Explicitly configured routes enforce [v2](../api/protected-v2.md). |
 
 Unknown peers and clients without certificates cannot complete mutual TLS. Conflicting credentials or forwarded identity headers on a valid connection return 403. Each incoming request rechecks the two certificates used for its handshake against the current trust bundles. TLS session resumption is disabled.
 
@@ -85,4 +85,4 @@ To use existing installations instead, use a disposable Linux environment with D
 go test -tags spiretest -race -count=1 -run '^TestSPIRELocal$' -v ./internal/app
 ```
 
-This check starts a loopback SPIRE server and three temporary agents. It uses Unix user selectors and separate sockets for the synthetic roles. It requires successful mutual TLS across both hops, a rejected bearer credential and a closed MCP path. It does not establish Kubernetes attestation, process isolation or [release acceptance](https://github.com/homelab-0/open-approval/issues/88#issuecomment-8170123948).
+This check starts a loopback SPIRE server and three temporary agents. It uses Unix user selectors and separate sockets for the synthetic roles. It checks mutual TLS across both hops, rejection of bearer credentials and a closed MCP path in transport-only mode. It then activates a dedicated automation route, records an inbox Decision and checks that duplicate deliveries across two Gates reach the synthetic provider only once. It does not establish Kubernetes attestation, process isolation or [release acceptance](https://github.com/homelab-0/open-approval/issues/88#issuecomment-8170123948).

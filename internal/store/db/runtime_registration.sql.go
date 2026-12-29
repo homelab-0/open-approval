@@ -12,6 +12,36 @@ import (
 	"github.com/google/uuid"
 )
 
+const allowsCredentials = `-- name: AllowsCredentials :one
+SELECT (NOT EXISTS (SELECT FROM protected_integrations WHERE integration = $1))::boolean
+`
+
+func (q *Queries) AllowsCredentials(ctx context.Context, integration string) (bool, error) {
+	row := q.db.QueryRow(ctx, allowsCredentials, integration)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const blockProtectedAuthorizations = `-- name: BlockProtectedAuthorizations :exec
+UPDATE authorizations a SET replay_blocked = true
+WHERE a.integration = $1 AND a.runtime_id = $2
+  AND NOT replay_blocked
+  AND EXISTS (SELECT FROM protected_integrations p WHERE p.integration = a.integration)
+`
+
+type BlockProtectedAuthorizationsParams struct {
+	Integration string
+	RuntimeID   string
+}
+
+// The Kill Switch also closes the interval between spending a one-time
+// Grant and dispatch. Never prevent later settlement of a write.
+func (q *Queries) BlockProtectedAuthorizations(ctx context.Context, arg BlockProtectedAuthorizationsParams) error {
+	_, err := q.db.Exec(ctx, blockProtectedAuthorizations, arg.Integration, arg.RuntimeID)
+	return err
+}
+
 const cancelRuntimeRequests = `-- name: CancelRuntimeRequests :many
 UPDATE approval_requests SET state='cancelled', cancel_reason = $1::text, decided_at = $2::timestamptz
 WHERE integration = $3 AND runtime_id = $4 AND state='pending'
@@ -163,6 +193,22 @@ func (q *Queries) EndRuntimeGrants(ctx context.Context, arg EndRuntimeGrantsPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const matchesAuthority = `-- name: MatchesAuthority :one
+SELECT EXISTS (SELECT FROM protected_requests WHERE request_id = $1 AND authority = $2)::boolean
+`
+
+type MatchesAuthorityParams struct {
+	RequestID uuid.UUID
+	Authority string
+}
+
+func (q *Queries) MatchesAuthority(ctx context.Context, arg MatchesAuthorityParams) (bool, error) {
+	row := q.db.QueryRow(ctx, matchesAuthority, arg.RequestID, arg.Authority)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const replayAllowed = `-- name: ReplayAllowed :one

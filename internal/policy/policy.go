@@ -13,6 +13,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ import (
 
 // Set is every Tenant's Policy, as loaded together from one directory.
 type Set struct {
+	byGate    map[string]*Integration
 	tenants   map[string]*Tenant
 	byHash    map[[sha256.Size]byte]*Integration
 	bySubject map[subjectKey]personRef
@@ -49,6 +51,7 @@ type subjectKey struct{ issuer, subject string }
 
 // Tenant is one Tenant's Policy.
 type Tenant struct {
+	protectedRules  string
 	OIDCRoles       bool
 	RoleEpoch       int64
 	roles           roleConfig
@@ -75,12 +78,14 @@ type Person struct {
 
 // Integration is an authenticated service client of one Tenant.
 type Integration struct {
+	GateID string
 	ID     string
 	Tenant *Tenant
 }
 
 // Runtime is one agent backend identity within an Integration.
 type Runtime struct {
+	Workload      *WorkloadBinding `json:",omitempty"`
 	Name          string
 	CredentialIDs []string
 	ID            string
@@ -562,15 +567,17 @@ type personDoc struct {
 }
 
 type integrationDoc struct {
+	GateID      string   `yaml:"gate_spiffe_id"`
 	TokenSHA256 []string `yaml:"token_sha256"`
 }
 
 type runtimeDoc struct {
-	Name          string   `yaml:"name"`
-	Type          string   `yaml:"type"`
-	CredentialIDs []string `yaml:"credential_ids"`
-	Person        string   `yaml:"person"`
-	Enabled       *bool    `yaml:"enabled"`
+	Workload      *WorkloadBinding `yaml:"workload"`
+	Name          string           `yaml:"name"`
+	Type          string           `yaml:"type"`
+	CredentialIDs []string         `yaml:"credential_ids"`
+	Person        string           `yaml:"person"`
+	Enabled       *bool            `yaml:"enabled"`
 }
 
 type ruleDoc struct {
@@ -669,7 +676,7 @@ func policyFiles(dir string) ([]string, error) {
 // checking what must be unique across the deployment. A Tenant that collides
 // with one before it is left out, its problems reported by its source.
 func assemble(tenants []*Tenant, deploymentIssuer string) (*Set, map[string][]error) {
-	set := &Set{tenants: map[string]*Tenant{}, byHash: map[[sha256.Size]byte]*Integration{}, bySubject: map[subjectKey]personRef{}}
+	set := &Set{byGate: map[string]*Integration{}, tenants: map[string]*Tenant{}, byHash: map[[sha256.Size]byte]*Integration{}, bySubject: map[subjectKey]personRef{}}
 	integrationOwner := map[string]string{}
 	rejected := map[string][]error{}
 	for _, t := range tenants {
@@ -678,7 +685,14 @@ func assemble(tenants []*Tenant, deploymentIssuer string) (*Set, map[string][]er
 		if _, dup := set.tenants[t.Slug]; dup {
 			errs = append(errs, fmt.Errorf("%s: tenant %q is defined twice", name, t.Slug))
 		}
+		gates := map[string]bool{}
 		for _, id := range sortedKeys(t.integrations) {
+			if peer := t.integrations[id].GateID; peer != "" {
+				if gates[peer] || set.byGate[peer] != nil {
+					errs = append(errs, fmt.Errorf("%s: a Gate must identify one Integration", name))
+				}
+				gates[peer] = true
+			}
 			if other, dup := integrationOwner[id]; dup {
 				errs = append(errs, fmt.Errorf("%s: integration %q is already defined by tenant %q", name, id, other))
 			}
@@ -723,6 +737,9 @@ func assemble(tenants []*Tenant, deploymentIssuer string) (*Set, map[string][]er
 		set.tenants[t.Slug] = t
 		for id := range t.integrations {
 			integrationOwner[id] = t.Slug
+			if peer := t.integrations[id].GateID; peer != "" {
+				set.byGate[peer] = t.integrations[id]
+			}
 		}
 		for h, p := range t.people {
 			set.bySubject[subjectKey{p.Issuer, p.Subject}] = personRef{tenant: t, handle: h}
@@ -844,7 +861,15 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 		if !slugRe.MatchString(id) {
 			errs = append(errs, fail("integrations: invalid id %q", id))
 		}
-		if n := len(integ.TokenSHA256); n < 1 || n > 2 {
+		if integ.GateID != "" {
+			if !exactID(integ.GateID) || len(integ.TokenSHA256) != 0 {
+				errs = append(errs, fail("integrations.%s: require an exact Gate SPIFFE ID without tokens", id))
+			}
+			rules := doc
+			rules.People = nil
+			rawRules, _ := json.Marshal(rules)
+			t.protectedRules = hashOf(rawRules)
+		} else if n := len(integ.TokenSHA256); n < 1 || n > 2 {
 			errs = append(errs, fail("integrations.%s: token_sha256 must list one or two hashes", id))
 		}
 		for _, h := range integ.TokenSHA256 {
@@ -852,7 +877,7 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 				errs = append(errs, fail("integrations.%s: token_sha256 entries must be 64 lowercase hex characters", id))
 			}
 		}
-		t.integrations[id] = &Integration{ID: id, Tenant: t}
+		t.integrations[id] = &Integration{ID: id, Tenant: t, GateID: integ.GateID}
 		t.hashes[id] = integ.TokenSHA256
 	}
 
@@ -861,6 +886,7 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 		errs = append(errs, fail("runtime_revision must be positive"))
 	}
 	credentials := map[string]bool{}
+	origins := map[string]bool{}
 	for _, integ := range sortedKeys(doc.Runtimes) {
 		if _, ok := t.integrations[integ]; !ok {
 			errs = append(errs, fail("runtimes: unknown integration %q", integ))
@@ -873,7 +899,13 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 			if !validType {
 				errs = append(errs, fail("runtimes.%s.%s: require type personal with a person or automation without one", integ, id))
 			}
-			if len(r.CredentialIDs) < 1 || len(r.CredentialIDs) > 2 {
+			if gate := doc.Integrations[integ].GateID; gate != "" {
+				if r.Workload == nil || !r.Workload.valid(gate) || len(r.CredentialIDs) > 0 || origins[r.Workload.Origin] {
+					errs = append(errs, fail("runtimes.%s.%s: require one distinct workload binding without credentials", integ, id))
+				} else {
+					origins[r.Workload.Origin] = true
+				}
+			} else if r.Workload != nil || len(r.CredentialIDs) < 1 || len(r.CredentialIDs) > 2 {
 				errs = append(errs, fail("runtimes.%s.%s: specify one or two credential_ids", integ, id))
 			}
 			for _, c := range r.CredentialIDs {
@@ -891,7 +923,7 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 				}
 			}
 			enabled := r.Enabled == nil || *r.Enabled
-			t.runtimes[integ][id] = &Runtime{Name: r.Name, CredentialIDs: r.CredentialIDs, ID: id, Integration: integ, Person: r.Person, Enabled: enabled}
+			t.runtimes[integ][id] = &Runtime{Workload: r.Workload, Name: r.Name, CredentialIDs: r.CredentialIDs, ID: id, Integration: integ, Person: r.Person, Enabled: enabled}
 		}
 	}
 

@@ -182,12 +182,12 @@ func (r recovery) apply(ctx context.Context, tx pgx.Tx, login, dir, issuer strin
 	if issuer != r.Replacement.Issuer || t.people[r.Handle].binding() != replacement {
 		return errors.New("policy does not match the authorized replacement")
 	}
-	raw, err := json.Marshal(t.runtimes)
+	fingerprint, err := t.registrationHash()
 	if err != nil {
 		return err
 	}
 	var matches bool
-	err = tx.QueryRow(ctx, `SELECT revision=$2 AND fingerprint=$3 FROM runtime_sets WHERE tenant=$1`, r.Tenant, t.RuntimeRevision, hashOf(raw)).Scan(&matches)
+	err = tx.QueryRow(ctx, `SELECT revision=$2 AND fingerprint=$3 FROM runtime_sets WHERE tenant=$1`, r.Tenant, t.RuntimeRevision, fingerprint).Scan(&matches)
 	if err != nil {
 		return err
 	}

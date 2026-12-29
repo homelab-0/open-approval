@@ -45,9 +45,16 @@ func runGate(ctx context.Context, getenv func(string) string, stderr io.Writer) 
 			fmt.Fprintln(stderr, "open-approval: invalid SPIFFE service identity")
 			return 1
 		}
+		if w.GateConfig != "" {
+			if err := protected.Activate(w.GateConfig, w.Peers); err != nil {
+				fmt.Fprintf(stderr, "open-approval: protected Gate: %v\n", err)
+				return 1
+			}
+			defer protected.Close()
+		}
 		front.addr, front.tlsConfig, front.h = w.Addr, identity.ServerTLS(), protected
-		workloadProbes(ops, protected.IdentityReady)
-		ops.HandleFunc("GET /readyz", workloadUnavailable)
+		workloadProbes(ops, protected.IdentityReady, protected.Ready)
+		ops.HandleFunc("GET /readyz", workloadProbe(protected.Ready))
 	} else {
 		cfg, err := gate.Load(env.ConfigFile)
 		if err != nil {

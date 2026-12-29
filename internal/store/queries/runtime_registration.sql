@@ -30,3 +30,17 @@ RETURNING *;
 UPDATE grants SET state='revoked', revoked_at = @now::timestamptz
 WHERE integration = @integration AND runtime_id = @runtime_id AND state='active'
 RETURNING *;
+
+-- name: AllowsCredentials :one
+SELECT (NOT EXISTS (SELECT FROM protected_integrations WHERE integration = @integration))::boolean;
+
+-- name: MatchesAuthority :one
+SELECT EXISTS (SELECT FROM protected_requests WHERE request_id = @request_id AND authority = @authority)::boolean;
+
+-- name: BlockProtectedAuthorizations :exec
+-- The Kill Switch also closes the interval between spending a one-time
+-- Grant and dispatch. Never prevent later settlement of a write.
+UPDATE authorizations a SET replay_blocked = true
+WHERE a.integration = @integration AND a.runtime_id = @runtime_id
+  AND NOT replay_blocked
+  AND EXISTS (SELECT FROM protected_integrations p WHERE p.integration = a.integration);

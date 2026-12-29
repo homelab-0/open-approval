@@ -20,6 +20,7 @@ type Verifier interface {
 	ServerTLS() *tls.Config
 	ClientTLS(expected string) (*tls.Config, error)
 	VerifyPeer(*tls.ConnectionState) (Peer, error)
+	VerifyServer(*tls.ConnectionState, string) bool
 	Ready() bool
 }
 

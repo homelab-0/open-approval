@@ -48,6 +48,10 @@ workload:
   trustDomain: ""
   # -- Dedicated callers. Each entry needs a namespace, serviceAccount and nonempty podLabels selector. These settings control transport only.
   clients: []
+  # -- Optional Secret containing routes.yaml and downstream credentials. Empty keeps the protected Gate in transport-only mode.
+  existingSecret: ""
+  # -- Same-namespace protected providers. Set name, port and podLabels for each. Required with workload.existingSecret.
+  servers: []
 networkPolicy:
   # -- Restrict ingress to the Integration API and any selected MCP servers.
   enabled: false

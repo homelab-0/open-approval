@@ -198,6 +198,14 @@
               }
             }
           }
+        },
+        "existingSecret": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+        },
+        "servers": {
+          "$ref": "#/properties/networkPolicy/properties/gatedServers"
         }
       }
     },

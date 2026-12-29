@@ -70,12 +70,22 @@ spec:
     - ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
+    {{- range .Values.workload.servers }}
+    - ports:
+        - {protocol: TCP, port: {{ .port }}}
+      to:
+        - podSelector:
+            matchLabels: {{ .podLabels | toJson }}
+    {{- end }}
     {{- end }}
 {{- end }}
 {{- $names := dict }}
-{{- range .Values.networkPolicy.gatedServers }}
+{{- range $mode, $providers := dict "gate" .Values.networkPolicy.gatedServers "protected-gate" .Values.workload.servers }}
+{{- range $providers }}
+{{- if eq $mode "gate" }}
 {{- if not (and $.Values.networkPolicy.enabled $.Values.gate.enabled) }}
 {{- fail "gatedServers requires both gate.enabled and networkPolicy.enabled" }}
+{{- end }}
 {{- end }}
 {{- if hasKey $names .name }}
 {{- fail "Each gated server must have a unique name" }}
@@ -85,7 +95,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: oa-{{ $.Release.Name }}-mcp-{{ .name }}
+  name: oa-{{ $.Release.Name }}-{{ if eq $mode "protected-gate" }}protected-{{ end }}mcp-{{ .name }}
 spec:
   podSelector:
     matchLabels: {{ .podLabels | toJson }}
@@ -97,5 +107,6 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "oa.labels" $ | nindent 14 }}
-              app.kubernetes.io/component: gate
+              app.kubernetes.io/component: {{ $mode }}
+{{- end }}
 {{- end }}
