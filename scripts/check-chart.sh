@@ -31,6 +31,20 @@ if grep -q '^kind: Secret$' <<<"$expanded"; then
   exit 1
 fi
 
+# Allow no chart ingress for externally managed inbox and metrics ports.
+helm template check "$chart" --set-json 'networkPolicy={"enabled":true,"inboxSources":[],"metricsSources":[]}' |
+  kubeconform -strict -summary
+for key in inboxSources metricsSources; do
+  src="networkPolicy.$key[0]"
+  for bad in "$src.namespace=edge,$src.podLabels.app=edge" "networkPolicy.enabled=true,$src.namespace=edge" \
+    "networkPolicy.enabled=true,$src.podLabels.app=edge" "networkPolicy.enabled=true,$src.namespace=wrong.name,$src.podLabels.app=edge"; do
+    if helm template check "$chart" --set "$bad" >/dev/null 2>&1; then
+      echo "Expected Helm to reject $bad" >&2
+      exit 1
+    fi
+  done
+done
+
 # HTTPRoute and ServiceMonitor need CRDs provided by the operator.
 helm template check "$chart" --set httpRoute.enabled=true,httpRoute.gatewayName=edge \
   --set serviceMonitor.enabled=true --set-string 'policy.inline=tenant: synthetic' >/dev/null

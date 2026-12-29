@@ -244,6 +244,19 @@
         "enabled": {
           "type": "boolean"
         },
+        "inboxSources": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["namespace", "podLabels"],
+            "properties": {
+              "namespace": {"$ref": "#/properties/workload/properties/clients/items/properties/namespace"},
+              "podLabels": {"$ref": "#/properties/workload/properties/clients/items/properties/podLabels"}
+            }
+          }
+        },
+        "metricsSources": {"$ref": "#/properties/networkPolicy/properties/inboxSources"},
         "integrationNamespace": {
           "type": "string"
         },

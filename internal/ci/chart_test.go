@@ -354,3 +354,52 @@ func TestChartProtectedProviderNamespaces(t *testing.T) {
 		t.Fatal("explicit release namespace must retain provider ingress protection")
 	}
 }
+
+func TestChartInboxAndMetricsSources(t *testing.T) {
+	const controls = `  enabled: true
+  inboxSources:
+    - {namespace: edge, podLabels: {app: ingress}}
+  metricsSources:
+    - {namespace: observability, podLabels: {app: collector}}
+`
+	for _, tc := range []struct {
+		name, values string
+		want         map[int]string
+	}{
+		{"protected defaults", chartValues, map[int]string{}},
+		{"separate allowlists", strings.Replace(chartValues, "  enabled: true\n", controls, 1),
+			map[int]string{8080: "edge/ingress", 9090: "observability/collector"}},
+		{"external policies", "networkPolicy: {enabled: true, inboxSources: [], metricsSources: []}", map[int]string{}},
+		{"compatibility defaults", "networkPolicy: {enabled: true}", map[int]string{8080: "all", 9090: "all"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := chart(t, tc.values)
+			service, ok := items["NetworkPolicy/oa-approval-api"]
+			if !ok || strings.Join(service.Spec.PolicyTypes, ",") != "Ingress" {
+				t.Fatal("service requires an ingress policy even without allow rules")
+			}
+			for _, rule := range service.Spec.Ingress {
+				if len(rule.Ports) == 0 {
+					t.Fatal("unrestricted service ingress")
+				}
+				for _, p := range rule.Ports {
+					if p.Port == 8444 {
+						continue
+					}
+					source := "all"
+					if len(rule.From) == 1 {
+						from := rule.From[0]
+						source = from.Namespace.Labels["kubernetes.io/metadata.name"] + "/" + from.Pod.Labels["app"]
+					}
+					if len(rule.From) > 1 || tc.want[p.Port] != source {
+						t.Fatalf("unexpected ingress for %d from %q", p.Port, source)
+					}
+					delete(tc.want, p.Port)
+				}
+			}
+			if len(tc.want) != 0 {
+				t.Fatalf("missing ingress %v", tc.want)
+			}
+		})
+	}
+}

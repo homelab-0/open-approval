@@ -57,6 +57,10 @@ workload:
 networkPolicy:
   # -- Restrict ingress to the Integration API and any selected MCP servers.
   enabled: false
+  # -- Inbox (8080) sources with namespace and podLabels. An empty list grants nothing. Omitted or null grants nothing in protected mode and preserves unrestricted credential-only ingress otherwise.
+  inboxSources: null
+  # -- Metrics (9090) sources with namespace and podLabels. Same defaults as inboxSources.
+  metricsSources: null
   # -- Also admit pods from this namespace to the Integration API only.
   integrationNamespace: ""
   # -- Same-namespace servers to isolate. Set `name`, `podLabels` and `port` (the TCP pod port) for each entry.

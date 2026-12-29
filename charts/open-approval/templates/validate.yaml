@@ -1,3 +1,6 @@
+{{- if and (not .Values.networkPolicy.enabled) (or (kindIs "slice" .Values.networkPolicy.inboxSources) (kindIs "slice" .Values.networkPolicy.metricsSources)) }}
+{{- fail "Inbox and metrics source lists require networkPolicy.enabled" }}
+{{- end }}
 {{- $secrets := list .Values.existingSecret .Values.migration.existingSecret }}
 {{- if .Values.gate.enabled }}
 {{- $secrets = append $secrets .Values.gate.existingSecret }}
