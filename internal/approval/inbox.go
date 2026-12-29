@@ -42,6 +42,7 @@ type Inbox struct {
 type Summary struct {
 	ID              uuid.UUID
 	Title           string
+	Integration     string
 	RuntimeID       string
 	RuntimeName     string
 	RepresentedUser string // empty when the Runtime acts for no one
@@ -139,7 +140,7 @@ func (s *Service) inSnapshot(ctx context.Context, fn func(*db.Queries) error) er
 // summarize presents a stored request and its Decisions.
 func summarize(tenant *policy.Tenant, row db.ApprovalRequest, decisions []db.Decision, now time.Time) Summary {
 	sum := Summary{
-		ID: row.ID, Title: row.ActionTitle, RuntimeID: row.RuntimeID, RepresentedUser: deref(row.RepresentedUser),
+		ID: row.ID, Title: row.ActionTitle, Integration: row.Integration, RuntimeID: row.RuntimeID, RepresentedUser: deref(row.RepresentedUser),
 		ActionID: row.ActionID, ConnectionLabel: row.ConnectionLabel,
 		Permission:   Permission(row.EffectivePermission),
 		Requirements: int(row.RequirementCount), State: toRequest(row, now).State,
@@ -260,7 +261,7 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 	d.CanCancel = d.State == StatePending && tenant.IsAdmin(handle)
 	approved := approvedBy(decisions)
 	if r, ok := review(tenant, row, approved, now); ok {
-		d.ReviewRequirements = reviewRequirements(r, d.RepresentedUser, d.Decisions)
+		d.ReviewRequirements = reviewRequirements(r, d.Decisions)
 	}
 	if d.CanDecide {
 		d.Offers = offersFor(tenant, row)
@@ -279,18 +280,17 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 
 // ReviewRequirement is one Review Requirement as the request page shows it.
 type ReviewRequirement struct {
-	// Who names its eligible Reviewers in plain words.
-	Who string
+	Requirement policy.Requirement
 	// By is the approving Decision that meets it, or nil while it waits.
 	By *Decision
 }
 
 // reviewRequirements lists the requirements of a review, each with the
 // Decision meeting it.
-func reviewRequirements(r policy.Review, representedUser string, decisions []Decision) []ReviewRequirement {
+func reviewRequirements(r policy.Review, decisions []Decision) []ReviewRequirement {
 	out := make([]ReviewRequirement, len(r.Requirements))
 	for i, req := range r.Requirements {
-		out[i].Who = req.Words(representedUser)
+		out[i].Requirement = req
 		if j := slices.IndexFunc(decisions, func(d Decision) bool { return d.Reviewer == r.MetBy[i] }); r.MetBy[i] != "" && j >= 0 {
 			out[i].By = &decisions[j]
 		}

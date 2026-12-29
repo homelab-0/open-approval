@@ -99,7 +99,7 @@ The action is the Gate server name plus the original tool name. A floor raises t
 
 ## Use identity provider roles
 
-The inbox requests `openid profile` and displays the verified ID token's `name`, then `preferred_username`, then the enrolled handle. Sign out and back in to pick up a new name. The issuer and subject still identify the Person. Policy, Runtime registrations and audit records continue to use stable identifiers.
+The inbox requests `openid profile` and displays the verified ID token's `name`, then `preferred_username`, then the enrolled handle. Your own requests, reviews, grants and outcomes use your session name with “(you)” when it differs from your handle. Other people see your stable handle. Sign out and back in to pick up a new name. The issuer and subject still identify the Person. Policy, Runtime registrations and audit records continue to use stable identifiers.
 
 By default, Policy controls roles. To delegate them for one Tenant on v0.2.0 or later, first upgrade all replicas with the existing Policy. Migration 16 adds session and channel cursor columns, plus tables for the current role source and latest role assertion per Person. Assign at least one enrolled admin before switching. Configure the inbox application to supply an ID token with a string array such as `"roles": ["OpenApproval.Admin", "OpenApproval.Reviewer"]`.
 

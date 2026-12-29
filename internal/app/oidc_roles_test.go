@@ -303,3 +303,40 @@ func TestOIDCProfile_RoleRemovalWhileWaitingForRequestLock(t *testing.T) {
 		})
 	}
 }
+
+func TestOIDCProfile_RequestShowsViewerNameWithoutChangingAttribution(t *testing.T) {
+	oa := oatest.Start(t, managedRoles(household))
+	gw := oa.Integration(gatewayToken)
+	ref := pendingRef(t, authorize(gw, "alice-assistant", "contact", "ask"))
+	oa.Issuer.SetProfile("alice-subject", map[string]any{"name": "Alice <Lab>", "roles": []string{"OpenApproval.Reviewer"}})
+	b := oa.Browser(t)
+	const label = "Alice <Lab> (you)"
+	if p := b.SignIn("alice-subject"); !strings.Contains(p.Text("needs"), label) {
+		t.Fatalf("inbox row = %q", p.Text("needs"))
+	}
+	p := b.Get(requestPath(ref))
+	if p.Text("represented-user") != label || !strings.Contains(p.Text("asking"), label) || !strings.Contains(p.Text("requirements"), label) || strings.Contains(p.Body, "Alice <Lab>") {
+		t.Fatalf("pending attribution = %q / %q / %q", p.Text("represented-user"), p.Text("asking"), p.Text("requirements"))
+	}
+	if p.Text("runtime") != "alice-assistant" || p.Text("integration") != "gateway" {
+		t.Fatal("missing stable requester identity")
+	}
+	p = p.Form("decision").Set("verdict", "approve").Submit()
+	if !strings.Contains(p.Text("reviews"), "Approved by "+label) || !strings.Contains(p.Text("asking"), label) || p.Text("represented-user") != label {
+		t.Fatalf("decided attribution = %q / %q", p.Text("reviews"), p.Text("asking"))
+	}
+	if !strings.Contains(b.Get("/").Text("recent"), label) || !strings.Contains(b.Get("/grants").Text("runtime-gateway-alice-assistant-h"), label) {
+		t.Fatal("missing viewer name in recent decisions or grants")
+	}
+	// Another viewer can even have a name matching the original person's handle.
+	oa.Issuer.SetProfile("sam-subject", map[string]any{"name": "alice", "roles": []string{"OpenApproval.Admin"}})
+	other := requestPage(t, oa, "sam-subject", ref)
+	if other.Text("represented-user") != "alice" || !strings.Contains(other.Text("reviews"), "Approved by alice") || strings.Contains(other.Text("reviews"), "(you)") {
+		t.Fatal("display name collision changed attribution")
+	}
+	events := eventsOfType(oa.AuditEvents(), "decision.recorded")
+	if len(events) != 1 || events[0]["reviewer"] != "alice" {
+		t.Fatal("audit reviewer must remain the enrolled handle")
+	}
+	allowed(t, authorize(gw, "alice-assistant", "contact", "retry"))
+}

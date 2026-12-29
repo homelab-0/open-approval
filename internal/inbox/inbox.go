@@ -149,9 +149,28 @@ type shellPage struct {
 }
 
 type viewerView struct {
-	Tenant, Name string
-	Reviewer     bool
-	Admin        bool
+	Tenant, Name, Handle string
+	Reviewer             bool
+	Admin                bool
+}
+
+// PersonLabel uses only the viewer's own verified profile. A matching
+// display name alone never identifies a person or changes a decision.
+func (v viewerView) PersonLabel(handle string) string {
+	if handle != "" && handle == v.Handle && v.Name != handle {
+		return v.Name + " (you)"
+	}
+	return handle
+}
+
+// PendingRow carries the viewer-specific label into the shared row template.
+func (v viewerView) PendingRow(s approval.Summary) pendingRow {
+	return pendingRow{Summary: s, Person: v.PersonLabel(s.RepresentedUser)}
+}
+
+type pendingRow struct {
+	approval.Summary
+	Person string
 }
 
 // soloPage is a page outside the shell.
@@ -460,7 +479,7 @@ func (v *viewer) view() viewerView {
 	if name == "" {
 		name = v.person.Handle
 	}
-	return viewerView{Name: name, Reviewer: v.tenant.HasReviewerRole(v.person.Handle), Tenant: v.tenant.Slug, Admin: v.tenant.IsAdmin(v.person.Handle)}
+	return viewerView{Name: name, Handle: v.person.Handle, Reviewer: v.tenant.HasReviewerRole(v.person.Handle), Tenant: v.tenant.Slug, Admin: v.tenant.IsAdmin(v.person.Handle)}
 }
 
 func (s *server) problem(w http.ResponseWriter, status int, id, heading, detail string) {

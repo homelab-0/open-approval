@@ -3,7 +3,7 @@
 {{define "row"}}
 <tr id="request-{{.ID}}">
   <td><a class="t" href="/requests/{{.ID}}">{{.Title}}</a>
-    <div class="row small muted">{{if .RepresentedUser}}{{template "avatar" .RepresentedUser}}{{end}}<span>{{with .RuntimeName}}{{.}} · {{end}}{{.RuntimeID}}</span>{{if .RepresentedUser}}<span class="faint">for</span> <span>{{.RepresentedUser}}</span>{{end}}</div></td>
+    <div class="row small muted">{{if .Person}}{{template "avatar" .Person}}{{end}}<span>{{with .RuntimeName}}{{.}} · {{end}}{{.RuntimeID}}</span>{{if .Person}}<span class="faint">for</span> <span>{{.Person}}</span>{{end}}</div></td>
   <td class="hide-sm"><code>{{.ActionID}}</code><div class="small faint">{{.ConnectionLabel}}</div></td>
   <td>{{template "permission" .Permission}}</td>
   <td class="hide-sm muted">{{.Approvals}}/{{.Requirements}}</td>
@@ -16,7 +16,7 @@
 {{with .Inbox.Unknown}}<div class="callouts" aria-label="Unknown Outcomes">{{range .}}
   <a class="callout" id="unknown-{{.AuthorizationID}}" href="/outcomes/{{.AuthorizationID}}">{{icon "clock"}}<span class="body">
     <span class="t">No one knows whether this ran</span>
-    <span class="small">{{.RuntimeID}} was allowed <code>{{.ActionID}}</code>{{with .RepresentedUser}} for {{.}}{{end}} {{ago .AuthorizedAt}}. Until someone checks and settles it, the same Invocation from this Runtime is refused.</span>
+    <span class="small">{{.RuntimeID}} was allowed <code>{{.ActionID}}</code>{{with .RepresentedUser}} for {{$.Viewer.PersonLabel .}}{{end}} {{ago .AuthorizedAt}}. Until someone checks and settles it, the same Invocation from this Runtime is refused.</span>
   </span></a>{{end}}
 </div>{{end}}
 <div class="stack">
@@ -25,7 +25,7 @@
   {{if .Inbox.NeedsYou}}
   <table class="table" id="needs">
     {{template "pending-head"}}
-    <tbody>{{range .Inbox.NeedsYou}}{{template "row" .}}{{end}}</tbody>
+    <tbody>{{range .Inbox.NeedsYou}}{{template "row" ($.Viewer.PendingRow .)}}{{end}}</tbody>
   </table>
   {{else}}
   <div class="empty" id="caught-up"><div class="ring">{{icon "check"}}</div><div class="title">You're all caught up</div><div class="small">New requests also arrive as Discord DMs.</div></div>
@@ -37,7 +37,7 @@
   {{if .Inbox.Waiting}}
   <table class="table" id="waiting">
     {{template "pending-head"}}
-    <tbody>{{range .Inbox.Waiting}}{{template "row" .}}{{end}}</tbody>
+    <tbody>{{range .Inbox.Waiting}}{{template "row" ($.Viewer.PendingRow .)}}{{end}}</tbody>
   </table>
   {{else}}<div class="empty small">Nothing is waiting on anyone else.</div>{{end}}
 </section>
@@ -52,7 +52,7 @@
       <td><a class="t" href="/requests/{{.ID}}">{{.Title}}</a><div class="small faint">{{.RuntimeID}}</div></td>
       <td class="hide-sm"><code>{{.ActionID}}</code></td>
       <td><span class="badge b-{{.State}}">{{stateLabel .State}}</span>{{with .Reason}}<div class="small muted cancel-reason">{{.}}</div>{{end}}</td>
-      <td class="hide-sm">{{range .Decisions}}<div class="row small">{{template "avatar" .Reviewer}}<span>{{.Reviewer}} <span class="faint">via {{.Via}}</span></span></div>{{end}}</td>
+      <td class="hide-sm">{{range .Decisions}}<div class="row small">{{$reviewer := $.Viewer.PersonLabel .Reviewer}}{{template "avatar" $reviewer}}<span>{{$reviewer}} <span class="faint">via {{.Via}}</span></span></div>{{end}}</td>
       <td class="hide-sm small muted">{{with .DecidedAt}}{{ago .}}{{end}}</td>
     </tr>{{end}}</tbody>
   </table>
