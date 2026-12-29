@@ -275,7 +275,7 @@ def main(action, *args):
         install()
     elif action == "running":
         import running
-        running.verify(run, kube, work, image)
+        running.verify(run, kube, work, image, wait_for)
     elif action == "effects":
         print(json.dumps(effects()))
     elif action == "read-audit":
