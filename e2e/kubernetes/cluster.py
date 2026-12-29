@@ -109,10 +109,11 @@ def gate(keys, rotated=False):
            integration=keys["integration"], provider=keys["provider"])
 
 
-def install():
+def dependencies(connector=True):
     kube("create", "namespace", namespace)
+    credentials = [*owners, "new", "reassigned", "admin"] if connector else ["legacy", "unused"]
     keys = {name: secrets.token_hex(32) for name in
-            [*owners, "integration", "provider", "new", "reassigned", "admin", "chat", "inbox", "db", "owner", "service"]}
+            [*credentials, "integration", "provider", "chat", "inbox", "db", "owner", "service"]}
     (work / "keys").write_text(json.dumps(keys))
     run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
         "-nodes", "-days", "1", "-subj", "/CN=dex", "-addext", "subjectAltName=DNS:dex",
@@ -132,10 +133,11 @@ def install():
     pod("dex", "ghcr.io/dexidp/dex@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab",
         5556, ["dex", "serve", "/fixture/dex.yaml"],
         {"dex.yaml": json.dumps(dex), "tls.crt": cert, "tls.key": (work / "tls.key").read_text()})
-    pod("connector", "ghcr.io/oomol-lab/open-connector@sha256:169643bed6fd3f78830ef649cec04dd20d29a9ad72b86e8b834739f32acd554b",
-        3000, env={"OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK": "true", "OOMOL_CONNECT_ADMIN_TOKEN": keys["admin"],
-                   "OOMOL_CONNECT_ENCRYPTION_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
-                   "OOMOL_CONNECT_ORIGIN": "https://connector.test"})
+    if connector:
+        pod("connector", "ghcr.io/oomol-lab/open-connector@sha256:169643bed6fd3f78830ef649cec04dd20d29a9ad72b86e8b834739f32acd554b",
+            3000, env={"OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK": "true", "OOMOL_CONNECT_ADMIN_TOKEN": keys["admin"],
+                       "OOMOL_CONNECT_ENCRYPTION_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
+                       "OOMOL_CONNECT_ORIGIN": "https://connector.test"})
     pod("crm", "docker.io/library/python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
         8000, ["python", "/fixture/crm.py"], {"crm.py": Path("crm.py").read_text()}, {"BEARER": keys["provider"]})
     pod("postgres", "docker.io/library/postgres@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0",
@@ -147,17 +149,26 @@ def install():
     secret("open-approval-owner", **{"database-url": f"postgres://oa_owner:{keys['owner']}@postgres/postgres?sslmode=disable"})
     secret("open-approval-service", **{"database-url": f"postgres://oa_service:{keys['service']}@postgres/postgres?sslmode=disable",
                                       "oidc-client-secret": keys["inbox"]})
+    return keys
+
+
+def chart_values():
+    repo, index = image.split("@")
+    return {"publicUrl": "https://inbox.test",
+            "oidc": {"issuer": "https://dex:5556", "clientId": "inbox", "caConfigMap": "issuer"},
+            "image": {"repository": repo, "digest": index,
+                      "pullPolicy": "Never" if os.environ["MODE"] != "public" else "Always"},
+            "gate": {"enabled": True}, "policy": {"existingSecret": "tenant-policy"},
+            "networkPolicy": {"enabled": True}}
+
+
+def install():
+    keys = dependencies()
     gate(keys)
     policy(keys, 1)
     network(True)
-    repo, index = image.split("@")
-    values = {"publicUrl": "https://inbox.test",
-              "oidc": {"issuer": dex["issuer"], "clientId": "inbox", "caConfigMap": "issuer"},
-              "image": {"repository": repo, "digest": index,
-                        "pullPolicy": "Never" if os.environ["MODE"] == "candidate" else "Always"},
-              "gate": {"enabled": True}, "policy": {"existingSecret": "tenant-policy"},
-              "networkPolicy": {"enabled": True, "gatedServers": [
-                  {"name": "crm", "podLabels": {"run": "crm"}, "port": 8000}]}}
+    values = chart_values()
+    values["networkPolicy"]["gatedServers"] = [{"name": "crm", "podLabels": {"run": "crm"}, "port": 8000}]
     run("helm", "install", "approval", os.environ["OA_CHART"], "-n", namespace, "-f", "-",
         "--wait", "--timeout", "4m", data=json.dumps(values))
     for name in ["oa-approval", "oa-approval-gate"]:

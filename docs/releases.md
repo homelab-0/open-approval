@@ -33,7 +33,7 @@ The output contains `image.tar` and `chart.tar` in OCI format, an installable He
 
 ## Kubernetes verifier interface
 
-The [candidate script](../scripts/release/test-images.sh) and the workflow pass three inputs to the same test bundle. `OA_VERSION` is the chart and app version, `OA_IMAGE` is a repository with the immutable index digest, and `OA_CHART` is the verified package path. The verifier uses an isolated kubeconfig and deletes its own cluster on exit.
+The [candidate script](../scripts/release/test-images.sh) and the workflow pass three inputs to the same test bundle. `OA_VERSION` is the chart and app version, `OA_IMAGE` is a repository with the immutable index digest, and `OA_CHART` is the verified package path. Both release commands require the [dedicated SPIRE proof](dedicated-proof.md) followed by the v1 compatibility scenario. Each runs on a fresh kind cluster with a private kubeconfig and deletes its own cluster on exit. A missing or skipped dedicated test fails verification. Use `verify local dedicated` or `verify local compatibility` after `scripts/build-local.sh` to run either scenario in isolation during development.
 
 - `verify candidate` copies the tested index from the temporary loopback registry into the kind node and requires `imagePullPolicy: Never`.
 - `verify public` runs after [artifact verification](../scripts/release/verify-public.sh) on a fresh runner with only the verifier bundle. The kubelet pulls the digest with `imagePullPolicy: Always`. To repeat with the verified package and variables from [release verification](../README.md#release-targets), extract the workflow's verifier tarball in a clean directory and run the command below.
@@ -43,7 +43,7 @@ OA_VERSION="$version" OA_IMAGE="$image@$image_digest" OA_CHART="$(realpath "$pac
   e2e/kubernetes/verify public
 ```
 
-The fixture uses pinned Dex, Open Connector, PostgreSQL and Python images. Dex issues separate OIDC sessions for the inbox and a small Go chat handler running in the test process. Kubernetes port forwards carry traffic to the private listeners. The chart mounts a disposable issuer CA from `oidc.caConfigMap`. Trust only an operator-controlled CA because this extends the service process's HTTPS trust. The cluster uses synthetic credentials and no production endpoints. External Ingress and a particular chat product are outside the test.
+The compatibility fixture uses pinned Dex, Open Connector, PostgreSQL and Python images. Dex issues separate OIDC sessions for the inbox and a small Go chat handler running in the test process. Kubernetes port forwards carry traffic to the private listeners. The chart mounts a disposable issuer CA from `oidc.caConfigMap`. Trust only an operator-controlled CA because this extends the service process's HTTPS trust. The cluster uses synthetic credentials and no production endpoints. External Ingress and a particular chat product are outside the test.
 
 The [scenario](../e2e/kubernetes/scenario_test.go) checks the [operator verification steps](deployment.md#verify-the-deployed-route). It compares identities in the inbox against explicit expectations, checks provider dispatches including duplicate writes, and correlates Decisions, Authorizations and executed Outcomes in the Audit Trail. It requires both intentionally bad mappings to fail the comparison. It waits for persisted Policy acceptance or rejection before probing rollback. Connector discovery can lag Service creation. The suite retries discovery and handles an explicit pre-dispatch outage on a pending request after restart. It never retries a generic provider error as a write.
 
@@ -51,7 +51,7 @@ Read the sanitized scenario log and step summary. A nonzero candidate result blo
 
 ### Reading the v1 identity results
 
-Run the command above with the verifier from this checkout to measure a previously verified release. The [read scenario](../e2e/kubernetes/effects_test.go) compares committed PostgreSQL rows with the Audit Trail and counts every `tools/call` at the synthetic provider, including rejected attempts. Discovery is excluded. Each line reports the change since the previous step. A missing observation, a restarted database or provider, or a disagreement between sources fails the run.
+For an older verified release without protected listeners, append `compatibility` to the command above to measure v1 alone. This cannot establish release acceptance. The [read scenario](../e2e/kubernetes/effects_test.go) compares committed PostgreSQL rows with the Audit Trail and counts every `tools/call` at the synthetic provider, including rejected attempts. Discovery is excluded. Each line reports the change since the previous step. A missing observation, a restarted database or provider, or a disagreement between sources fails the run.
 
 | Step | New requests | Grants consumed | Provider calls |
 | --- | ---: | ---: | ---: |

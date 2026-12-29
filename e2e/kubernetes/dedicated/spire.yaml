@@ -1,0 +1,32 @@
+# Single-node disposable fixture. Only the exact PSAT node receives entries.
+global:
+  spire:
+    clusterName: dedicated
+    trustDomain: example.org
+    caSubject: {country: US, organization: Example, commonName: Fixture}
+spire-server:
+  image:
+    tag: 1.16.1@sha256:8b10b89e4bde50ffb6ea9c0881e0a9de43d44cbfab597ef438c864801a2bafff
+  chown:
+    image:
+      tag: 1.38.0-uclibc@sha256:b2e35951f72501f6a99f1bf45bcfe6d4795be08c518c2f97d0ed2fe776958a3b
+  controllerManager:
+    enabled: false
+  persistence:
+    type: pvc
+spire-agent:
+  image:
+    tag: 1.16.1@sha256:9b3cc5ecf69dfb4ae942a5910614600d5ec6aff4a86e1eb71662949bf9a80c7a
+  kubeletAddress: {mode: hostname}
+  workloadAttestors:
+    k8s:
+      verification: {type: hostCert}
+      kubeletFineGrainedAuthz: true
+spiffe-csi-driver:
+  image:
+    tag: 0.4.0@sha256:c8852e1fd48421aae805847abb083abf50e709bce373476ef1bb86e6039f73a4
+  nodeDriverRegistrar:
+    image:
+      tag: v2.18.1@sha256:f847fb218cdf1d0f0fa79772ca6f46e11d25635eb49c06efb5dccd00b5245ef5
+spiffe-oidc-discovery-provider:
+  enabled: false

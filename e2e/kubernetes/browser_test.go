@@ -105,6 +105,11 @@ func (f *fixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 func setup(t *testing.T) (map[string]string, string) {
 	var keys map[string]string
 	check(t, json.Unmarshal(file(t, "keys"), &keys))
+	setupBrowser(t)
+	return keys, "http://" + forward(t, "pod/connector", "3000")
+}
+
+func setupBrowser(t *testing.T) {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(file(t, "ca.crt")) {
 		t.Fatal("missing CA")
@@ -112,7 +117,6 @@ func setup(t *testing.T) (map[string]string, string) {
 	transport.tls = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "dex"}}
 	transport.dex = forward(t, "pod/dex", "5556")
 	transport.inbox = forward(t, "deployment/oa-approval", "8080")
-	return keys, "http://" + forward(t, "pod/connector", "3000")
 }
 
 type browser struct {

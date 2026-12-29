@@ -7,7 +7,7 @@ Three suites cover the current implementation.
 - **In process**, under `internal/`: the Integration API and the inbox with real Postgres, a fake Clock and a test OIDC issuer. `go test -race ./...` runs them.
 - **End to end**, under `e2e/`: the Compose demo with `e2e/compose.yaml` over it. The demo agent calls through the MCP Gate, people sign in through Dex's login form, and the fake CRM's change log is the evidence of what ran. `go test -tags e2e -count=1 ./e2e/` runs them.
 
-- **Kubernetes release acceptance** runs the [packaged candidate and clean installation](releases.md#kubernetes-verifier-interface) on separate kind clusters. The [scenario](../e2e/kubernetes/scenario_test.go) starts with OIDC sessions and follows the backend through Open Connector and the Gate. It checks provider mutations, network isolation, independent review and revocation after rollback. The standalone verifier module runs separately from the root Go tests.
+- **Kubernetes release acceptance** runs the [packaged candidate and clean installation](releases.md#kubernetes-verifier-interface) on separate kind clusters. The [dedicated proof](dedicated-proof.md) exercises real SPIRE issuance, personal consent, review, expiry and recovery. The separate [compatibility scenario](../e2e/kubernetes/scenario_test.go) starts with OIDC sessions and follows the backend through Open Connector and the Gate. It checks provider mutations, network isolation, independent review and revocation after rollback. The standalone verifier module runs separately from the root Go tests.
 
 | Brief item | Tests |
 | --- | --- |
