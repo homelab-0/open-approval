@@ -2,7 +2,7 @@ package policy
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"slices"
@@ -27,6 +27,9 @@ type binding struct {
 	Integration, RuntimeID, Person string
 	Enabled                        bool
 	Credentials                    []string
+	Assignment                     int64
+	WorkloadHash                   string
+	Origin, BindingID              string
 }
 
 func conflict(message string) error { return registrationError{errors.New(message)} }
@@ -34,11 +37,13 @@ func conflict(message string) error { return registrationError{errors.New(messag
 // Call under LockPolicyTenant. The document number can go backwards, the
 // registration revision cannot. An identical snapshot can load on any replica.
 func (t *Tenant) reconcile(ctx context.Context, tx pgx.Tx, now time.Time) error {
-	raw, err := json.Marshal(t.runtimes)
+	fingerprint, err := t.registrationHash()
 	if err != nil {
 		return err
 	}
-	fingerprint := hashOf(raw)
+	if err := t.protectIntegrations(ctx, tx); err != nil {
+		return err
+	}
 	var rev int64
 	var previous string
 	err = tx.QueryRow(ctx, "SELECT revision, fingerprint FROM runtime_sets WHERE tenant=$1 FOR UPDATE", t.Slug).Scan(&rev, &previous)
@@ -54,12 +59,12 @@ func (t *Tenant) reconcile(ctx context.Context, tx pgx.Tx, now time.Time) error 
 			return conflict("stale or conflicting runtime_revision")
 		}
 		if rev == t.RuntimeRevision {
-			return nil
+			return t.limitDelegations(ctx, tx, now)
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT b.integration,b.runtime_id,b.person,b.enabled,
- ARRAY(SELECT credential_id FROM runtime_credentials c WHERE c.integration=b.integration AND c.runtime_id=b.runtime_id AND NOT c.retired ORDER BY credential_id)
- FROM runtime_bindings b JOIN integration_tenants i USING(integration)
+ ARRAY(SELECT credential_id FROM runtime_credentials c WHERE c.integration=b.integration AND c.runtime_id=b.runtime_id AND NOT c.retired ORDER BY credential_id), coalesce(w.assignment_revision,0),coalesce(w.scope_hash,''),coalesce(w.origin,''),coalesce(w.binding_id,'')
+ FROM runtime_bindings b LEFT JOIN workload_bindings w USING(integration,runtime_id) JOIN integration_tenants i USING(integration)
  WHERE i.tenant=$1 AND NOT b.retired ORDER BY b.integration,b.runtime_id`, t.Slug)
 	if err != nil {
 		return err
@@ -86,9 +91,14 @@ func (t *Tenant) reconcile(ctx context.Context, tx pgx.Tx, now time.Time) error 
 		seen[[2]string{b.Integration, b.RuntimeID}] = true
 		rt, _ := t.Runtime(b.Integration, b.RuntimeID)
 		reason := ""
+		if rt != nil && rt.Workload != nil && b.Assignment > 0 && (rt.Person != b.Person || rt.Workload.Hash() != b.WorkloadHash) && rt.Workload.Revision <= b.Assignment {
+			return conflict("changed workload or Person requires a higher assignment_revision")
+		}
 		switch {
 		case rt == nil:
 			reason = "The Runtime is no longer registered to the Integration."
+		case rt.Workload != nil && b.WorkloadHash != rt.Workload.Hash():
+			reason = "The workload assignment changed."
 		case rt.Person != b.Person:
 			reason = "The Runtime's Represented User changed."
 		case b.Enabled && !rt.Enabled:
@@ -130,6 +140,9 @@ func (t *Tenant) reconcile(ctx context.Context, tx pgx.Tx, now time.Time) error 
 			}
 		}
 	}
+	if err := t.limitDelegations(ctx, tx, now); err != nil {
+		return err
+	}
 	return appendLifecycle(ctx, tx, events)
 }
 
@@ -164,6 +177,20 @@ func replaceBinding(ctx context.Context, tx pgx.Tx, b binding, rt *Runtime, now 
 		return err
 	}
 	if _, err := tx.Exec(ctx, "UPDATE runtime_bindings SET person=$3,enabled=$4 WHERE integration=$1 AND runtime_id=$2", i, id, rt.Person, rt.Enabled); err != nil {
+		return err
+	}
+	if w := rt.Workload; w != nil && b.Assignment > 0 {
+		if b.Person != rt.Person && (b.Origin == w.Origin || b.BindingID == w.ID) {
+			return conflict("reassignment requires a fresh SPIFFE ID and binding ID")
+		}
+		if b.Origin != w.Origin || b.BindingID != w.ID {
+			if _, err := tx.Exec(ctx, `INSERT INTO replaced_workloads(integration,runtime_id,assignment_revision,origin,binding_id)
+   VALUES($1,$2,$3,NULLIF($4::text,$5),NULLIF($6::text,$7))`, i, id, b.Assignment, b.Origin, w.Origin, b.BindingID, w.ID); err != nil {
+				return err
+			}
+		}
+	}
+	if err := saveWorkload(ctx, tx, rt); err != nil {
 		return err
 	}
 	for _, c := range b.Credentials {
@@ -213,6 +240,10 @@ func (t *Tenant) registrationEvent(b binding, rt *Runtime, reason string, now ti
 	ev := audit.Event{Type: audit.RuntimeChanged, Actor: audit.Actor{Kind: audit.ActorSystem, ID: "policy"}, Tenant: t.Slug, OccurredAt: now, Integration: b.Integration, Requester: b.RuntimeID, PolicyVersion: &t.version.Number, Reason: reason, Data: data}
 	if rt != nil {
 		ev.RepresentedUser = rt.Person
+		if rt.Workload != nil {
+			data["binding_id"] = rt.Workload.ID
+			data["assignment_revision"] = strconv.FormatInt(rt.Workload.Revision, 10)
+		}
 		data["credentials"] = strings.Join(rt.CredentialIDs, ",")
 		data["enabled"] = strconv.FormatBool(rt.Enabled)
 	}
@@ -222,19 +253,36 @@ func (t *Tenant) registrationEvent(b binding, rt *Runtime, reason string, now ti
 // Settle pending rows before revoking Grants. A concurrent Decision either
 // sees cancellation or commits first and its new Grant is revoked here.
 func endAccess(ctx context.Context, tx pgx.Tx, tenant, i, id string, actor audit.Actor, reason string, now time.Time, version *int64) ([]audit.Event, error) {
-	q := db.New(tx)
-	requests, err := q.CancelRuntimeRequests(ctx, db.CancelRuntimeRequestsParams{Integration: i, RuntimeID: id, Now: now, Reason: reason})
-	if err != nil {
-		return nil, err
-	}
-	grants, err := q.EndRuntimeGrants(ctx, db.EndRuntimeGrantsParams{Integration: i, RuntimeID: id, Now: now})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, "UPDATE authorizations SET replay_blocked=true WHERE integration=$1 AND runtime_id=$2 AND NOT replay_blocked", i, id); err != nil {
-		return nil, err
-	}
 	base := audit.Event{Tenant: tenant, OccurredAt: now, Integration: i, Requester: id, Actor: actor, Reason: reason, PolicyVersion: version}
+	events, err := withdrawDelegations(ctx, tx, base)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := endWork(ctx, tx, base, false, nil)
+	return append(events, changes...), err
+}
+
+// keep is the reduced Scope, or nil when the whole assignment ends.
+func endWork(ctx context.Context, tx pgx.Tx, base audit.Event, expire bool, keep *db.StandingDelegation) ([]audit.Event, error) {
+	q := db.New(tx)
+	i, id, now := base.Integration, base.Requester, base.OccurredAt
+	actions, levels := []string{}, []string{}
+	if keep != nil {
+		actions = keep.Actions
+		levels = []string{"read", "write", "destructive"}[:Permission(keep.Ceiling).Rank()+1]
+	}
+	requests, err := q.CancelRuntimeRequests(ctx, db.CancelRuntimeRequestsParams{Integration: i, RuntimeID: id, Now: now, Reason: base.Reason, KeepActions: actions, KeepLevels: levels})
+	if err != nil {
+		return nil, err
+	}
+	grants, err := q.EndRuntimeGrants(ctx, db.EndRuntimeGrantsParams{Integration: i, RuntimeID: id, Now: now, Expire: expire, KeepActions: actions, KeepLevels: levels})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE authorizations SET replay_blocked=true WHERE integration=$1 AND runtime_id=$2 AND NOT replay_blocked
+    AND NOT(action_id=ANY($3) AND permission=ANY($4))`, i, id, actions, levels); err != nil {
+		return nil, err
+	}
 	var events []audit.Event
 	for _, r := range requests {
 		e := base
@@ -248,6 +296,9 @@ func endAccess(ctx context.Context, tx pgx.Tx, tenant, i, id string, actor audit
 	for _, g := range grants {
 		e := base
 		e.Type = audit.GrantRevoked
+		if expire {
+			e.Type = audit.GrantExpired
+		}
 		e.ApprovalRequestID = &g.ApprovalRequestID
 		e.GrantID = &g.ID
 		if g.RepresentedUser != nil {

@@ -48,6 +48,9 @@ type ActiveGrant struct {
 // Kill Switch the Person may use is listed even when none of its Grants
 // are theirs to revoke alone, as after it is remapped to them.
 func (s *Service) Grants(ctx context.Context, tenant *policy.Tenant, handle string) ([]RuntimeGrants, error) {
+	if err := tenant.ExpireDelegations(ctx, s.pool, s.clock.Now()); err != nil {
+		return nil, err
+	}
 	rows, err := db.New(s.pool).ListTenantActiveGrants(ctx, db.ListTenantActiveGrantsParams{Tenant: tenant.Slug, Now: s.clock.Now()})
 	if err != nil {
 		return nil, err
@@ -101,6 +104,9 @@ func mayKill(tenant *policy.Tenant, integration, runtime, handle string) bool {
 // records its Outcome. A Grant the Person may not revoke is ErrNotFound; one
 // no longer active is ErrGrantNotActive.
 func (s *Service) Revoke(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID) error {
+	if err := tenant.ExpireDelegations(ctx, s.pool, s.clock.Now()); err != nil {
+		return err
+	}
 	return s.inTx(ctx, func(q *db.Queries) error {
 		current, err := tenant.CurrentRegistration(ctx, q)
 		if err != nil {
@@ -207,6 +213,9 @@ func (s *Service) KillSwitch(ctx context.Context, tenant *policy.Tenant, handle,
 	if !ok {
 		return ErrNotFound
 	}
+	if err := tenant.ExpireDelegations(ctx, s.pool, s.clock.Now()); err != nil {
+		return err
+	}
 	return s.inTx(ctx, func(q *db.Queries) error {
 		current, err := tenant.CurrentRegistration(ctx, q)
 		if err != nil {
@@ -232,6 +241,11 @@ func (s *Service) KillSwitch(ctx context.Context, tenant *policy.Tenant, handle,
 		}
 		if !mayKill(tenant, integration, runtime, handle) {
 			return ErrNotPermitted
+		}
+		if rt.Workload != nil {
+			if err := q.BlockProtectedAuthorizations(ctx, db.BlockProtectedAuthorizationsParams{Integration: integration, RuntimeID: runtime}); err != nil {
+				return err
+			}
 		}
 		revoked, err := q.RevokeRuntimeGrants(ctx, db.RevokeRuntimeGrantsParams{Integration: integration, RuntimeID: runtime, Now: now})
 		if err != nil {

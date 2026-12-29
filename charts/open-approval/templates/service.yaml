@@ -29,6 +29,7 @@ spec:
         app.kubernetes.io/component: service
     spec:
       {{- include "oa.pod" . | nindent 6 }}
+      serviceAccountName: {{ include "oa.role" (list . "service") }}
       terminationGracePeriodSeconds: 70
       containers:
         - name: open-approval
@@ -38,8 +39,14 @@ spec:
             - {name: inbox, containerPort: 8080}
             - {name: api, containerPort: 8081}
             - {name: metrics, containerPort: 9090}
+            {{- if .Values.workload.enabled }}
+            - {name: protected-api, containerPort: 8444}
+            {{- end }}
           {{- include "oa.probes" . | nindent 10 }}
           env:
+            {{- if .Values.workload.enabled }}
+            {{- include "oa.workloadEnv" (list . "service") | nindent 12 }}
+            {{- end }}
             {{- if .Values.oidc.caConfigMap }}
             - name: SSL_CERT_DIR
               value: /etc/ssl/certs:/issuer-ca
@@ -65,12 +72,18 @@ spec:
               value: /credentials/discord-bot-token
             {{- end }}
           volumeMounts:
+            {{- if .Values.workload.enabled }}
+            {{- include "oa.workloadMount" . | nindent 12 }}
+            {{- end }}
             {{- if .Values.oidc.caConfigMap }}
             - {name: issuer-ca, mountPath: /issuer-ca, readOnly: true}
             {{- end }}
             - {name: credentials, mountPath: /credentials, readOnly: true}
             - {name: policy, mountPath: /etc/open-approval/policy, readOnly: true}
       volumes:
+        {{- if .Values.workload.enabled }}
+        {{- include "oa.workloadVolume" . | nindent 8 }}
+        {{- end }}
         {{- with .Values.oidc.caConfigMap }}
         - name: issuer-ca
           configMap:

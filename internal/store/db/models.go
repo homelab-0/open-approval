@@ -38,6 +38,7 @@ type ApprovalRequest struct {
 	PolicyVersion       *int64
 	SuggestedShape      *string
 	CancelReason        *string
+	OriginatingSession  *uuid.UUID
 }
 
 type AuditEvent struct {
@@ -206,6 +207,11 @@ type IntegrationTenant struct {
 	BoundAt     time.Time
 }
 
+type InteractiveRuntime struct {
+	Integration string
+	RuntimeID   string
+}
+
 type LinkedAccount struct {
 	ID                 uuid.UUID
 	Tenant             string
@@ -216,6 +222,15 @@ type LinkedAccount struct {
 	LinkedAt           time.Time
 	RevokedAt          *time.Time
 	UndeliverableSince *time.Time
+}
+
+type OriginatingSession struct {
+	ID        uuid.UUID
+	Tenant    string
+	Authority string
+	PersonID  uuid.UUID
+	Binding   string
+	EndedAt   *time.Time
 }
 
 type PendingLink struct {
@@ -250,6 +265,51 @@ type PolicyVersion struct {
 	Source   string
 	Document string
 	LoadedAt time.Time
+}
+
+type ProtectedAttempt struct {
+	Integration string
+	AttemptID   uuid.UUID
+	Signature   string
+	ExpiresAt   time.Time
+}
+
+type ProtectedIntegration struct {
+	Integration  string
+	GateID       string
+	MinimumApi   int16
+	MinimumTrust string
+}
+
+type ProtectedOperation struct {
+	Integration     string
+	KeyHash         string
+	Signature       string
+	RequestID       *uuid.UUID
+	AuthorizationID *uuid.UUID
+	DispatchedAt    *time.Time
+}
+
+type ProtectedRequest struct {
+	RequestID          uuid.UUID
+	Authority          string
+	Invocation         string
+	DelegationID       *uuid.UUID
+	RuntimeName        *string
+	Origin             *string
+	GateID             *string
+	BindingID          *string
+	AssignmentRevision *int64
+	Gateway            *string
+	GatewayRoute       *string
+}
+
+type ReplacedWorkload struct {
+	Integration        string
+	RuntimeID          string
+	AssignmentRevision int64
+	Origin             *string
+	BindingID          *string
 }
 
 type RoleAssertion struct {
@@ -304,4 +364,41 @@ type Session struct {
 	IsAdmin     bool
 	IsReviewer  bool
 	RoleEpoch   int64
+}
+
+type SharedRuntime struct {
+	Integration string
+	RuntimeID   string
+}
+
+type StandingDelegation struct {
+	ID                 uuid.UUID
+	Tenant             string
+	Integration        string
+	RuntimeID          string
+	AssignmentRevision int64
+	BindingID          string
+	PersonID           uuid.UUID
+	Administrator      uuid.UUID
+	Actions            []string
+	Ceiling            string
+	Days               int32
+	ProposedAt         time.Time
+	AcceptedAt         *time.Time
+	ExpiresAt          *time.Time
+	State              string
+	Interactive        bool
+}
+
+type WorkloadBinding struct {
+	Integration        string
+	RuntimeID          string
+	Origin             string
+	BindingID          string
+	AssignmentRevision int64
+	ScopeHash          string
+	Disabled           bool
+	Generation         int64
+	ReviewedAt         *time.Time
+	ReviewDue          *time.Time
 }

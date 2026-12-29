@@ -1,17 +1,67 @@
 #!/usr/bin/env bash
-# Only inputs are the verified package and immutable image reference.
 set -euo pipefail
 umask 077
-case ${1:-} in candidate|public) ;; *) echo "usage: verify candidate|public" >&2; exit 2;; esac
-export MODE="$1"
-: "${OA_VERSION:?}" "${OA_IMAGE:?}" "${OA_CHART:?}"
-[[ $OA_IMAGE =~ ^[^@]+@sha256:[a-f0-9]{64}$ ]]
+usage() { echo "usage: verify local|candidate|public [dedicated [1.16.1|1.17.0]|shared|recovery|compatibility]" >&2; exit 2; }
+[[ $# -ge 1 && $# -le 3 ]] || usage
+case "$1" in local|candidate|public) ;; *) usage;; esac
+if (( $# == 1 )); then
+  if [[ $1 != local ]]; then
+    : "${OA_RESULTS:?set a fresh results directory}"
+    OA_RESULTS="$(realpath -m "$OA_RESULTS")"
+    export OA_RESULTS
+    mkdir "$OA_RESULTS"
+  fi
+  # All results are required in independent clusters. A compatibility
+  # control can never satisfy the protected workload proof.
+  "$0" "$1" dedicated
+  "$0" "$1" shared
+  "$0" "$1" recovery
+  exec "$0" "$1" compatibility
+fi
+case "$2" in dedicated|shared|recovery|compatibility) suite="$2";; *) usage;; esac
+if [[ $suite == dedicated && $# == 2 ]]; then
+  reports=$(mktemp -d)
+  trap 'rm -r -- "$reports"' EXIT
+  for version in 1.16.1 1.17.0; do
+    OA_DEDICATED_REPORT="$reports/$version" "$0" "$1" dedicated "$version"
+  done
+  if [[ -n ${OA_DEDICATED_REPORT:-} ]]; then
+    cat "$reports/1.16.1" "$reports/1.17.0" > "$OA_DEDICATED_REPORT"
+  fi
+  exit 0
+fi
+if (( $# == 3 )); then
+  [[ $suite == dedicated && ( $3 == 1.16.1 || $3 == 1.17.0 ) ]] || usage
+fi
+export OA_SPIRE_VERSION="${3:-1.16.1}"
+suite_version=""
+if [[ $suite == dedicated ]]; then suite_version=" SPIRE $OA_SPIRE_VERSION"; fi
+export MODE="$1" PYTHONDONTWRITEBYTECODE=1
+if [[ $MODE == local ]]; then
+  unset OA_IMAGE
+  root=$(cd "$(dirname "$0")/../.." && pwd)
+  base=$(awk '$1 == "version:" {print $2}' "$root/charts/open-approval/Chart.yaml")
+  OA_VERSION="$base.g$(git -C "$root" rev-parse --short HEAD)"
+  local_image="ghcr.io/homelab-0/open-approval:$OA_VERSION"
+  docker image inspect "$local_image" >/dev/null
+  OA_CHART="$root/dist/open-approval-$OA_VERSION.tgz"
+else
+  : "${OA_VERSION:?}" "${OA_IMAGE:?}" "${OA_CHART:?}" "${DIGEST:?}"
+  [[ $OA_IMAGE == *@"$DIGEST" && $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+  case "$(uname -sm)/$ARCH" in
+    "Linux x86_64/amd64") OA_PLATFORM=$AMD64 OA_CONFIG=$CONFIG_AMD64 ;;
+    "Linux aarch64/arm64") OA_PLATFORM=$ARM64 OA_CONFIG=$CONFIG_ARM64 ;;
+    *) echo "Expected native Linux runner" >&2; exit 1 ;;
+  esac
+  [[ $(go env GOHOSTARCH) == "$ARCH" && $(go env GOARCH) == "$ARCH" ]]
+  [[ $OA_PLATFORM =~ ^sha256:[a-f0-9]{64}$ && $OA_CONFIG =~ ^sha256:[a-f0-9]{64}$ ]]
+  [[ $(sha256sum "$OA_CHART" | cut -d' ' -f1) == "$CHART_SHA" ]]
+  export OA_PLATFORM OA_CONFIG OA_SUITE="$suite"
+  : "${OA_RESULTS:?}"
+fi
 OA_CHART="$(realpath "$OA_CHART")"
-export OA_CHART
+export OA_CHART OA_VERSION
 cd "$(dirname "$0")"
-for field in version appVersion; do
-  test "$(helm show chart "$OA_CHART" | awk -v key="$field:" '$1==key {print $2}' | tr -d '"')" = "$OA_VERSION"
-done
 work=$(mktemp -d)
 cluster="oa-$(openssl rand -hex 5)"
 export WORK="$work" KUBECONFIG="$work/kubeconfig"
@@ -21,10 +71,23 @@ cleanup() {
   rm -r -- "$work"
   if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
     if ((status)); then result=failed; else result=passed; fi
-    echo "Kubernetes $MODE $OA_VERSION $result ($OA_IMAGE)" >> "$GITHUB_STEP_SUMMARY"
+    echo "Kubernetes $suite${suite_version} $MODE $OA_VERSION $result (${OA_IMAGE:-no image})" >> "$GITHUB_STEP_SUMMARY"
   fi
 }
 trap cleanup EXIT
+record() {
+  [[ $MODE != local ]] || return 0
+  local name="$suite"
+  if [[ $suite == dedicated ]]; then name="dedicated-$OA_SPIRE_VERSION"; fi
+  test -s "$work/running"
+  test -s "$work/effects.jsonl"
+  mkdir "$OA_RESULTS/$name"
+  cp "$work/running" "$work/effects.jsonl" "$OA_RESULTS/$name/"
+  echo "$name" >>"$OA_RESULTS/order"
+}
+for field in version appVersion; do
+  test "$(helm show chart "$OA_CHART" | awk -v key="$field:" '$1==key {print $2}' | tr -d '"')" = "$OA_VERSION"
+done
 kind create cluster --name "$cluster" --wait 2m --image kindest/node@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5 --config - <<'YAML'
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -34,16 +97,73 @@ kubeadmConfigPatches:
     syncFrequency: 3s
 YAML
 test "$(kubectl config current-context)" = "kind-$cluster"
-if [[ $MODE == candidate ]]; then
+echo "$cluster" >"$work/name"
+# Import the named manifest, then add only its exact digest reference.
+# Additional archive aliases can mask the approved image ID in the kubelet.
+import_local() {
+  local name=$1 archive=$2 digest ref
+  local -a ctr=(docker exec "$cluster-control-plane" ctr -n k8s.io images)
+  docker exec -i "$cluster-control-plane" ctr -n k8s.io images import - <"$archive" >/dev/null || return 1
+  digest=$("${ctr[@]}" list | awk -v name="$name" '$1==name {print $3}')
+  [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+  ref="${name%:*}@$digest"
+  "${ctr[@]}" tag "$name" "$ref" >/dev/null || return 1
+  echo "$ref"
+}
+if [[ $MODE == local ]]; then
+  docker image save "$local_image" -o "$work/local.tar"
+  OA_IMAGE=$(import_local "$local_image" "$work/local.tar")
+  export OA_IMAGE
+elif [[ $MODE == candidate ]]; then
   # Import the whole index, preserving its digest even on single-platform Docker.
   [[ $OA_IMAGE == 127.0.0.1:*/* ]]
   oras cp --from-plain-http "$OA_IMAGE" --to-oci-layout "$work/image:verified"
   tar -C "$work/image" -cf - blobs index.json oci-layout |
     docker exec -i "$cluster-control-plane" ctr -n k8s.io images import \
-      --all-platforms --digests --base-name "${OA_IMAGE%@*}" - >/dev/null
+      --all-platforms --base-name "${OA_IMAGE%@*}" - >/dev/null
   docker exec "$cluster-control-plane" ctr -n k8s.io images tag "${OA_IMAGE%@*}:verified" "$OA_IMAGE"
 fi
-python3 cluster.py install
-go test -mod=readonly -count=1 -timeout 15m -v .
-# A missing or skipped Go test otherwise exits successfully.
-test -s "$work/passed"
+if [[ $suite == dedicated || $suite == recovery ]]; then
+  dedicated/install
+  import_local "example.org/fixture:$cluster" "$work/client.tar" >"$work/client-ref"
+  if [[ $suite == recovery ]]; then
+    go test -mod=readonly -tags dedicated -count=1 -timeout 15m -v -run '^TestRecovery$' . | tee "$work/tests"
+    grep -q '^--- PASS: TestRecovery ' "$work/tests"
+    grep -qx 'PASS recovery baseline=0.2.0 minimum_api=2 trust=workload' "$work/recovery-passed"
+    if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+      sed 's/^/    /' "$work/recovery-passed" >> "$GITHUB_STEP_SUMMARY"
+    fi
+    if [[ -n ${OA_RECOVERY_REPORT:-} ]]; then
+      cp "$work/recovery-passed" "$OA_RECOVERY_REPORT"
+    fi
+    record
+    exit 0
+  fi
+  go test -mod=readonly -tags dedicated -count=1 -timeout 15m -v -run '^TestDedicated$' . | tee "$work/tests"
+  grep -q '^--- PASS: TestDedicated ' "$work/tests"
+  grep -Fxq "PASS dedicated SPIRE $OA_SPIRE_VERSION requests=1 consumed=1 calls=1" "$work/dedicated-passed"
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    sed 's/^/    /' "$work/dedicated-passed" >> "$GITHUB_STEP_SUMMARY"
+  fi
+  if [[ -n ${OA_DEDICATED_REPORT:-} ]]; then
+    cp "$work/dedicated-passed" "$OA_DEDICATED_REPORT"
+  fi
+elif [[ $suite == shared ]]; then
+  dedicated/install shared
+  import_local "example.org/fixture:$cluster" "$work/client.tar" >"$work/client-ref"
+  go test -mod=readonly -tags shared -count=1 -timeout 15m -v -run '^TestShared$' . | tee "$work/tests"
+  grep -q '^--- PASS: TestShared ' "$work/tests"
+  grep -qx 'PASS shared SPIRE 1.16.1 requests=3 consumed=3 calls=3' "$work/shared-passed"
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    sed 's/^/    /' "$work/shared-passed" >> "$GITHUB_STEP_SUMMARY"
+  fi
+  if [[ -n ${OA_SHARED_REPORT:-} ]]; then
+    cp "$work/shared-passed" "$OA_SHARED_REPORT"
+  fi
+else
+  python3 cluster.py install
+  go test -mod=readonly -count=1 -timeout 15m -v . | tee "$work/tests"
+  grep -q '^--- PASS: TestDeployment ' "$work/tests"
+  test -s "$work/passed"
+fi
+record

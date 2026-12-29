@@ -1,0 +1,7 @@
+# Override only the server and agent in the pinned hardened chart.
+spire-server:
+  image:
+    tag: 1.17.0@sha256:1bce841998c45ed3a826056f4d388aa3efa51bd199a5ccf783d337c75ffa2778
+spire-agent:
+  image:
+    tag: 1.17.0@sha256:c4d41fa99d607d9dfc9c176fc461bbdf4afc980252a15958bb666ba477ac5221

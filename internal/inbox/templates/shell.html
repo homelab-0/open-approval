@@ -16,6 +16,7 @@
     <a id="nav-grants" href="/grants"{{if eq .Nav "grants"}} aria-current="page"{{end}}>{{icon "key"}}Grants</a>
     <a id="nav-activity" href="/activity"{{if eq .Nav "activity"}} aria-current="page"{{end}}>{{icon "activity"}}Activity</a>
     <div class="nav-h">Settings</div>
+    <a id="nav-agents" href="/agents"{{if eq .Nav "agents"}} aria-current="page"{{end}}>{{icon "agents"}}Agents</a>
     <a id="nav-linked-accounts" href="/linked-accounts"{{if eq .Nav "linked-accounts"}} aria-current="page"{{end}}>{{icon "link"}}Linked accounts</a>
     {{if .Viewer.Admin}}<a id="nav-policy" href="/policy"{{if eq .Nav "policy"}} aria-current="page"{{end}}>{{icon "shield"}}Policy</a>{{end}}
   </nav>
@@ -67,3 +68,13 @@
       <button class="btn btn-sm" type="submit" name="outcome" value="executed">{{icon "check"}}It happened</button>
       <button class="btn btn-sm" type="submit" name="outcome" value="not-executed">{{icon "x"}}It didn't happen</button>
     </form>{{end}}
+
+{{define "withdraw-warning"}}<p class="small muted">This cancels pending requests and revokes all Grants for this assignment, including other sessions. Any open renewal proposal will also close.</p>{{end}}
+
+{{define "trust"}}{{with .Identity}}
+  {{if not .Origin}}<span class="badge b-neutral">Evidence unavailable</span>
+  {{else if .SessionRef}}<span class="badge b-brand">Interactive Delegation</span>
+  {{else if .DelegationID}}<span class="badge b-brand">Standing Delegation</span>
+  {{else}}<span class="badge b-neutral">Automation</span>{{end}}
+  {{else}}<span class="badge b-pending">Credential only</span>{{end}}
+{{end}}

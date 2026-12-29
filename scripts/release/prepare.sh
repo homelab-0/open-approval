@@ -32,7 +32,7 @@ for os in linux darwin; do
     path=$(jq -er --arg name "$name" '.[] | select(.name == $name and .type == "Binary") | .path' "$src/artifacts.json")
     install -m 0555 "$path" "$out/binaries/$name"
     if [[ $os == linux ]]; then
-      file "$path" | grep -q 'statically linked'
+      grep -q 'statically linked' <<<"$(file "$path")"
       cp "$path" "$work/linux/open-approval_linux_$arch"
     fi
   done
@@ -48,8 +48,11 @@ docker buildx build --target release --file Dockerfile --platform linux/amd64,li
 tar -xf "$out/image.tar" -C "$work" index.json
 digest=$(jq -er 'select(.manifests|length==1) | .manifests[0].digest' "$work/index.json")
 oras manifest fetch --oci-layout "$out/image.tar@$digest" >"$work/index.json"
+jq -e --arg sha "$commit" '.annotations["org.opencontainers.image.revision"]==$sha and (.manifests|length==2)' "$work/index.json" >/dev/null
 for arch in amd64 arm64; do
   platform=$(jq -er --arg arch "$arch" '[.manifests[] | select(.platform.os=="linux" and .platform.architecture==$arch)] | select(length==1) | .[0].digest' "$work/index.json")
+  oras manifest fetch --oci-layout "$out/image.tar@$platform" | jq -er --arg sha "$commit" \
+    'select(.annotations["org.opencontainers.image.revision"]==$sha) | .config.digest' >"$work/config-$arch"
   docker run --rm --network none --tmpfs /tmp:mode=1777 -e HOME=/tmp --user "$(id -u):$(id -g)" -e SYFT_CHECK_FOR_APP_UPDATE=false \
     -v "$out/image.tar:/image.tar:ro" -v "$work:/report" \
     anchore/syft@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03 \
@@ -83,5 +86,11 @@ oras manifest fetch --oci-layout "$out/chart.tar@$chart_digest" |
   echo "chart_digest=$chart_digest"
   echo "chart_sha=$chart_sha"
   jq -r '.manifests[] | select(.platform.os == "linux" and (.platform.architecture == "amd64" or .platform.architecture == "arm64")) | "\(.platform.architecture)=\(.digest)"' "$work/index.json"
+  for arch in amd64 arm64; do
+    echo "config_$arch=$(cat "$work/config-$arch")"
+    echo "sbom_$arch=$(jq -cS . "$out/sbom-$arch.spdx.json" | sha256sum | cut -d' ' -f1)"
+  done
+  echo "source_sha=$commit"
+  echo "build_attempt=${GITHUB_RUN_ATTEMPT:-0}"
   echo "checksums_sha=$(sha256sum "$out/binaries/checksums.txt" | cut -d' ' -f1)"
 } | tee "$out/metadata.txt"

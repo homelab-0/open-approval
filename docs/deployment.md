@@ -99,7 +99,7 @@ The action is the Gate server name plus the original tool name. A floor raises t
 
 ## Use identity provider roles
 
-The inbox requests `openid profile` and displays the verified ID token's `name`, then `preferred_username`, then the enrolled handle. Sign out and back in to pick up a new name. The issuer and subject still identify the Person. Policy, Runtime registrations and audit records continue to use stable identifiers.
+The inbox requests `openid profile` and displays the verified ID token's `name`, then `preferred_username`, then the enrolled handle. Your own requests, reviews, grants and outcomes use your session name with “(you)” when it differs from your handle. Other people see your stable handle. Sign out and back in to pick up a new name. The issuer and subject still identify the Person. Policy, Runtime registrations and audit records continue to use stable identifiers.
 
 By default, Policy controls roles. To delegate them for one Tenant on v0.2.0 or later, first upgrade all replicas with the existing Policy. Migration 16 adds session and channel cursor columns, plus tables for the current role source and latest role assertion per Person. Assign at least one enrolled admin before switching. Configure the inbox application to supply an ID token with a string array such as `"roles": ["OpenApproval.Admin", "OpenApproval.Reviewer"]`.
 
@@ -182,7 +182,7 @@ kubectl -n approvals get services,networkpolicies
 
 The pre-install hook initializes an empty database. Allow GitOps to run Helm hooks and provision the referenced objects first. A successful hook deletes its Job. On failure inspect `kubectl -n approvals logs job/oa-approval-db` privately and verify the two database roles. The [chart values](../charts/open-approval/README.md#values) cover optional ingress, scaling, monitoring and Policy sources. Keep credentials out of Helm release history.
 
-These policies admit only the Gate to the API and CRM. Restrict access to the Gate itself to the Tool Gateway and trusted clients. Limit who can create or relabel pods. Limit metrics access separately. Check HTTPS login, the certificate and both readiness probes before proceeding.
+These policies admit only the Gate to the API and CRM. Restrict access to the Gate itself to the Tool Gateway and trusted clients. Limit who can create or relabel pods. Set [inbox and metrics sources](../charts/open-approval/README.md#test-protected-listeners) before enabling protected listeners. To rely on existing grants for these ports, set `networkPolicy.inboxSources: []` and `networkPolicy.metricsSources: []` on every upgrade. Check the Gate metrics ports separately. Check HTTPS login, the certificate and both readiness probes before proceeding.
 
 ## Connect a shared chat platform
 

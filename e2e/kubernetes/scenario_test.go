@@ -15,6 +15,7 @@ const bobSub = "CiQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDISBWxvY2Fs"
 
 func TestDeployment(t *testing.T) {
 	keys, base := setup(t)
+	cluster(t, "running")
 	routes := map[string]map[string]route{aliceSub: {}, bobSub: {}}
 	transport.chat = backend(t, keys["chat"], routes)
 	alice, bob, unmapped := login(t, chat, "alice"), login(t, chat, "bob"), login(t, chat, "sam")
@@ -27,6 +28,7 @@ func TestDeployment(t *testing.T) {
 	routes[aliceSub]["coding"] = coding
 	routes[bobSub]["personal"] = other
 
+	initial := observe(t)
 	unmapped.call("maintenance", "job", 403)
 	unmapped.call("personal", "a", 403)
 	alice.call("bob-personal", "a", 403)
@@ -41,12 +43,37 @@ func TestDeployment(t *testing.T) {
 	}
 	t.Log("unmapped login, scheduler fallback and cross-connection selection refused")
 
+	initial.expect(t, "v1-connection-isolation", effects{})
+	read := registerTool(t, base, keys["admin"], "alice-read", keys["alice-personal"], gate, "contacts.read")
+	routes[aliceSub]["read"] = read
+	wrongRead := read
+	wrongRead.Connection = other.Connection
+	routes[bobSub]["read"] = wrongRead
+	checkCredentialRead(t, alice, bob, sam)
+
+	// Positive control for the observer. With Alice's entire valid route,
+	// v1 admits Bob's read as Alice. A protected route must refuse it.
+	routes[bobSub]["read"] = read
+	before := observe(t)
+	misattributed := pending(t, bob.call("read", "43", 500))
+	expectMismatch(t, sam, misattributed, "bob-personal", "bob", "alice-personal", "alice")
+	counts := before.expect(t, "v1-read-misrouting-control", effects{requests: 1})
+	step := func(name string, want effects) {
+		t.Helper()
+		counts = counts.expect(t, "v1-"+name, want)
+	}
+	delete(routes[bobSub], "read")
+	delete(routes[aliceSub], "read")
+
 	pa := pending(t, alice.call("personal", "shared", 500))
 	pb := pending(t, bob.call("personal", "shared", 500))
 	if pa == pb {
 		t.Fatal("requests merged")
 	}
-	identity(t, sam, pa, "alice-personal", "alice")
+	page := identity(t, sam, pa, "alice-personal", "alice")
+	if !strings.Contains(page, "Credential only") || strings.Contains(page, `id="workload-id"`) || strings.Contains(page, `id="revoke-consent"`) {
+		t.Fatal("incorrect identity evidence for a credential request")
+	}
 	identity(t, sam, pb, "bob-personal", "bob")
 	for _, pair := range []struct {
 		user         browser
@@ -59,6 +86,7 @@ func TestDeployment(t *testing.T) {
 		pair.user.request(inbox+pair.foreign, nil, 404)
 		pair.user.decide(pair.own, "approve", 403)
 	}
+	step("inbox-isolation", effects{requests: 2})
 	cluster(t, "down")
 	cluster(t, "up")
 	transport.inbox = forward(t, "deployment/oa-approval", "8080")
@@ -85,6 +113,7 @@ func TestDeployment(t *testing.T) {
 	pending(t, alice.call("personal", "shared", 500))
 	t.Log("pending requests survived restart, only Sam decided, exactly one personal mutation")
 
+	step("personal-restart", effects{requests: 2, consumed: 1, calls: 1})
 	res, err = job.call(t.Context(), "scheduled")
 	check(t, err)
 	raw, err := io.ReadAll(res.Body)
@@ -104,6 +133,7 @@ func TestDeployment(t *testing.T) {
 	writes(t, "shared scheduled")
 	cluster(t, "audit", pj, "maintenance||sam")
 	t.Log("maintenance has no Represented User and required Sam")
+	step("maintenance", effects{requests: 1, consumed: 1, calls: 1})
 	// Exercise wrong mappings through the same session endpoint, with the
 	// oracle held fixed. The Gate only sees a perfectly valid credential.
 	routes[bobSub]["personal"] = personal
@@ -121,6 +151,7 @@ func TestDeployment(t *testing.T) {
 	writes(t, "shared scheduled")
 	t.Log("independent inbox checks detected both shared and swapped credentials")
 
+	step("swapped-credentials", effects{requests: 2})
 	disabled := pending(t, bob.call("personal", "disable", 500))
 	sam.decide(disabled, "approve", 200)
 	grant(t, sam, disabled, "active")
@@ -142,6 +173,7 @@ func TestDeployment(t *testing.T) {
 	writes(t, "shared scheduled")
 	t.Log("disablement, re-enable and reassignment preserved revocation across rollback")
 
+	step("revocation-rollback", effects{requests: 3})
 	cluster(t, "apply", "5")
 	cluster(t, "rotate")
 	routes[bobSub]["coding"] = provision("reassigned")
@@ -160,6 +192,7 @@ func TestDeployment(t *testing.T) {
 	refused(t, alice.call("personal", "rotate", 500), "not allowed")
 	cluster(t, "rollback", "5")
 	refused(t, alice.call("personal", "rotate", 500), "not allowed")
+	step("rotation-rollback", effects{requests: 3})
 	grant(t, sam, rotated, "active")
 	writes(t, "shared scheduled")
 	routes[aliceSub]["personal"] = current
@@ -168,12 +201,15 @@ func TestDeployment(t *testing.T) {
 	writes(t, "shared scheduled rotate")
 	t.Log("a stale Gate could not spend a fresh Grant before or after rollback")
 
+	step("rotation-execution", effects{consumed: 1, calls: 1})
 	outage := pending(t, alice.call("personal", "outage", 500))
 	sam.decide(outage, "approve", 200)
 	grant(t, sam, outage, "active")
 	cluster(t, "down")
+	step("outage-grant", effects{requests: 1})
 	refused(t, alice.call("personal", "outage", 500), "approval service is unavailable")
 	writes(t, "shared scheduled rotate")
+	step("outage", effects{})
 	t.Log("service outage with a live Grant failed closed")
 	check(t, os.WriteFile(filepath.Join(os.Getenv("WORK"), "passed"), []byte("passed"), 0600))
 }
@@ -195,11 +231,26 @@ func expectMismatch(t *testing.T, sam browser, path, wantID, wantPerson, actualI
 func matches(page, requester, person string) bool {
 	return strings.Contains(page, `id="runtime">`+requester+"<") && strings.Contains(page, `id="represented-user">`+person+"<")
 }
-func identity(t *testing.T, sam browser, path, requester, person string) {
+func identity(t *testing.T, sam browser, path, requester, person string) string {
 	t.Helper()
 	page := sam.request(inbox+path, nil, 200)
 	if !matches(page, requester, person) || !strings.Contains(page, `id="decision"`) {
 		t.Fatalf("unexpected identity or Reviewer for %s", requester)
+	}
+	return page
+}
+
+func verifyAssignment(t *testing.T, page, origin, mode string) {
+	t.Helper()
+	for _, part := range []string{
+		`id="workload-id">spiffe://example.org/ns/` + origin + "<",
+		`id="gate-id">spiffe://example.org/ns/approvals/sa/oa-approval-protected-gate<`,
+		mode + " Delegation", "revision 1", `id="delegation-id"`, `id="revoke-consent"`,
+		`id="action">fakecrm.contacts.read<`, `id="account">synthetic<`, "Configured label · unverified",
+	} {
+		if !strings.Contains(page, part) {
+			t.Fatalf("missing protected request evidence for %s", part)
+		}
 	}
 }
 func writes(t *testing.T, want string) {

@@ -41,7 +41,7 @@ def secret(name, **keys):
     apply("Secret", name, data={k: base64.b64encode(v.encode()).decode() for k, v in keys.items()})
 
 
-def pod(name, ref, port, args=(), files=None, env=None):
+def pod(name, ref, port, args=(), files=None, env=None, configure=None):
     spec = {"name": name, "image": ref, "args": list(args),
             "readinessProbe": {"tcpSocket": {"port": port}, "periodSeconds": 2}}
     volumes = []
@@ -53,9 +53,12 @@ def pod(name, ref, port, args=(), files=None, env=None):
         secret(name + "-env", **env)
         spec["envFrom"] = [{"secretRef": {"name": name + "-env"}}]
     labels = {"run": name}
+    pod_spec = {"automountServiceAccountToken": False, "containers": [spec], "volumes": volumes}
+    if configure:
+        configure(pod_spec)
     run(*ops, "create", "-f", "-", data=json.dumps({
         "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "labels": labels},
-        "spec": {"automountServiceAccountToken": False, "containers": [spec], "volumes": volumes}}))
+        "spec": pod_spec}))
     apply("Service", name, spec={"selector": labels, "ports": [{"port": port}]})
 
 
@@ -88,9 +91,10 @@ def policy(keys, revision):
            "people": {name: {"subject": sub} for name, sub in subjects.items()},
            "integrations": {"mcp-gate": {"token_sha256": [digest(keys["integration"])]}},
            "runtime_revision": revision, "runtimes": {"mcp-gate": runtimes},
-           "floors": {"fakecrm.contacts.update": "write"},
-           "rules": [{"match": {"action": "fakecrm.contacts.update"},
-                      "max_shape": "exact", "allow_reusable": False, "requirements": [["sam"]]}]}
+           "floors": {"fakecrm.contacts.update": "write", "fakecrm.contacts.read": "read"},
+           "rules": [{"match": {"action": action}, "max_shape": "exact",
+                      "allow_reusable": False, "requirements": [["sam"]]}
+                     for action in ("fakecrm.contacts.update", "fakecrm.contacts.read")]}
     secret("tenant-policy", **{"household.yaml": json.dumps(doc)})
 
 
@@ -101,16 +105,18 @@ def gate(keys, rotated=False):
         tokens["alice-coding"]["token_sha256"] = [digest(keys["reassigned"])]
     config = {"service": {"url": "http://oa-approval-api:8081", "token_file": "integration", "wait": 0},
               "servers": {"fakecrm": {"url": "http://crm:8000/mcp", "credential_file": "provider",
-                                     "account": "synthetic", "tools": {"contacts.update": {"permission": "write"}}}},
+                                     "account": "synthetic", "tools": {"contacts.update": {"permission": "write"},
+                                                                       "contacts.read": {"permission": "read"}}}},
               "runtimes": tokens}
     secret("open-approval-gate", **{"gate.yaml": json.dumps(config)},
            integration=keys["integration"], provider=keys["provider"])
 
 
-def install():
+def dependencies(connector=True, connector_setup=None, uncertain_write=False):
     kube("create", "namespace", namespace)
+    credentials = [*owners, "new", "reassigned", "admin"] if connector else ["legacy", "unused"]
     keys = {name: secrets.token_hex(32) for name in
-            [*owners, "integration", "provider", "new", "reassigned", "admin", "chat", "inbox", "db", "owner", "service"]}
+            [*credentials, "integration", "provider", "chat", "inbox", "db", "owner", "service"]}
     (work / "keys").write_text(json.dumps(keys))
     run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
         "-nodes", "-days", "1", "-subj", "/CN=dex", "-addext", "subjectAltName=DNS:dex",
@@ -130,12 +136,14 @@ def install():
     pod("dex", "ghcr.io/dexidp/dex@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab",
         5556, ["dex", "serve", "/fixture/dex.yaml"],
         {"dex.yaml": json.dumps(dex), "tls.crt": cert, "tls.key": (work / "tls.key").read_text()})
-    pod("connector", "ghcr.io/oomol-lab/open-connector@sha256:169643bed6fd3f78830ef649cec04dd20d29a9ad72b86e8b834739f32acd554b",
-        3000, env={"OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK": "true", "OOMOL_CONNECT_ADMIN_TOKEN": keys["admin"],
-                   "OOMOL_CONNECT_ENCRYPTION_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
-                   "OOMOL_CONNECT_ORIGIN": "https://connector.test"})
+    if connector:
+        pod("connector", "ghcr.io/oomol-lab/open-connector@sha256:169643bed6fd3f78830ef649cec04dd20d29a9ad72b86e8b834739f32acd554b",
+            3000, configure=connector_setup, env={"OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK": "true", "OOMOL_CONNECT_ADMIN_TOKEN": keys["admin"],
+                       "OOMOL_CONNECT_ENCRYPTION_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
+                       "OOMOL_CONNECT_ORIGIN": "https://connector.test"})
     pod("crm", "docker.io/library/python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-        8000, ["python", "/fixture/crm.py"], {"crm.py": Path("crm.py").read_text()}, {"BEARER": keys["provider"]})
+        8000, ["python", "/fixture/crm.py"], {"crm.py": Path("crm.py").read_text()}, {
+            "BEARER": keys["provider"], "UNCERTAIN_WRITE": "1" if uncertain_write else "0"})
     pod("postgres", "docker.io/library/postgres@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0",
         5432, env={"POSTGRES_PASSWORD": keys["db"]})
     kube("wait", "--for=condition=Ready", "pod", "--all", "--timeout=4m")
@@ -145,17 +153,26 @@ def install():
     secret("open-approval-owner", **{"database-url": f"postgres://oa_owner:{keys['owner']}@postgres/postgres?sslmode=disable"})
     secret("open-approval-service", **{"database-url": f"postgres://oa_service:{keys['service']}@postgres/postgres?sslmode=disable",
                                       "oidc-client-secret": keys["inbox"]})
+    return keys
+
+
+def chart_values():
+    repo, index = image.split("@")
+    return {"publicUrl": "https://inbox.test",
+            "oidc": {"issuer": "https://dex:5556", "clientId": "inbox", "caConfigMap": "issuer"},
+            "image": {"repository": repo, "digest": index,
+                      "pullPolicy": "Never" if os.environ["MODE"] != "public" else "Always"},
+            "gate": {"enabled": True}, "policy": {"existingSecret": "tenant-policy"},
+            "networkPolicy": {"enabled": True}}
+
+
+def install():
+    keys = dependencies()
     gate(keys)
     policy(keys, 1)
     network(True)
-    repo, index = image.split("@")
-    values = {"publicUrl": "https://inbox.test",
-              "oidc": {"issuer": dex["issuer"], "clientId": "inbox", "caConfigMap": "issuer"},
-              "image": {"repository": repo, "digest": index,
-                        "pullPolicy": "Never" if os.environ["MODE"] == "candidate" else "Always"},
-              "gate": {"enabled": True}, "policy": {"existingSecret": "tenant-policy"},
-              "networkPolicy": {"enabled": True, "gatedServers": [
-                  {"name": "crm", "podLabels": {"run": "crm"}, "port": 8000}]}}
+    values = chart_values()
+    values["networkPolicy"]["gatedServers"] = [{"name": "crm", "podLabels": {"run": "crm"}, "port": 8000}]
     run("helm", "install", "approval", os.environ["OA_CHART"], "-n", namespace, "-f", "-",
         "--wait", "--timeout", "4m", data=json.dumps(values))
     for name in ["oa-approval", "oa-approval-gate"]:
@@ -164,16 +181,23 @@ def install():
 
 
 def network(allowed):
-    # A 401 is reachable. Only a TCP denial after a successful baseline counts.
-    result = kube("exec", "connector", "--", "node", "-e", """
+    # A Ready Pod can precede Service routing. Before installing any
+    # policy, allow a short propagation delay but require a real connection.
+    # After installation observe exactly one attempt, with no retries.
+    attempts = 10 if allowed else 1
+    for attempt in range(attempts):
+        result = kube("exec", "connector", "--", "node", "-e", """
 const s = require('net').connect(8000, 'crm');
 s.setTimeout(2500);
 s.on('connect', () => { console.log('connected'); s.destroy() });
 s.on('timeout', () => { console.log('blocked'); s.destroy() });
 s.on('error', e => console.log(e.code));
 """)
-    if result != ("connected" if allowed else "blocked"):
-        raise RuntimeError("unexpected provider connectivity: " + result)
+        if result == ("connected" if allowed else "blocked"):
+            return
+        if result != "ECONNREFUSED" or attempt == attempts - 1:
+            raise RuntimeError("unexpected provider connectivity: " + result)
+        time.sleep(1)
 
 
 def wait_for(condition, description):
@@ -214,9 +238,66 @@ def rotate():
     kube("wait", "pod/stale", "--for=condition=Ready", "--timeout=90s")
 
 
+def effects():
+    # Replacing either pod invalidates deltas, even if a fresh counter is zero.
+    pods = json.loads(kube("get", "pod/crm", "pod/postgres", "-o", "json"))["items"]
+    ids = {}
+    for pod in pods:
+        if pod["status"]["containerStatuses"][0]["restartCount"] != 0:
+            raise RuntimeError("observation source restarted")
+        ids[pod["metadata"]["name"]] = pod["metadata"]["uid"]
+    saved = work / "observation-pods"
+    if set(ids) != {"crm", "postgres"} or (saved.exists() and json.loads(saved.read_text()) != ids):
+        raise RuntimeError("observation source changed")
+    saved.write_text(json.dumps(ids))
+
+    # Read the committed rows and audit events in one database snapshot.
+    row = sql("""
+        SELECT (SELECT count(*) FROM approval_requests),
+               (SELECT count(*) FROM grants WHERE consumed_at IS NOT NULL),
+               (SELECT count(*) FROM authorizations),
+               count(*) FILTER (WHERE type='approval_request.created'),
+               count(*) FILTER (WHERE type='grant.consumed'),
+               count(*) FILTER (WHERE type='authorization.allowed')
+        FROM audit_events;
+    """)
+    requests, consumed, allowed, created, spent, authorized = map(int, row.split("|"))
+    if (requests, consumed, allowed) != (created, spent, authorized):
+        raise RuntimeError("committed state and audit counts differ")
+    if allowed != consumed:
+        raise RuntimeError("unexpected authorization without a one-time consumption")
+    calls = int(kube("exec", "crm", "--", "stat", "-c", "%s", "/tmp/calls"))
+    return [requests, consumed, calls]
+
+
 def main(action, *args):
     if action == "install":
         install()
+    elif action == "running":
+        import running
+        running.verify(run, kube, work, image, wait_for)
+    elif action == "effects":
+        print(json.dumps(effects()))
+    elif action == "read-audit":
+        request = uuid.UUID(args[0].removeprefix("/requests/"))
+        # Reads have no Outcome report. Link the approved exact Grant and
+        # consumption to the Authorization that covered this particular read.
+        row = sql(f"""
+            SELECT a.event->>'requester', a.event->>'represented_user', d.event->>'reviewer'
+            FROM grants g
+            JOIN authorizations h ON h.grant_id=g.id
+            JOIN audit_events a USING (approval_request_id)
+            JOIN audit_events c USING (approval_request_id)
+            JOIN audit_events d USING (approval_request_id)
+            WHERE g.approval_request_id='{request}' AND g.shape='exact' AND g.state='consumed'
+            AND h.action_id='fakecrm.contacts.read' AND h.permission='read' AND h.outcome_due_by IS NULL
+            AND a.type='authorization.allowed' AND c.type='grant.consumed'
+            AND a.event->>'grant_id'=g.id::text AND c.event->>'grant_id'=g.id::text
+            AND a.event->>'authorization_id'=h.id::text AND c.event->>'authorization_id'=h.id::text
+            AND d.type='decision.recorded' AND d.event->'data'->>'verdict'='approve';
+        """)
+        if row != "alice-personal|alice|sam":
+            raise RuntimeError("unexpected read authority or audit history")
     elif action == "audit":
         request = uuid.UUID(args[0].removeprefix("/requests/"))
         # Independently correlate the decision, authorization and final Outcome.

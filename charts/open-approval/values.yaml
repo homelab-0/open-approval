@@ -37,13 +37,30 @@ policy:
   inline: ""
 
 gate:
-  # -- Deploy the MCP Gate and its Service.
+  # -- Deploy the credential-based compatibility Gate and its Service.
   enabled: false
   # -- Separate Secret with gate.yaml and referenced credential files.
   existingSecret: open-approval-gate
+workload:
+  # -- Enable the protected service listener and a separate protected Gate for mutual TLS checks. Requires image.digest and networkPolicy.enabled.
+  enabled: false
+  # -- SPIFFE trust domain, without a scheme. Required in protected mode.
+  trustDomain: ""
+  # -- Dedicated callers. Each entry needs a namespace, serviceAccount and nonempty podLabels selector. These settings control transport only.
+  clients: []
+  # -- Optional outbound Session Authority for interactive v2 calls. Set namespace, serviceAccount and url (HTTPS origin). Only the service receives these settings.
+  sessionAuthority: {}
+  # -- Optional Secret containing routes.yaml and downstream credentials. Empty keeps the protected Gate in transport-only mode.
+  existingSecret: ""
+  # -- Protected providers. Set name, port, podLabels and optionally namespace for each. Defaults to the release namespace. Manage ingress for remote providers separately. Required with workload.existingSecret.
+  servers: []
 networkPolicy:
   # -- Restrict ingress to the Integration API and any selected MCP servers.
   enabled: false
+  # -- Inbox (8080) sources with namespace and podLabels. An empty list grants nothing. Omitted or null grants nothing in protected mode and preserves unrestricted credential-only ingress otherwise.
+  inboxSources: null
+  # -- Metrics (9090) sources with namespace and podLabels. Same defaults as inboxSources.
+  metricsSources: null
   # -- Also admit pods from this namespace to the Integration API only.
   integrationNamespace: ""
   # -- Same-namespace servers to isolate. Set `name`, `podLabels` and `port` (the TCP pod port) for each entry.

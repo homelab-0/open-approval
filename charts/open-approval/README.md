@@ -45,10 +45,61 @@ The release above creates `oa-approval-inbox:8080` and `oa-approval-api:8081`. E
 
 For a published release, follow the [verification instructions](../../README.md#release-targets) for `oci://ghcr.io/homelab-0/charts/open-approval`. Use the verified package as `$package` and replace `--set image.pullPolicy=Never` with `--set-string image.digest="$digest"`, where `$digest` is the verified image index digest including `sha256:`. All workloads use the same image. See the [release pipeline](../../docs/releases.md) for publication prerequisites.
 
+## Test protected listeners
+
+Use an isolated Kubernetes namespace, a CNI that enforces NetworkPolicy and an existing SPIRE installation with the `csi.spiffe.io` driver. Provision the three [workload identities](../../docs/workload-identity.md#prepare-the-three-identities) before waiting for the protected Gate. Pin `image.digest` to the verified artifact. The requesting container image must also match the digest SPIRE attests on the target platform.
+
+For release `approval` in namespace `approvals`, add the following to your values and pass the digest with `--set-string image.digest="$digest"`.
+
+```yaml
+networkPolicy:
+  enabled: true
+  inboxSources:
+    - namespace: edge
+      podLabels: {app: ingress}
+  metricsSources:
+    - namespace: monitoring
+      podLabels: {app: scraper}
+workload:
+  enabled: true
+  trustDomain: example.org
+  clients:
+    - namespace: agents
+      serviceAccount: research
+      podLabels:
+        app: research
+```
+
+**Plan inbox and metrics access before the upgrade.** With `workload.enabled=true`, the service policy adds no access to 8080 or 9090 by default. Supply the actual source namespaces and pod labels above, or set both lists to `[]` to leave these grants to independent NetworkPolicies. Each entry requires both selectors. Multiple entries grant access to any matching source. Check the real HTTPS login and metrics scrape after applying the policy.
+
+Each enabled Deployment uses a dedicated ServiceAccount with token automount disabled. The service uses `oa-approval-service`. The optional credential Gate uses `oa-approval-gate`. Only the service and `oa-approval-protected-gate` receive the read-only Workload API socket. The chart derives exact IDs as `spiffe://<trust-domain>/ns/<namespace>/sa/<serviceaccount>`. Inspect the rendered names for long releases. The client ServiceAccounts and SPIRE registrations are managed separately.
+
+- Clients must match the configured namespace and pod labels for ingress to `oa-approval-protected-gate:8443`. The Gate also verifies the client ID over mutual TLS.
+- Only the protected Gate is admitted to `oa-approval-protected-api:8444`. Its transport-only egress policy allows this service port and TCP/UDP 53 for DNS. Check other additive policies in the namespace.
+- The transport-only protected Gate uses `/readyz/identity` to join the Service once it can authenticate to the service. The protected TLS health check can then return 204. The normal service and compatibility Gate probes stay on `/readyz`.
+- Without an operations configuration, `/readyz/workload` returns 503 on the Gate. `gate.enabled` controls only the credential Gate. Never expose an equivalent privileged provider through both paths.
+
+## Activate dedicated automation
+
+Follow the [v2 operator guide](../../docs/protected-operations.md) first. Configuring a protected Integration permanently raises its stored trust and API requirements. Use distinct owner and service database logins. Deploy the Policy, mount a separate Secret containing `routes.yaml` and the referenced provider credentials, and extend the example above with the following values.
+
+```yaml
+workload:
+  existingSecret: protected-routes
+  servers:
+    - name: crm
+      port: 8000
+      podLabels: {app: crm}
+```
+
+Only the protected Gate receives this Secret. It switches to `/readyz/workload` for readiness. The chart permits egress to matching provider pods on the specified TCP port. When `namespace` is omitted or matches the release namespace, the chart also restricts ingress to those pods to this protected Gate. Use disjoint selectors for compatibility providers. Verify the provider URL resolves to the intended Service and the configured port is the provider pod port. Inspect additional policies for other allowed paths. Restart the Gate after changing its Secret.
+
+To reach a different namespace, set `workload.servers[0].namespace` to its name, for example `records`, and use the matching Service address in `routes.yaml`. The Gate must match both the destination namespace and the pod labels in a single egress rule. **The provider operator owns ingress in that namespace.** Before activation, restrict the provider port to the protected Gate pods in the release namespace. Match `kubernetes.io/metadata.name: approvals` and the Gate's release and component labels in the same source peer. Verify access from the Gate and denial from other callers. The chart creates no ingress policy for that entry.
+
 ## Optional features
 
-- **MCP Gate.** Set `gate.enabled=true`. Create the dedicated `gate.existingSecret` (default `open-approval-gate`) with `kubectl -n approvals create secret generic open-approval-gate --from-file=./gate/`. Include `gate.yaml` and the credential files it references by relative path. For the example release, point the Gate at `http://oa-approval-api:8081` on an isolated network with transport protection. Clients use `oa-approval-gate:8090`. Restart the Gate after updating its Secret. Assign each Runtime a dedicated token and restrict the provider to the Gate alone.
-- **Network access.** Enable `networkPolicy.enabled` with a network plugin that enforces [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/). This policy allows API traffic from the enabled Gate and optionally every pod in `networkPolicy.integrationNamespace`. With neither configured it grants no API ingress. Check other policies for additional access. Inbox and metrics stay reachable within the cluster. Restrict access to the Gate itself separately.
+- **Compatibility Gate.** Set `gate.enabled=true`. Create the dedicated `gate.existingSecret` (default `open-approval-gate`) with `kubectl -n approvals create secret generic open-approval-gate --from-file=./gate/`. Include `gate.yaml` and the credential files it references by relative path. For the example release, point the Gate at `http://oa-approval-api:8081` on an isolated network with transport protection. Clients use `oa-approval-gate:8090`. Restart the Gate after updating its Secret. Assign each Runtime a dedicated token and restrict the provider to the Gate alone.
+- **Network access.** Enable `networkPolicy.enabled` with a network plugin that enforces [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/). This policy allows API traffic from the enabled Gate and optionally every pod in `networkPolicy.integrationNamespace`. With neither configured it grants no API ingress. Check other policies for additional access. In credential-only mode, omitted or null `networkPolicy.inboxSources` (8080) and `networkPolicy.metricsSources` (9090) preserve unrestricted sources for that port. Configure both lists from the first upgrade step to avoid widening existing policies. Empty lists grant nothing in either mode. NetworkPolicies add permissions, so another policy can still allow these ports. Restrict access to the Gate itself separately.
 - **Discord.** Set `discord.clientId` and add `discord-client-secret` and `discord-bot-token` to the service Secret.
 - **Availability and metrics.** Above one service replica the chart creates a PodDisruptionBudget. Enable `serviceMonitor.enabled` only with the Prometheus Operator CRDs installed. The metrics listener serves `/healthz` and `/readyz` on port 9090.
 
@@ -79,7 +130,7 @@ Use a unique name and labels that select only the intended provider pods. This r
 |-----|------|---------|-------------|
 | discord.clientId | string | `""` | Enable Discord. Requires discord-client-secret and discord-bot-token in the service Secret. |
 | existingSecret | string | `"open-approval-service"` | Service Secret with database-url and oidc-client-secret. |
-| gate.enabled | bool | `false` | Deploy the MCP Gate and its Service. |
+| gate.enabled | bool | `false` | Deploy the credential-based compatibility Gate and its Service. |
 | gate.existingSecret | string | `"open-approval-gate"` | Separate Secret with gate.yaml and referenced credential files. |
 | httpRoute.enabled | bool | `false` | Create a Gateway API HTTPRoute for the inbox. |
 | httpRoute.gatewayName | string | `""` | Parent Gateway in the release namespace. |
@@ -93,7 +144,9 @@ Use a unique name and labels that select only the intended provider pods. This r
 | migration.existingSecret | string | `"open-approval-owner"` | Separate owner Secret with database-url, mounted only by the migration Job. |
 | networkPolicy.enabled | bool | `false` | Restrict ingress to the Integration API and any selected MCP servers. |
 | networkPolicy.gatedServers | list | `[]` | Same-namespace servers to isolate. Set `name`, `podLabels` and `port` (the TCP pod port) for each entry. |
+| networkPolicy.inboxSources | string | `nil` | Inbox (8080) sources with namespace and podLabels. An empty list grants nothing. Omitted or null grants nothing in protected mode and preserves unrestricted credential-only ingress otherwise. |
 | networkPolicy.integrationNamespace | string | `""` | Also admit pods from this namespace to the Integration API only. |
+| networkPolicy.metricsSources | string | `nil` | Metrics (9090) sources with namespace and podLabels. Same defaults as inboxSources. |
 | oidc.caConfigMap | string | `""` | Optional trusted ConfigMap with ca.crt for a private issuer. Extends trust for all service HTTPS clients. |
 | oidc.clientId | string | `"open-approval"` | OIDC client ID registered for the inbox. |
 | oidc.issuer | string | `"https://identity.example.invalid"` | Exact HTTPS issuer advertised by the identity provider. |
@@ -103,3 +156,9 @@ Use a unique name and labels that select only the intended provider pods. This r
 | publicUrl | string | `"https://approval.example.invalid"` | HTTPS origin of the approval inbox. |
 | replicaCount | int | `1` | Service replicas. More than one enables a PodDisruptionBudget. |
 | serviceMonitor.enabled | bool | `false` | Create a metrics Service and Prometheus Operator ServiceMonitor. |
+| workload.clients | list | `[]` | Dedicated callers. Each entry needs a namespace, serviceAccount and nonempty podLabels selector. These settings control transport only. |
+| workload.enabled | bool | `false` | Enable the protected service listener and a separate protected Gate for mutual TLS checks. Requires image.digest and networkPolicy.enabled. |
+| workload.existingSecret | string | `""` | Optional Secret containing routes.yaml and downstream credentials. Empty keeps the protected Gate in transport-only mode. |
+| workload.servers | list | `[]` | Protected providers. Set name, port, podLabels and optionally namespace for each. Defaults to the release namespace. Manage ingress for remote providers separately. Required with workload.existingSecret. |
+| workload.sessionAuthority | object | `{}` | Optional outbound Session Authority for interactive v2 calls. Set namespace, serviceAccount and url (HTTPS origin). Only the service receives these settings. |
+| workload.trustDomain | string | `""` | SPIFFE trust domain, without a scheme. Required in protected mode. |

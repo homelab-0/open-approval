@@ -20,6 +20,7 @@ import (
 	"github.com/homelab-0/open-approval/internal/audit"
 	"github.com/homelab-0/open-approval/internal/clock"
 	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/protected"
 	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
@@ -87,6 +88,10 @@ const (
 
 // Invocation is the one concrete call an Integration is about to dispatch.
 type Invocation struct {
+	// Set only by the protected entry point under the registration lock.
+	authority    string
+	delegationID string
+	session      *uuid.UUID
 	RuntimeID    string
 	CredentialID string
 	Digest       Digest
@@ -148,6 +153,7 @@ type Request struct {
 
 // Options tune the Service.
 type Options struct {
+	Sessions             *SessionAuthority
 	MaxPendingPerRuntime int
 	// ClaimWindow is how long an Integration has to report an authorized
 	// write's Outcome.
@@ -307,6 +313,15 @@ func (s *Service) coveringGrants(ctx context.Context, q *db.Queries, a *attempt)
 		if !matches(g, a.inv) {
 			continue
 		}
+		if a.inv.authority != "" {
+			ok, err := q.MatchesAuthority(ctx, db.MatchesAuthorityParams{RequestID: g.ApprovalRequestID, Authority: a.inv.authority})
+			if err != nil {
+				return nil, "", err
+			}
+			if !ok {
+				continue
+			}
+		}
 		if c := a.invalidation(g); c != "" {
 			cause = c
 		} else {
@@ -326,6 +341,9 @@ func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth
 		return auth, false, err
 	}
 	for _, g := range grants {
+		if err := a.currentReview(ctx, q, g); err != nil {
+			return auth, false, err
+		}
 		perm := a.perm
 		if g.Digest != nil {
 			// An exact Grant authorizes the very Invocation approved, at the
@@ -529,16 +547,21 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	}
 	// Read the time only once the lock is held: waiting for it can take a while.
 	a.now = s.clock.Now()
-	active, err := q.CredentialActive(ctx, db.CredentialActiveParams{Integration: integ.ID, RuntimeID: rt.ID, CredentialID: inv.CredentialID, Now: a.now})
-	if err != nil {
-		return nil, err
-	}
-	if !active {
-		return refuse(CodeRuntimeDisabled, "The credential is not active for this Runtime.")
-	}
-	// A disabled Runtime still shows which account the connection reaches.
-	if err := s.settleStale(ctx, q, a); err != nil {
-		return nil, err
+	if inv.authority == "" {
+		if rt.Workload != nil || integ.GateID != "" {
+			return refuse(CodeRuntimeDisabled, "A verified workload is required.")
+		}
+		active, err := q.CredentialActive(ctx, db.CredentialActiveParams{Integration: integ.ID, RuntimeID: rt.ID, CredentialID: inv.CredentialID, Now: a.now})
+		if err != nil {
+			return nil, err
+		}
+		if !active {
+			return refuse(CodeRuntimeDisabled, "The credential is not active for this Runtime.")
+		}
+		// A disabled credential Runtime still reports its provider account.
+		if err := s.settleStale(ctx, q, a); err != nil {
+			return nil, err
+		}
 	}
 	if !rt.Enabled {
 		return refuse(CodeRuntimeDisabled, reasonDisabled)
@@ -584,7 +607,7 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 		return nil
 	}
 	existing, err := q.FindPending(ctx, db.FindPendingParams{
-		Integration: integ.ID, RuntimeID: rt.ID,
+		Integration: integ.ID, RuntimeID: rt.ID, OriginatingSession: inv.session,
 		DigestVersion: int32(inv.Digest.Version), Digest: inv.Digest.Value, //nolint:gosec // the contract allows only version 1
 	})
 	switch {
@@ -596,7 +619,7 @@ func (s *Service) open(ctx context.Context, q *db.Queries, a *attempt) error {
 		return err
 	}
 	denied, err := q.FindDenied(ctx, db.FindDeniedParams{
-		Integration: integ.ID, RuntimeID: rt.ID,
+		Integration: integ.ID, RuntimeID: rt.ID, OriginatingSession: inv.session,
 		DigestVersion: int32(inv.Digest.Version), Digest: inv.Digest.Value, //nolint:gosec // the contract allows only version 1
 		Now: a.now,
 	})
@@ -680,6 +703,26 @@ func (a *attempt) event(typ audit.EventType) audit.Event {
 	if a.rt != nil {
 		ev.Actor = audit.Actor{Kind: audit.ActorRuntime, ID: a.rt.ID}
 		ev.RepresentedUser = a.rt.Person
+	}
+	if a.inv.authority != "" {
+		b := a.rt.Workload
+		ev.Data = map[string]string{
+			"binding_id": b.ID, "assignment_revision": fmt.Sprint(b.Revision),
+			"trust": "workload", "origin": b.Origin, "gate": a.integ.GateID,
+			"mode": "automation", "account_verification": "configured",
+		}
+		if a.inv.delegationID != "" {
+			ev.Data["delegation_id"] = a.inv.delegationID
+			ev.Data["mode"] = "standing"
+			if a.inv.session != nil {
+				ev.Data["mode"] = "interactive"
+				ev.Data["session_ref"] = protected.Hash(*a.inv.session)
+				if b.Gateway != "" {
+					ev.Data["gateway"] = b.Gateway
+					ev.Data["gateway_route"] = b.GatewayRoute
+				}
+			}
+		}
 	}
 	if a.req != nil {
 		ev.ApprovalRequestID = &a.req.ID
@@ -817,6 +860,7 @@ func insertParams(a *attempt) db.InsertApprovalRequestParams {
 		scopes = []string{}
 	}
 	return db.InsertApprovalRequestParams{
+		OriginatingSession:  inv.session,
 		ID:                  uuid.Must(uuid.NewV7()),
 		Tenant:              integ.Tenant.Slug,
 		Integration:         integ.ID,

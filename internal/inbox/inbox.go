@@ -115,6 +115,9 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /activity", s.signedIn(s.activityPage))
 	mux.HandleFunc("GET /activity/export", s.signedIn(s.activityExport))
 	mux.HandleFunc("GET /policy", s.signedIn(s.policyPage))
+	mux.HandleFunc("GET /agents", s.signedIn(s.agentsPage))
+	mux.HandleFunc("GET /agents/{integration}/{runtime}", s.signedIn(s.agentsPage))
+	mux.HandleFunc("POST /agents/{integration}/{runtime}/{operation}", s.signedIn(s.changeAssignment))
 	mux.HandleFunc("GET /grants", s.signedIn(s.grantsPage))
 	mux.HandleFunc("POST /grants/{id}/revoke", s.signedIn(s.revoke))
 	mux.HandleFunc("POST /runtimes/{integration}/{runtime}/kill-switch", s.signedIn(s.killSwitch))
@@ -147,9 +150,32 @@ type shellPage struct {
 }
 
 type viewerView struct {
-	Tenant, Name string
-	Reviewer     bool
-	Admin        bool
+	Tenant, Name, Handle string
+	Reviewer             bool
+	Admin                bool
+}
+
+// PersonLabel uses only the viewer's own verified profile. A matching
+// display name alone never identifies a person or changes a decision.
+func (v viewerView) PersonLabel(handle string) string {
+	if handle != "" && handle == v.Handle && v.Name != handle {
+		return v.Name + " (you)"
+	}
+	return handle
+}
+
+func (v viewerView) Requirement(req policy.Requirement, represented string) string {
+	return req.WordsFor(represented, v.PersonLabel)
+}
+
+// PendingRow carries the viewer-specific label into the shared row template.
+func (v viewerView) PendingRow(s approval.Summary) pendingRow {
+	return pendingRow{Summary: s, Person: v.PersonLabel(s.RepresentedUser)}
+}
+
+type pendingRow struct {
+	approval.Summary
+	Person string
 }
 
 // soloPage is a page outside the shell.
@@ -458,7 +484,7 @@ func (v *viewer) view() viewerView {
 	if name == "" {
 		name = v.person.Handle
 	}
-	return viewerView{Name: name, Reviewer: v.tenant.HasReviewerRole(v.person.Handle), Tenant: v.tenant.Slug, Admin: v.tenant.IsAdmin(v.person.Handle)}
+	return viewerView{Name: name, Handle: v.person.Handle, Reviewer: v.tenant.HasReviewerRole(v.person.Handle), Tenant: v.tenant.Slug, Admin: v.tenant.IsAdmin(v.person.Handle)}
 }
 
 func (s *server) problem(w http.ResponseWriter, status int, id, heading, detail string) {
@@ -490,6 +516,7 @@ var layouts = map[string]string{
 	"inbox":           "shell",
 	"request":         "shell",
 	"policy":          "shell",
+	"agents":          "shell",
 	"grants":          "shell",
 	"outcome":         "shell",
 	"activity":        "shell",
@@ -528,6 +555,8 @@ func (s *server) parsePages() error {
 // backLabel names the page a refusal links back to.
 func backLabel(back string) string {
 	switch {
+	case strings.HasPrefix(back, "/agents"):
+		return "Back to Agents"
 	case strings.HasPrefix(back, "/grants"):
 		return "Back to Grants"
 	case strings.HasPrefix(back, "/linked-accounts"):
@@ -644,6 +673,7 @@ func icon(name string) template.HTML {
 }
 
 var icons = map[string]string{
+	"agents":   `<rect x="3" y="7" width="18" height="14" rx="4"/><path d="M12 7V3H8M8 13v2m8-2v2M1 13h2m18 0h2"/>`,
 	"inbox":    `<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>`,
 	"key":      `<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>`,
 	"activity": `<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>`,

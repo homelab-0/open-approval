@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Called only from verify, after creating the disposable kind cluster.
+set -euo pipefail
+cluster=$(cat "$WORK/name")
+[[ "$KUBECONFIG" == "$WORK/kubeconfig" && $cluster == oa-* ]]
+test "$(kubectl config current-context)" = "kind-$cluster"
+
+chart=spire-0.31.2.tgz
+curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+  "https://github.com/spiffe/helm-charts-hardened/releases/download/spire-0.31.2/$chart" -o "$WORK/$chart"
+sha=103efcfc439c3a8e59e0b35b1d301e66e4070c9630edaf480aecc85c0e8d57c1
+(cd "$WORK" && echo "$sha  $chart" | sha256sum -c -)
+values=(-f dedicated/spire.yaml)
+case "$OA_SPIRE_VERSION" in
+  1.16.1) ;;
+  1.17.0) values+=(-f dedicated/spire-1.17.0.yaml) ;;
+  *) exit 2 ;;
+esac
+helm install spire "$WORK/$chart" -n spire --create-namespace "${values[@]}" --wait --timeout 5m
+
+# Build only the synthetic caller, even when verifying a public release.
+# Keep the build context separate from all fixture configuration.
+mkdir "$WORK/caller"
+if [[ ${1:-dedicated} == shared ]]; then
+  (cd ../.. && CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -o "$WORK/caller/probe" ./e2e/sharedprobe)
+else
+  CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -o "$WORK/caller/probe" ./dedicated/client
+fi
+# Hosted runners with Docker's classic image store cannot export a tar
+# directly from the docker driver. Load and save only this cluster's client.
+client="example.org/fixture:$cluster"
+docker buildx build --network=none --provenance=false --load \
+  -t "$client" -f dedicated/Dockerfile "$WORK/caller"
+trap 'docker image rm "$client" >/dev/null' EXIT
+docker image save "$client" -o "$WORK/client.tar"

@@ -23,6 +23,13 @@ var expirer = audit.Actor{Kind: audit.ActorSystem, ID: "expiry"}
 // runs.
 func (s *Service) Sweep(ctx context.Context, policies *policy.Set) error {
 	now := s.clock.Now()
+	if err := policies.ExpireDelegations(ctx, s.pool, now); err != nil {
+		return err
+	}
+	// Observations use transport time, independently of the Policy clock.
+	if _, err := s.pool.Exec(ctx, "DELETE FROM protected_attempts WHERE expires_at <= $1", time.Now().Add(-5*time.Minute)); err != nil {
+		return err
+	}
 	q := db.New(s.pool)
 	requests, err := q.DueRequests(ctx, now)
 	if err != nil {
@@ -50,6 +57,7 @@ func (s *Service) Sweep(ctx context.Context, policies *policy.Set) error {
 			return err
 		}))
 	}
+	errs = append(errs, s.sweepSessions(ctx, policies, now))
 	return errors.Join(errs...)
 }
 

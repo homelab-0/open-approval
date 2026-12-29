@@ -12,10 +12,41 @@ import (
 	"github.com/google/uuid"
 )
 
+const allowsCredentials = `-- name: AllowsCredentials :one
+SELECT (NOT EXISTS (SELECT FROM protected_integrations WHERE integration = $1))::boolean
+`
+
+func (q *Queries) AllowsCredentials(ctx context.Context, integration string) (bool, error) {
+	row := q.db.QueryRow(ctx, allowsCredentials, integration)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const blockProtectedAuthorizations = `-- name: BlockProtectedAuthorizations :exec
+UPDATE authorizations a SET replay_blocked = true
+WHERE a.integration = $1 AND a.runtime_id = $2
+  AND NOT replay_blocked
+  AND EXISTS (SELECT FROM protected_integrations p WHERE p.integration = a.integration)
+`
+
+type BlockProtectedAuthorizationsParams struct {
+	Integration string
+	RuntimeID   string
+}
+
+// The Kill Switch also closes the interval between spending a one-time
+// Grant and dispatch. Never prevent later settlement of a write.
+func (q *Queries) BlockProtectedAuthorizations(ctx context.Context, arg BlockProtectedAuthorizationsParams) error {
+	_, err := q.db.Exec(ctx, blockProtectedAuthorizations, arg.Integration, arg.RuntimeID)
+	return err
+}
+
 const cancelRuntimeRequests = `-- name: CancelRuntimeRequests :many
 UPDATE approval_requests SET state='cancelled', cancel_reason = $1::text, decided_at = $2::timestamptz
 WHERE integration = $3 AND runtime_id = $4 AND state='pending'
-RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason
+  AND NOT (action_id=ANY($5::text[]) AND effective_permission=ANY($6::text[]))
+RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session
 `
 
 type CancelRuntimeRequestsParams struct {
@@ -23,6 +54,8 @@ type CancelRuntimeRequestsParams struct {
 	Now         time.Time
 	Integration string
 	RuntimeID   string
+	KeepActions []string
+	KeepLevels  []string
 }
 
 func (q *Queries) CancelRuntimeRequests(ctx context.Context, arg CancelRuntimeRequestsParams) ([]ApprovalRequest, error) {
@@ -31,6 +64,8 @@ func (q *Queries) CancelRuntimeRequests(ctx context.Context, arg CancelRuntimeRe
 		arg.Now,
 		arg.Integration,
 		arg.RuntimeID,
+		arg.KeepActions,
+		arg.KeepLevels,
 	)
 	if err != nil {
 		return nil, err
@@ -67,6 +102,7 @@ func (q *Queries) CancelRuntimeRequests(ctx context.Context, arg CancelRuntimeRe
 			&i.PolicyVersion,
 			&i.SuggestedShape,
 			&i.CancelReason,
+			&i.OriginatingSession,
 		); err != nil {
 			return nil, err
 		}
@@ -107,21 +143,58 @@ func (q *Queries) CredentialActive(ctx context.Context, arg CredentialActivePara
 	return column_1, err
 }
 
+const currentConsent = `-- name: CurrentConsent :one
+SELECT EXISTS (
+    SELECT FROM protected_requests p JOIN standing_delegations d ON d.id=p.delegation_id
+    JOIN workload_bindings w USING (integration,runtime_id)
+    JOIN approval_requests r ON r.id=p.request_id
+    LEFT JOIN originating_sessions s ON s.id=r.originating_session
+    WHERE d.interactive=(r.originating_session IS NOT NULL) AND s.ended_at IS NULL
+      AND p.request_id = $1 AND d.state='active' AND d.expires_at > $2::timestamptz
+      AND NOT w.disabled AND w.review_due > $2 AND d.assignment_revision=w.assignment_revision
+)::boolean
+`
+
+type CurrentConsentParams struct {
+	RequestID uuid.UUID
+	Now       time.Time
+}
+
+// A personal protected Decision also needs the original, unexpired consent.
+func (q *Queries) CurrentConsent(ctx context.Context, arg CurrentConsentParams) (bool, error) {
+	row := q.db.QueryRow(ctx, currentConsent, arg.RequestID, arg.Now)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const endRuntimeGrants = `-- name: EndRuntimeGrants :many
-UPDATE grants SET state='revoked', revoked_at = $1::timestamptz
-WHERE integration = $2 AND runtime_id = $3 AND state='active'
+UPDATE grants SET state=CASE WHEN $1::boolean THEN 'expired' ELSE 'revoked' END,
+    revoked_at = CASE WHEN $1 THEN NULL ELSE $2::timestamptz END
+WHERE integration = $3 AND runtime_id = $4 AND state='active'
+  AND NOT (action_pattern=ANY($5::text[]) AND ceiling=ANY($6::text[]))
 RETURNING id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at, runtime_revision
 `
 
 type EndRuntimeGrantsParams struct {
+	Expire      bool
 	Now         time.Time
 	Integration string
 	RuntimeID   string
+	KeepActions []string
+	KeepLevels  []string
 }
 
 // Close every outstanding row even if a delayed sweep has yet to expire it.
 func (q *Queries) EndRuntimeGrants(ctx context.Context, arg EndRuntimeGrantsParams) ([]Grant, error) {
-	rows, err := q.db.Query(ctx, endRuntimeGrants, arg.Now, arg.Integration, arg.RuntimeID)
+	rows, err := q.db.Query(ctx, endRuntimeGrants,
+		arg.Expire,
+		arg.Now,
+		arg.Integration,
+		arg.RuntimeID,
+		arg.KeepActions,
+		arg.KeepLevels,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +236,22 @@ func (q *Queries) EndRuntimeGrants(ctx context.Context, arg EndRuntimeGrantsPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const matchesAuthority = `-- name: MatchesAuthority :one
+SELECT EXISTS (SELECT FROM protected_requests WHERE request_id = $1 AND authority = $2)::boolean
+`
+
+type MatchesAuthorityParams struct {
+	RequestID uuid.UUID
+	Authority string
+}
+
+func (q *Queries) MatchesAuthority(ctx context.Context, arg MatchesAuthorityParams) (bool, error) {
+	row := q.db.QueryRow(ctx, matchesAuthority, arg.RequestID, arg.Authority)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const replayAllowed = `-- name: ReplayAllowed :one

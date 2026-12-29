@@ -54,7 +54,7 @@ func (s *Service) Announcement(ctx context.Context, q *db.Queries, tenant *polic
 	}
 	now := s.clock.Now()
 	a := Announcement{
-		Summary:       summarize(tenant, row, decisions, now),
+		Summary:       summarize(tenant, row, decisions, nil, now),
 		Digest:        Digest{Version: int(row.DigestVersion), Value: row.Digest},
 		PolicyVersion: tenant.Version().Number,
 	}

@@ -45,6 +45,7 @@ type Instance struct {
 	// Channel is the fake Channel standing in for Discord, or nil.
 	Channel     *channeltest.Fake
 	APIURL      string
+	WorkloadURL string
 	InboxURL    string
 	MetricsURL  string
 	DatabaseURL string
@@ -224,7 +225,12 @@ func launch(t testing.TB, env map[string]string, fake *clock.Fake, issuer *oidct
 		_ = srv.Shutdown(ctx)
 	})
 	t.Cleanup(stop)
+	workloadURL := ""
+	if addr := srv.WorkloadAddr(); addr != "" {
+		workloadURL = "https://" + addr
+	}
 	return &Instance{
+		WorkloadURL: workloadURL,
 		t:           t,
 		Clock:       fake,
 		Issuer:      issuer,

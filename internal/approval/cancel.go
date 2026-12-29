@@ -25,6 +25,18 @@ func (s *Service) CancelAsIntegration(ctx context.Context, integ *policy.Integra
 	// Read back in this transaction: an Integration API call's idempotency
 	// transaction commits only once its answer is stored.
 	err = s.inTx(ctx, func(q *db.Queries) error {
+		if integ.GateID == "" {
+			if _, err := q.ShareRuntimeSet(ctx, integ.Tenant.Slug); err != nil {
+				return err
+			}
+			allowed, err := q.AllowsCredentials(ctx, integ.ID)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return ErrNotPermitted
+			}
+		}
 		params := db.LockIntegrationRequestParams{ID: id, Integration: integ.ID}
 		row, err := q.LockIntegrationRequest(ctx, params)
 		if errors.Is(err, pgx.ErrNoRows) {

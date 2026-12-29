@@ -12,8 +12,10 @@ import (
 // EventTypes is every event type, for choosing among them.
 var EventTypes = []EventType{
 	ApprovalRequestCreated, ApprovalRequestRefused, ApprovalRequestExpired, ApprovalRequestApproved,
-	ApprovalRequestDenied, ApprovalRequestCancelled, AuthorizationDenied, AuthorizationAllowed,
+	OriginatingSessionEnded, ApprovalRequestDenied, ApprovalRequestCancelled, AuthorizationDenied, AuthorizationAllowed,
 	DecisionRecorded, DecisionRefused, GrantIssued, GrantConsumed, GrantExpired, GrantRevoked,
+	AssignmentAuthorized, AssignmentReviewed, DelegationAccepted, DelegationDeclined,
+	DelegationNarrowed, DelegationRevoked, DelegationExpired,
 	IdentityAdopted, IdentitySuspended, IdentityRecovered, RuntimeKillSwitch, RuntimeChanged, OutcomeReported, OutcomeTimedOut, OutcomeSettled, SessionLogin,
 	SessionLoginRefused, SessionLogout, PolicyLoaded, PolicyRejected, RetentionPruned,
 	LinkedAccountLinked, LinkedAccountUnlinked, LinkedAccountRefused,

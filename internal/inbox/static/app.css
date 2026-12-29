@@ -112,10 +112,11 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 
 /* ===== components ===== */
 .page-h { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
+.page-h, .record, .table td { overflow-wrap: anywhere; }
 .page-h h1 { font-size: 24px; font-weight: 650; }
 .page-h p { margin: 4px 0 0; color: var(--text-2); }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--sh-sm); }
-.card-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+.card-h { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
 .card-h h2 { font-size: 14.5px; font-weight: 600; }
 .card-b { padding: 18px; }
 .btn {
@@ -171,7 +172,7 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 .crumb { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font-weight: 500; margin-bottom: 14px; }
 .detail { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
 .detail .aside { position: sticky; top: 24px; }
-@media (max-width: 1100px) { .detail { grid-template-columns: 1fr; } .detail .aside { position: static; } }
+@media (max-width: 1100px) { .detail { grid-template-columns: minmax(0, 1fr); } .detail .aside { position: static; } }
 .card-h .badge .i { width: 13px; height: 13px; }
 .kv { display: grid; grid-template-columns: 150px minmax(0, 1fr); margin: 0; }
 .kv dt, .kv dd { padding: 12px 18px; border-bottom: 1px solid var(--border); margin: 0; }
@@ -232,8 +233,46 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 /* Policy page */
 .document { margin: 0; padding: 16px 18px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; white-space: pre; }
 
-/* Activity filters */
+/* Identity evidence and withdrawal */
+.record summary, .withdraw summary { cursor: pointer; color: var(--brand-600); font-weight: 500; }
+.record[open] > * + * { margin-top: 6px; }
+#stable-ids, #identity .agent-actions { padding: 12px 18px; border-top: 1px solid var(--border); }
+#identity .agent-actions { justify-content: space-between; }
+.agent .withdraw summary, .withdraw summary { color: var(--bad-700); }
+.withdraw[open] { width: 100%; }
+#revoke-grant { border-top: 1px solid var(--border); padding-top: 14px; }
+#revoke-grant p { margin: 8px 0 0; }
+#account-trust { height: auto; min-height: 22px; white-space: normal; }
+
+/* Activity */
+@media (max-width: 760px) {
+  #events, #events tbody, #events tr, #events td { display: block; }
+  #events thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  #events tr { padding: 12px 0; }
+  #events tr + tr { border-top: 1px solid var(--border); }
+  #events td { padding: 3px 16px; border: 0; }
+  #events td:nth-child(3)::before { content: "By "; color: var(--text-2); }
+  #events td:empty { display: none; }
+}
+
 .filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 12px 16px; margin-bottom: 16px; }
-.filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+.filters label { max-width: 100%; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
 .filters input, .filters select { box-sizing: border-box; height: 30px; font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
 .pager { padding: 12px 16px; border-top: 1px solid var(--border); }
+
+.agent .card-b { border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.agent h3 { font-size: 15px; margin: 0; }
+.agent .stack > * + * { margin-top: 12px; }
+.agent .card-h h2 { display: flex; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.agent .card-h .badge { flex: none; }
+.filters input[type=search] { width: min(260px, 65vw); }
+.agent summary { cursor: pointer; color: var(--brand-600); }
+.agent-actions, .agent .scope, .agent fieldset { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.agent .scope { margin-top: 14px; align-items: end; }
+.agent fieldset { flex-basis: 100%; margin: 0; min-width: 0; padding: 0; border: 0; }
+.agent legend, .agent .scope > label { color: var(--text-2); font-size: 13px; }
+.agent legend { margin-bottom: 6px; }
+.agent select, .agent input[type=number] {
+  display: block; margin-top: 4px; padding: 7px 10px; font: inherit; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+}

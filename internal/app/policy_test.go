@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/net/html"
 
+	"github.com/homelab-0/open-approval/internal/store/db"
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
 	"github.com/homelab-0/open-approval/internal/testsupport/pgtest"
 )
@@ -113,10 +114,15 @@ func hasTag(tag string) func(*html.Node) bool {
 // reloading starts the service polling its Policy directory every 50 ms.
 func reloading() oatest.Option { return oatest.WithEnv("OA_POLICY_RELOAD_INTERVAL", "50ms") }
 
-// writePolicy replaces a Policy file, as an operator editing it would.
+// Publish one complete edit per poll. In-place truncation can expose an
+// unintended, empty Policy and add a separate rejection to the Audit Trail.
 func writePolicy(t *testing.T, oa *oatest.Instance, name, content string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(oa.PolicyDir, name), []byte(content), 0o600); err != nil {
+	path := filepath.Join(oa.PolicyDir, name)
+	if err := os.WriteFile(path+".tmp", []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -369,13 +375,67 @@ func TestPolicy_AFileCannotSwitchItsTenantWhileRunning(t *testing.T) {
 	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "k1"))
 }
 
+// Hold the locks a reload takes before it updates role_sources. A concurrent
+// login must leave the Person and role source free while awaiting the reload.
+func TestPolicy_ConcurrentSignInDoesNotBlockReload(t *testing.T) {
+	oa := oatest.Start(t, household)
+	bob := oa.Browser(t)
+	callback := bob.StartSignIn("bob-subject")
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, pgtest.SuperuserURL(t, oa.DatabaseURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx) //nolint:errcheck // test connection
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT revision FROM runtime_sets WHERE tenant='household' FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.New(tx).LockAuditChain(ctx, "household"); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan int, 1)
+	go func() { done <- bob.Get(callback).Status }()
+	waitFor(t, func() bool {
+		if _, err := tx.Exec(ctx, "SELECT pg_stat_clear_snapshot()"); err != nil {
+			t.Fatal(err)
+		}
+		var waiting bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	// NOWAIT makes a lock-order inversion fail here instead of leaving
+	// PostgreSQL to choose an unpredictable deadlock victim.
+	_, err = tx.Exec(ctx, `SELECT epoch FROM role_sources WHERE tenant='household' FOR UPDATE NOWAIT;
+		SELECT person_id FROM people WHERE tenant='household' AND handle='bob' FOR UPDATE NOWAIT`)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		<-done
+		t.Fatalf("login blocks pending Policy reload: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status := <-done; status != http.StatusOK {
+		t.Fatalf("sign-in returned %d", status)
+	}
+}
+
 func TestPolicy_ARenamedFileKeepsItsTenant(t *testing.T) {
 	oa := oatest.Start(t, household, reloading())
 	edited := strings.Replace(household, "admins: [alice]", "admins: [alice, bob]", 1)
-	writePolicy(t, oa, "household.yaml", edited)
-	if err := os.Remove(filepath.Join(oa.PolicyDir, "tenant.yaml")); err != nil {
+	if err := os.Rename(filepath.Join(oa.PolicyDir, "tenant.yaml"), filepath.Join(oa.PolicyDir, "household.yaml")); err != nil {
 		t.Fatal(err)
 	}
+	writePolicy(t, oa, "household.yaml", edited)
 	bob := oa.Browser(t)
 	bob.SignIn("bob-subject")
 	waitFor(t, func() bool { return bob.Get("/policy").Text("version") == "2" })

@@ -21,6 +21,12 @@ This runs the whole loop on your laptop: an agent calls a fake CRM through the M
 
 [Deploy Open Approval and the MCP Gate](docs/deployment.md) covers a clean Helm installation, OIDC enrollment, shared chat routing and how to verify who can approve each request. The inbox reads your display name from your sign-in provider. [Use Authentik or Entra ID for Admin and Reviewer roles](docs/deployment.md#use-identity-provider-roles) while keeping enrollment and action rules in Policy. Use a [completed release](https://github.com/homelab-0/open-approval/releases/latest) for installation.
 
+Run the [dedicated Runtime proof with real SPIRE](docs/dedicated-proof.md) in disposable Kubernetes or [test native SPIFFE authentication](docs/workload-identity.md) locally. The optional [v2 operations](docs/protected-operations.md) support dedicated automation and [personal Runtimes with explicit consent](docs/protected-operations.md#pair-a-personal-runtime). Both still require action review. For interactive work, [verify each chat session](docs/interactive-sessions.md) and [confirm the originating Runtime through a shared Open Connector](docs/shared-gateway.md). Both paths are opt-in. Before enabling protected routes, review the [v0.2.0 upgrade and recovery steps](docs/upgrade-recovery.md) and [verify the signed release](docs/releases.md#verify-a-signed-report).
+
+[Check identity evidence and withdraw access](docs/identity-evidence.md) in the Inbox, Agents and Activity pages.
+
+[Rehearse upgrades and Helm rollback](docs/upgrade-recovery.md) before activating protected Integrations.
+
 ## Build a local image and Helm chart
 
 With Docker Buildx and Helm installed, run `scripts/build-local.sh`. It loads a development image into Docker and writes a matching chart package under `dist/`. Nothing is pushed. See the [chart guide](charts/open-approval/README.md) for the database, Policy, OIDC and optional MCP Gate setup.
@@ -36,8 +42,9 @@ The [release pipeline](docs/releases.md) prepares the following artifacts for a 
 - the image `ghcr.io/homelab-0/open-approval`, tagged `X.Y.Z` and `X.Y`, for linux/amd64 and linux/arm64. It runs the service (`serve`) and the MCP Gate (`gate`).
 - the matching Helm chart `oci://ghcr.io/homelab-0/charts/open-approval`, version `X.Y.Z`.
 - raw linux and darwin binaries for amd64 and arm64, with `checksums.txt`, on the [GitHub release](https://github.com/homelab-0/open-approval/releases).
+- `acceptance.json` with the per-case results and its Cosign bundle `acceptance.json.sigstore.json`.
 
-Each push to `main` targets an edge image tagged `sha-<short commit>`. The workflow avoids the `latest` tag. Both native Linux runners must pass the end-to-end suite before publication.
+Each push to `main` targets an edge image tagged `sha-<short commit>`. The workflow avoids the `latest` tag. Version releases require the Kubernetes suite on native Linux amd64 and arm64 twice, first against the candidate and then against the signed artifacts in fresh clusters. [Verify the signed acceptance report and repeat the checks](docs/releases.md#verify-a-signed-report).
 
 After publication, use Bash on Linux with ORAS, Cosign, GitHub CLI, jq, Helm and GNU coreutils. Start in a new private directory. Use a GitHub CLI login that can read the attestations. Keep registry credentials separate. Copy the full tag commit and both OCI digests from the trusted release workflow run, including the `sha256:` prefixes on the digests. Stop on any error or missing evidence. The example uses v0.1.0.
 

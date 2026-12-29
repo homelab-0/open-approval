@@ -1,5 +1,5 @@
 // Package app wires open-approval together: the serve, migrate and token
-// commands, and the three listeners (inbox, Integration API, metrics).
+// commands, and HTTP listeners.
 package app
 
 import (
@@ -34,6 +34,7 @@ import (
 	"github.com/homelab-0/open-approval/internal/press"
 	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
+	"github.com/homelab-0/open-approval/internal/workload"
 )
 
 // Options are what Start needs from its environment.
@@ -50,6 +51,8 @@ type Options struct {
 
 // Server is a running open-approval service.
 type Server struct {
+	sessions  *approval.SessionAuthority
+	identity  *workload.SPIFFE
 	log       *slog.Logger
 	pool      *pgxpool.Pool
 	servers   []*http.Server
@@ -60,7 +63,7 @@ type Server struct {
 }
 
 // Start loads configuration and Policy, migrates the database when
-// configured to, and starts the three listeners.
+// configured to, and starts the configured listeners.
 func Start(ctx context.Context, opts Options) (*Server, error) {
 	if opts.Clock == nil {
 		opts.Clock = clock.Real{}
@@ -84,7 +87,15 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		}
 	}
 
-	pool, err := pgxpool.New(ctx, cfg.Database.URL)
+	poolCfg, err := pgxpool.ParseConfig(cfg.Database.URL)
+	if err != nil {
+		return nil, fmt.Errorf("database: %w", err)
+	}
+	poolCfg.ConnConfig.RuntimeParams["open_approval.api_version"] = "2"
+	poolCfg.ConnConfig.RuntimeParams["open_approval.delegations"] = "1"
+	poolCfg.ConnConfig.RuntimeParams["open_approval.interactive"] = "1"
+	poolCfg.ConnConfig.RuntimeParams["open_approval.shared"] = "1"
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
@@ -103,7 +114,22 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		}
 	}()
 
-	svc := approval.New(pool, opts.Clock, approval.Options{MaxPendingPerRuntime: cfg.MaxPendingPerRuntime, ClaimWindow: cfg.ClaimWindow})
+	jobs, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
+	s.stopJobs = stopJobs
+	if cfg.Workload != nil {
+		s.identity, err = openIdentity(jobs, cfg.Workload)
+		if err != nil {
+			return nil, fmt.Errorf("workload identity: %w", err)
+		}
+
+		if cfg.Workload.SessionID != "" {
+			s.sessions, err = approval.NewSessionAuthority(s.identity, cfg.Workload.SessionID, cfg.Workload.SessionURL)
+			if err != nil {
+				return nil, fmt.Errorf("session authority: %w", err)
+			}
+		}
+	}
+	svc := approval.New(pool, opts.Clock, approval.Options{Sessions: s.sessions, MaxPendingPerRuntime: cfg.MaxPendingPerRuntime, ClaimWindow: cfg.ClaimWindow})
 	policies, err := policy.NewLive(ctx, initial, policy.LiveOptions{
 		ClientID: cfg.OIDC.ClientID, SessionIdle: cfg.Sessions.IdleTimeout,
 		Dir: cfg.PolicyDir, DeploymentIssuer: cfg.OIDC.Issuer, Pool: pool, Clock: opts.Clock, Log: log,
@@ -117,8 +143,6 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("policy versions: %w", err)
 	}
-	jobs, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
-	s.stopJobs = stopJobs
 	s.jobs.Go(func() { policies.Run(jobs, cfg.PolicyReloadInterval) })
 	s.jobs.Go(func() {
 		every(jobs, cfg.SweepInterval, func() {
@@ -173,10 +197,11 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	metrics := httpx.NewMetrics(reg)
 
-	apiHandler, err := api.NewHandler(api.Deps{
+	apiDeps := api.Deps{
 		Service: svc, Policies: policies, Pool: pool,
 		Clock: opts.Clock, PublicURL: cfg.PublicURL, Log: log,
-	})
+	}
+	apiHandler, err := api.NewHandler(apiDeps)
 	if err != nil {
 		return nil, err
 	}
@@ -190,12 +215,30 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		return nil, err
 	}
 
+	ops := operations(promhttp.HandlerFor(reg, promhttp.HandlerOpts{}), pool, policies)
+	listeners := []listener{
+		{name: "inbox", addr: cfg.InboxAddr, h: httpx.Wrap(inboxHandler, "inbox", log, metrics)},
+		{name: "api", addr: cfg.APIAddr, h: httpx.Wrap(apiHandler, "api", log, metrics)},
+		{name: "metrics", addr: cfg.MetricsAddr, h: ops},
+	}
+	if cfg.Workload != nil {
+		workloadProbes(ops, func(context.Context) bool { return s.identity.Ready() }, func(ctx context.Context) bool {
+			if !s.identity.Ready() {
+				return false
+			}
+			for _, peer := range cfg.Workload.Peers {
+				i, ok := policies.Current().IntegrationByGate(peer)
+				if ok && svc.WorkloadReady(ctx, i, nil) {
+					return true
+				}
+			}
+			return false
+		})
+		listeners = append(listeners, listener{name: "workload", addr: cfg.Workload.Addr,
+			h: httpx.Wrap(api.ProtectedHandler(apiDeps, s.identity, cfg.Workload.ID), "workload", log, metrics), tlsConfig: s.identity.ServerTLS()})
+	}
 	// Long-polls wait up to 50 s.
-	s.listeners, s.servers, err = listen(log, 75*time.Second, []listener{
-		{"inbox", cfg.InboxAddr, httpx.Wrap(inboxHandler, "inbox", log, metrics)},
-		{"api", cfg.APIAddr, httpx.Wrap(apiHandler, "api", log, metrics)},
-		{"metrics", cfg.MetricsAddr, operations(promhttp.HandlerFor(reg, promhttp.HandlerOpts{}), pool, policies)},
-	})
+	s.listeners, s.servers, err = listen(log, 75*time.Second, listeners)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +251,14 @@ func (s *Server) InboxAddr() string { return s.listeners["inbox"].Addr().String(
 
 // APIAddr is the Integration API listener's address.
 func (s *Server) APIAddr() string { return s.listeners["api"].Addr().String() }
+
+// WorkloadAddr returns the optional protected listener's address.
+func (s *Server) WorkloadAddr() string {
+	if l := s.listeners["workload"]; l != nil {
+		return l.Addr().String()
+	}
+	return ""
+}
 
 // MetricsAddr is the metrics listener's address.
 func (s *Server) MetricsAddr() string { return s.listeners["metrics"].Addr().String() }
@@ -235,6 +286,12 @@ func (s *Server) close() {
 func (s *Server) stopBackground() {
 	if s.stopJobs != nil {
 		s.stopJobs()
+	}
+	if s.sessions != nil {
+		s.sessions.Close()
+	}
+	if s.identity != nil {
+		s.identity.Close()
 	}
 	s.jobs.Wait()
 }

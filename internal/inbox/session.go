@@ -297,6 +297,12 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		q := db.New(tx)
 		var personID uuid.UUID
 		if known {
+			// Policy reload holds the Runtime set exclusively while updating
+			// People, the role source and the Audit Trail. Wait for it before
+			// locking a Person or role source that the reload may still need.
+			if _, err := q.ShareRuntimeSet(ctx, tenant.Slug); err != nil {
+				return err
+			}
 			var err error
 			personID, known, err = tenant.CurrentPerson(ctx, q, person.Handle)
 			if err == nil && known {

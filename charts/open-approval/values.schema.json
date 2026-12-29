@@ -12,6 +12,7 @@
     "discord",
     "policy",
     "gate",
+    "workload",
     "networkPolicy",
     "ingress",
     "httpRoute",
@@ -146,6 +147,92 @@
         }
       }
     },
+    "workload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "trustDomain",
+        "clients"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "trustDomain": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+        },
+        "sessionAuthority": {
+          "type": "object",
+          "additionalProperties": false,
+          "oneOf": [
+            {"maxProperties": 0},
+            {"required": ["namespace", "serviceAccount", "url"]}
+          ],
+          "properties": {
+            "namespace": {"$ref": "#/properties/workload/properties/clients/items/properties/namespace"},
+            "serviceAccount": {"$ref": "#/properties/workload/properties/clients/items/properties/serviceAccount"},
+            "url": {"type": "string", "pattern": "^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?/?$"}
+          }
+        },
+        "clients": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "namespace",
+              "serviceAccount",
+              "podLabels"
+            ],
+            "properties": {
+              "namespace": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+              },
+              "serviceAccount": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                "not": {
+                  "const": "default"
+                }
+              },
+              "podLabels": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "existingSecret": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+        },
+        "servers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "port", "podLabels"],
+            "properties": {
+              "name": {"$ref": "#/properties/networkPolicy/properties/gatedServers/items/properties/name"},
+              "namespace": {"$ref": "#/properties/workload/properties/clients/items/properties/namespace"},
+              "port": {"$ref": "#/properties/networkPolicy/properties/gatedServers/items/properties/port"},
+              "podLabels": {"$ref": "#/properties/networkPolicy/properties/gatedServers/items/properties/podLabels"}
+            }
+          }
+        }
+      }
+    },
     "networkPolicy": {
       "type": "object",
       "additionalProperties": false,
@@ -157,6 +244,19 @@
         "enabled": {
           "type": "boolean"
         },
+        "inboxSources": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["namespace", "podLabels"],
+            "properties": {
+              "namespace": {"$ref": "#/properties/workload/properties/clients/items/properties/namespace"},
+              "podLabels": {"$ref": "#/properties/workload/properties/clients/items/properties/podLabels"}
+            }
+          }
+        },
+        "metricsSources": {"$ref": "#/properties/networkPolicy/properties/inboxSources"},
         "integrationNamespace": {
           "type": "string"
         },

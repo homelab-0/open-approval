@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/protected"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
@@ -37,11 +38,20 @@ type Inbox struct {
 	Recent []Summary
 }
 
+// RequestIdentity holds only the displayable evidence of admission. SessionRef
+// is a short prefix of the audit correlation hash, never the session ID.
+type RequestIdentity struct {
+	db.ListRequestIdentitiesRow
+	SessionRef string
+}
+
 // Summary is one Approval Request as an inbox row shows it: never its
 // preview.
 type Summary struct {
+	Identity        *RequestIdentity // nil for the credential path
 	ID              uuid.UUID
 	Title           string
+	Integration     string
 	RuntimeID       string
 	RuntimeName     string
 	RepresentedUser string // empty when the Runtime acts for no one
@@ -65,6 +75,9 @@ type Summary struct {
 // their Tenant: as Represented User, as an eligible Reviewer under the
 // current Policy, or as a Tenant admin.
 func (s *Service) Inbox(ctx context.Context, tenant *policy.Tenant, handle string) (in Inbox, err error) {
+	if err = tenant.ExpireDelegations(ctx, s.pool, s.clock.Now()); err != nil {
+		return in, err
+	}
 	err = s.inSnapshot(ctx, func(q *db.Queries) error {
 		in, err = s.inbox(ctx, q, tenant, handle)
 		return err
@@ -108,12 +121,16 @@ func (s *Service) inbox(ctx context.Context, q *db.Queries, tenant *policy.Tenan
 		byRequest[d.ApprovalRequestID] = append(byRequest[d.ApprovalRequestID], d)
 	}
 
+	identities, err := requestIdentities(ctx, q, tenant.Slug, ids)
+	if err != nil {
+		return Inbox{}, err
+	}
 	var in Inbox
 	if in.Unknown, err = unknownOutcomes(ctx, q, tenant, handle, nil, now); err != nil {
 		return Inbox{}, err
 	}
 	for _, row := range pending {
-		sum := summarize(tenant, row, byRequest[row.ID], now)
+		sum := summarize(tenant, row, byRequest[row.ID], identities[row.ID], now)
 		if !decidedBy(sum.Decisions, handle) && wouldCount(tenant, row, approvedBy(byRequest[row.ID]), handle, now) {
 			in.NeedsYou = append(in.NeedsYou, sum)
 		} else {
@@ -121,7 +138,7 @@ func (s *Service) inbox(ctx context.Context, q *db.Queries, tenant *policy.Tenan
 		}
 	}
 	for _, row := range decided {
-		in.Recent = append(in.Recent, summarize(tenant, row, byRequest[row.ID], now))
+		in.Recent = append(in.Recent, summarize(tenant, row, byRequest[row.ID], identities[row.ID], now))
 	}
 	return in, nil
 }
@@ -133,16 +150,37 @@ func (s *Service) inSnapshot(ctx context.Context, fn func(*db.Queries) error) er
 	return pgx.BeginTxFunc(ctx, s.pool, opts, func(tx pgx.Tx) error { return fn(db.New(tx)) })
 }
 
+func requestIdentities(ctx context.Context, q *db.Queries, tenant string, ids []uuid.UUID) (map[uuid.UUID]*RequestIdentity, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.ListRequestIdentities(ctx, db.ListRequestIdentitiesParams{Tenant: tenant, Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[uuid.UUID]*RequestIdentity, len(rows))
+	for i := range rows {
+		byID[rows[i].RequestID] = &RequestIdentity{ListRequestIdentitiesRow: rows[i]}
+	}
+	return byID, nil
+}
+
 // summarize presents a stored request and its Decisions.
-func summarize(tenant *policy.Tenant, row db.ApprovalRequest, decisions []db.Decision, now time.Time) Summary {
+func summarize(tenant *policy.Tenant, row db.ApprovalRequest, decisions []db.Decision, identity *RequestIdentity, now time.Time) Summary {
 	sum := Summary{
-		ID: row.ID, Title: row.ActionTitle, RuntimeID: row.RuntimeID, RepresentedUser: deref(row.RepresentedUser),
+		Identity: identity,
+		ID:       row.ID, Title: row.ActionTitle, Integration: row.Integration, RuntimeID: row.RuntimeID, RepresentedUser: deref(row.RepresentedUser),
 		ActionID: row.ActionID, ConnectionLabel: row.ConnectionLabel,
 		Permission:   Permission(row.EffectivePermission),
 		Requirements: int(row.RequirementCount), State: toRequest(row, now).State,
 		ExpiresAt: row.ExpiresAt, DecidedAt: row.DecidedAt, Reason: deref(row.CancelReason),
 	}
-	if rt, ok := tenant.Runtime(row.Integration, row.RuntimeID); ok && sum.State == StatePending {
+	if identity != nil {
+		sum.RuntimeName = deref(identity.RuntimeName)
+		if row.OriginatingSession != nil {
+			identity.SessionRef = protected.Hash(*row.OriginatingSession)[:12]
+		}
+	} else if rt, ok := tenant.Runtime(row.Integration, row.RuntimeID); ok && sum.State == StatePending {
 		sum.RuntimeName = rt.Name
 	}
 	for _, d := range decisions {
@@ -181,6 +219,7 @@ func decidedBy(decisions []Decision, handle string) bool {
 type Detail struct {
 	Summary
 	Digest             Digest
+	ConnectionID       string
 	AccountID          string
 	AccountVerified    bool
 	ActionDescription  string
@@ -194,7 +233,9 @@ type Detail struct {
 	// CanDecide is whether the viewer may decide it now.
 	CanDecide bool
 	// CanCancel is whether the viewer, as a Tenant admin, may cancel it.
-	CanCancel bool
+	CanCancel            bool
+	CanInspectAssignment bool
+	CanRevokeConsent     bool
 	// Unknown are the Invocations its Grant authorized whose Outcome no one
 	// knows, that the viewer may settle.
 	Unknown []UnknownOutcome
@@ -212,6 +253,9 @@ type Detail struct {
 // Detail returns one of the Tenant's Approval Requests for the Person, or
 // ErrNotFound if they may not see it.
 func (s *Service) Detail(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID) (d Detail, err error) {
+	if err = tenant.ExpireDelegations(ctx, s.pool, s.clock.Now()); err != nil {
+		return d, err
+	}
 	err = s.inSnapshot(ctx, func(q *db.Queries) error {
 		d, err = s.detail(ctx, q, tenant, handle, id)
 		return err
@@ -236,9 +280,14 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 		return Detail{}, err
 	}
 	now := s.clock.Now()
+	identities, err := requestIdentities(ctx, q, tenant.Slug, []uuid.UUID{id})
+	if err != nil {
+		return Detail{}, err
+	}
 	d := Detail{
-		Summary:            summarize(tenant, row, decisions, now),
+		Summary:            summarize(tenant, row, decisions, identities[id], now),
 		Digest:             Digest{Version: int(row.DigestVersion), Value: row.Digest},
+		ConnectionID:       row.ConnectionID,
 		AccountID:          row.AccountID,
 		AccountVerified:    row.AccountVerified,
 		ActionDescription:  deref(row.ActionDescription),
@@ -252,9 +301,16 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 	}
 	d.CanDecide = d.State == StatePending && !decidedBy(d.Decisions, handle) && tenant.Eligible(inv, handle)
 	d.CanCancel = d.State == StatePending && tenant.IsAdmin(handle)
+	if i := d.Identity; i != nil && i.AssignmentRevision != nil && i.Generation != nil {
+		rt, ok := tenant.Runtime(row.Integration, row.RuntimeID)
+		d.CanInspectAssignment = ok && rt.Workload != nil && rt.Workload.Revision == *i.AssignmentRevision &&
+			rt.Workload.Origin == deref(i.Origin) && rt.Workload.ID == deref(i.BindingID) &&
+			(rt.Person == handle || tenant.IsAdmin(handle))
+		d.CanRevokeConsent = d.CanInspectAssignment && deref(i.ConsentState) == "active"
+	}
 	approved := approvedBy(decisions)
 	if r, ok := review(tenant, row, approved, now); ok {
-		d.ReviewRequirements = reviewRequirements(r, d.RepresentedUser, d.Decisions)
+		d.ReviewRequirements = reviewRequirements(r, d.Decisions)
 	}
 	if d.CanDecide {
 		d.Offers = offersFor(tenant, row)
@@ -273,18 +329,17 @@ func (s *Service) detail(ctx context.Context, q *db.Queries, tenant *policy.Tena
 
 // ReviewRequirement is one Review Requirement as the request page shows it.
 type ReviewRequirement struct {
-	// Who names its eligible Reviewers in plain words.
-	Who string
+	Requirement policy.Requirement
 	// By is the approving Decision that meets it, or nil while it waits.
 	By *Decision
 }
 
 // reviewRequirements lists the requirements of a review, each with the
 // Decision meeting it.
-func reviewRequirements(r policy.Review, representedUser string, decisions []Decision) []ReviewRequirement {
+func reviewRequirements(r policy.Review, decisions []Decision) []ReviewRequirement {
 	out := make([]ReviewRequirement, len(r.Requirements))
 	for i, req := range r.Requirements {
-		out[i].Who = req.Words(representedUser)
+		out[i].Requirement = req
 		if j := slices.IndexFunc(decisions, func(d Decision) bool { return d.Reviewer == r.MetBy[i] }); r.MetBy[i] != "" && j >= 0 {
 			out[i].By = &decisions[j]
 		}

@@ -40,6 +40,18 @@ var claimWindow = audit.Actor{Kind: audit.ActorSystem, ID: "claim-window"}
 // Invocation used.
 func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, id uuid.UUID, outcome Outcome) error {
 	return s.inTx(ctx, func(q *db.Queries) error {
+		if integ.GateID == "" {
+			if _, err := q.ShareRuntimeSet(ctx, integ.Tenant.Slug); err != nil {
+				return err
+			}
+			allowed, err := q.AllowsCredentials(ctx, integ.ID)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return ErrNotPermitted
+			}
+		}
 		claim, err := q.LockClaim(ctx, db.LockClaimParams{ID: id, Integration: integ.ID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound

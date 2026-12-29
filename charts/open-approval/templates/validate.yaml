@@ -1,3 +1,6 @@
+{{- if and (not .Values.networkPolicy.enabled) (or (kindIs "slice" .Values.networkPolicy.inboxSources) (kindIs "slice" .Values.networkPolicy.metricsSources)) }}
+{{- fail "Inbox and metrics source lists require networkPolicy.enabled" }}
+{{- end }}
 {{- $secrets := list .Values.existingSecret .Values.migration.existingSecret }}
 {{- if .Values.gate.enabled }}
 {{- $secrets = append $secrets .Values.gate.existingSecret }}
@@ -5,6 +8,51 @@
 {{- with .Values.policy.existingSecret }}
 {{- $secrets = append $secrets . }}
 {{- end }}
+{{- if or .Values.workload.existingSecret .Values.workload.servers }}
+{{- if not (and .Values.workload.enabled .Values.workload.existingSecret .Values.workload.servers) }}
+{{- fail "Protected operations require workload.enabled, workload.existingSecret and workload.servers together" }}
+{{- end }}
+{{- $secrets = append $secrets .Values.workload.existingSecret }}
+{{- range $provider := .Values.workload.servers }}
+{{- range $legacy := $.Values.networkPolicy.gatedServers }}
+{{- $disjoint := ne (default $.Release.Namespace $provider.namespace) $.Release.Namespace }}
+{{- range $k,$v := $provider.podLabels }}
+{{- if and (hasKey $legacy.podLabels $k) (ne (get $legacy.podLabels $k) $v) }}
+{{- $disjoint = true }}
+{{- end }}
+{{- end }}
+{{- if not $disjoint }}
+{{- fail "Protected and compatibility provider selectors must be disjoint" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if ne (len $secrets) (len (uniq $secrets)) }}
 {{- fail "Use distinct Secrets for the service, database owner, Policy and Gate" }}
+{{- end }}
+{{- if and .Values.workload.sessionAuthority (not .Values.workload.enabled) }}
+{{- fail "A Session Authority requires workload.enabled" }}
+{{- end }}
+{{- if .Values.workload.enabled }}
+{{- if not (and .Values.image.digest .Values.networkPolicy.enabled .Values.workload.trustDomain .Values.workload.clients) }}
+{{- fail "workload.enabled requires image.digest, networkPolicy.enabled, workload.trustDomain and at least one workload.clients entry" }}
+{{- end }}
+{{- $seen := dict }}
+{{- range $role := list "service" "gate" "protected-gate" }}
+{{- $_ := set $seen (printf "%s/%s" $.Release.Namespace (include "oa.role" (list $ $role))) true }}
+{{- end }}
+{{- with .Values.workload.sessionAuthority }}
+{{- $identity := printf "%s/%s" .namespace .serviceAccount }}
+{{- if hasKey $seen $identity }}
+{{- fail "The Session Authority must use a separate ServiceAccount" }}
+{{- end }}
+{{- $_ := set $seen $identity true }}
+{{- end }}
+{{- range .Values.workload.clients }}
+{{- $identity := printf "%s/%s" .namespace .serviceAccount }}
+{{- if hasKey $seen $identity }}
+{{- fail "Each workload client must have a distinct ServiceAccount separate from the service and both Gates" }}
+{{- end }}
+{{- $_ := set $seen $identity true }}
+{{- end }}
 {{- end }}

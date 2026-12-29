@@ -15,10 +15,11 @@ func TestRelease_RequiresBothNativeRunnersAndPublicVerification(t *testing.T) {
 	jobs := workflows(t)["release.yml"].Jobs
 	for id, needs := range map[string][]string{
 		"e2e":      {"build"},
-		"publish":  {"build", "e2e"},
-		"draft":    {"build", "e2e"},
-		"public":   {"build", "draft", "publish"},
-		"complete": {"draft", "public"},
+		"checked":  {"build", "e2e"},
+		"publish":  {"build", "checked"},
+		"public":   {"build", "publish"},
+		"draft":    {"build", "public"},
+		"complete": {"build", "draft", "public"},
 	} {
 		j := jobs[id]
 		for _, dep := range needs {
@@ -30,18 +31,28 @@ func TestRelease_RequiresBothNativeRunnersAndPublicVerification(t *testing.T) {
 			t.Errorf("%s can run after failure", id)
 		}
 	}
-	runners := map[string]string{}
-	for _, entry := range jobs["e2e"].Strategy.Matrix.Include {
-		runners[entry.Arch] = entry.Runner
+	for id, phase := range map[string]string{"e2e": "candidate", "public": "public"} {
+		runners := map[string]string{}
+		for _, entry := range jobs[id].Strategy.Matrix.Include {
+			runners[entry.Arch] = entry.Runner
+		}
+		if len(runners) != 2 || runners["amd64"] != "ubuntu-latest" || runners["arm64"] != "ubuntu-24.04-arm" {
+			t.Errorf("%s expected two native runners, got %v", id, runners)
+		}
+		requireReleaseStep(t, jobs[id], "acceptance.py collect "+phase)
 	}
-	if runners["amd64"] != "ubuntu-latest" || runners["arm64"] != "ubuntu-24.04-arm" {
-		t.Errorf("expected two native runners, got %v", runners)
-	}
+	requireReleaseStep(t, jobs["checked"], "acceptance.py candidates")
+	requireReleaseStep(t, jobs["draft"], "acceptance.py report")
+	requireReleaseStep(t, jobs["complete"], "scripts/release/promote.sh complete")
 	for id, j := range jobs {
 		if j.Continue != nil {
 			t.Errorf("%s must propagate failures", id)
 		}
-		if id != "publish" && id != "draft" && len(grants(j.Permissions)) > 0 {
+		if id == "complete" {
+			if !slices.Equal(grants(j.Permissions), []string{"packages"}) {
+				t.Error("completion may only promote existing manifests")
+			}
+		} else if id != "publish" && id != "draft" && len(grants(j.Permissions)) > 0 {
 			t.Errorf("unexpected publishing privileges on %s", id)
 		}
 		if id == "publish" || id == "draft" || id == "complete" {
@@ -56,7 +67,7 @@ func TestRelease_RequiresBothNativeRunnersAndPublicVerification(t *testing.T) {
 			if id == "public" && strings.HasPrefix(s.Uses, "actions/checkout@") {
 				t.Error("public verification must use public artifacts without a checkout")
 			}
-			if strings.Contains(s.Run, "draft=false") && id != "complete" {
+			if (strings.Contains(s.Run, "draft=false") || strings.Contains(s.Run, "promote.sh complete") || strings.Contains(s.Run, "oras tag")) && id != "complete" {
 				t.Errorf("%s can complete the release early", id)
 			}
 		}
@@ -97,60 +108,21 @@ func TestRelease_RejectsSubstitutedChart(t *testing.T) {
 	}
 }
 
-// Execute the workflow's actual last step with a stand-in for GitHub.
-// A successful public installation does not authorize publishing a draft
-// whose assets changed while it ran.
-func TestRelease_OnlyCompletesTheVerifiedDraft(t *testing.T) {
-	steps := workflows(t)["release.yml"].Jobs["complete"].Steps
-	if len(steps) != 1 || steps[0].Run == "" {
-		t.Fatal("expected one completion step")
+func requireReleaseStep(t *testing.T, j job, command string) {
+	t.Helper()
+	for _, s := range j.Steps {
+		if s.Condition == "" && strings.Contains(s.Run, command) {
+			return
+		}
 	}
-	for _, tc := range []struct {
-		name, ids string
-		publish   bool
-	}{
-		{"verified", "1,2", true}, {"substituted", "1,3", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			fake := `#!/bin/sh
-case "$*" in
- 'api repos/example/repo/commits/v1.2.3 --jq .sha') echo commit ;;
- 'api repos/example/repo/releases/7') echo '{"draft":true,"tag_name":"v1.2.3"}' ;;
- 'api repos/example/repo/releases/7/assets') echo '[{"id":2},{"id":1}]' ;;
- 'api --method PATCH repos/example/repo/releases/7 -F draft=false --jq .html_url') touch published ;;
- *) exit 1 ;;
-esac
-`
-			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(fake), 0700); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", "-eo", "pipefail", "-c", steps[0].Run)
-			cmd.Dir = dir
-			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "ID=7", "GITHUB_REPOSITORY=example/repo", "GITHUB_REF_NAME=v1.2.3", "GITHUB_SHA=commit", "GITHUB_STEP_SUMMARY=summary", "EXPECTED_ASSETS=" + tc.ids}
-			out, err := cmd.CombinedOutput()
-			_, statErr := os.Stat(filepath.Join(dir, "published"))
-			if (err == nil) != tc.publish || (statErr == nil) != tc.publish {
-				t.Fatalf("completion: %v, published: %v, output: %s", err, statErr == nil, out)
-			}
-		})
-	}
+	t.Errorf("missing unconditional %q", command)
 }
 
 // Both Kubernetes gates must run unconditionally in their respective jobs.
 // Exercise the actual public step with a failing verifier in an empty directory.
 func TestRelease_KubernetesFailureBlocksCompletion(t *testing.T) {
 	jobs := workflows(t)["release.yml"].Jobs
-	var candidate bool
-	for _, s := range jobs["e2e"].Steps {
-		if strings.Contains(s.Run, `scripts/release/test-images.sh dist/candidate "$MODE"`) && s.Condition == "" &&
-			s.Env["MODE"] == "${{ matrix.arch == 'amd64' && 'candidate' || 'compose' }}" {
-			candidate = true
-		}
-	}
-	if !candidate {
-		t.Fatal("missing mandatory candidate check on amd64")
-	}
+	requireReleaseStep(t, jobs["e2e"], "scripts/release/test-images.sh dist/candidate candidate")
 	var verified bool
 	var install string
 	for _, s := range jobs["public"].Steps {

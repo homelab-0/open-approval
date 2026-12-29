@@ -1,15 +1,15 @@
-{{define "content"}}{{with .Request}}{{$r := .}}
+{{define "content"}}{{with .Request}}{{$r := .}}{{$person := $.Viewer.PersonLabel .RepresentedUser}}
 <a class="crumb" href="/">{{icon "back"}}Inbox</a>
 <div class="page-h"><div>
   <div class="row wrap"><span class="badge b-{{.State}}" id="state">{{stateLabel .State}}</span>{{template "permission" .Permission}}<span class="faint small mono" id="request-id">{{.ID}}</span></div>
   <h1 id="title">{{.Title}}</h1>
-  <p id="asking">{{if eq .State "pending"}}{{.RuntimeID}} is asking{{if .RepresentedUser}} on behalf of {{.RepresentedUser}}{{end}} · expires {{until .ExpiresAt}}{{else}}{{.RuntimeID}} asked{{if .RepresentedUser}} on behalf of {{.RepresentedUser}}{{end}} {{ago .CreatedAt}}{{end}}</p>
+  <p id="asking">{{or .RuntimeName .RuntimeID}} {{if eq .State "pending"}}is asking{{if .RepresentedUser}} on behalf of {{$person}}{{end}} · expires {{until .ExpiresAt}}{{else}}asked{{if .RepresentedUser}} on behalf of {{$person}}{{end}} {{ago .CreatedAt}}{{end}}</p>
 </div></div>
 
 {{with .Unknown}}<div class="callouts" aria-label="Unknown Outcomes">{{range .}}
   <div class="callout" id="unknown-{{.AuthorizationID}}">{{icon "clock"}}<div class="body">
     <span class="t">No one knows whether this ran</span>
-    <span class="small">{{.RuntimeID}} was allowed <code>{{.ActionID}}</code>{{with .RepresentedUser}} for {{.}}{{end}} {{ago .AuthorizedAt}}, and no one knows whether it went through. Until someone checks the provider and settles it, the same Invocation from this Runtime is refused.</span>
+    <span class="small">{{.RuntimeID}} was allowed <code>{{.ActionID}}</code>{{with .RepresentedUser}} for {{$.Viewer.PersonLabel .}}{{end}} {{ago .AuthorizedAt}}, and no one knows whether it went through. Until someone checks the provider and settles it, the same Invocation from this Runtime is refused.</span>
     <span class="small">Authorization <a class="mono" href="/outcomes/{{.AuthorizationID}}">{{.AuthorizationID}}</a> at {{template "when" .AuthorizedAt}} · input <span class="mono">{{.Digest.Value}}</span></span>
     {{template "settle-form" .}}
   </div></div>{{end}}
@@ -18,17 +18,62 @@
 <div class="detail">
 <div class="stack">
   <section class="card" aria-labelledby="request-h">
-    <div class="card-h"><h2 id="request-h">Request</h2></div>
+    <div class="card-h"><h2 id="request-h">Request</h2>
+      <a class="small" href="#identity" id="evidence-link">{{with .Identity}}{{if not .Origin}}Evidence unavailable{{else if .EndedAt}}Session ended{{else if .SessionRef}}Workload and session verified{{else}}Workload verified{{end}}{{else}}Credential only{{end}}</a>
+    </div>
     <dl class="kv">
-      <dt>Asked by</dt><dd id="runtime">{{with .RuntimeName}}{{.}} · {{end}}{{.RuntimeID}}</dd>
-      <dt>On behalf of</dt><dd>{{if .RepresentedUser}}<span class="row">{{template "avatar" .RepresentedUser}}<span id="represented-user">{{.RepresentedUser}}</span></span>{{else}}<span class="muted" id="represented-user">No one</span>{{end}}</dd>
+      <dt>Requester</dt><dd id="runtime">{{with .RuntimeName}}{{.}} · {{end}}{{.RuntimeID}}</dd>
+      <dt>On behalf of</dt><dd>{{if .RepresentedUser}}<span class="row">{{template "avatar" $person}}<span id="represented-user">{{$person}}</span></span>{{else}}<span class="muted" id="represented-user">No one</span>{{end}}</dd>
       <dt>Action</dt><dd><code id="action">{{.ActionID}}</code>{{with .ActionDescription}}<div class="small muted">{{.}}</div>{{end}}</dd>
-      <dt>Connection</dt><dd id="connection"><span class="row wrap">{{.ConnectionLabel}} <span class="faint">·</span> <span id="account">{{.AccountID}}</span> {{if .AccountVerified}}<span class="badge b-approved">verified</span>{{else}}<span class="badge b-pending">unverified</span>{{end}}</span></dd>
+      <dt>Provider account</dt><dd id="connection"><span class="row wrap">{{.ConnectionLabel}} <span class="faint">·</span> <span id="account">{{.AccountID}}</span> <span class="badge plain {{if .AccountVerified}}b-neutral{{else}}b-pending{{end}}" id="account-trust">{{if .AccountVerified}}Reported verified by the integration{{else}}Configured label · unverified{{end}}</span></span></dd>
       {{with .Resource}}<dt>Resource</dt><dd><code id="resource">{{.}}</code></dd>{{end}}
       <dt>Permission</dt><dd id="permission">{{template "permission" .Permission}}</dd>
-      {{with .PolicyVersion}}<dt>Policy</dt><dd>version <span id="policy-version">{{.}}</span></dd>{{end}}
-      <dt>Exact call</dt><dd><span class="mono small" id="digest">{{.Digest.Value}}</span></dd>
     </dl>
+    <details class="record card-b" id="stable-ids"><summary>Inspect identifiers and exact call</summary>
+      <div>Call digest <span class="mono" id="digest">{{.Digest.Value}}</span></div>
+      {{with .PolicyVersion}}<div>Policy version <span id="policy-version">{{.}}</span></div>{{end}}
+      <div>Tenant <code>{{$.Viewer.Tenant}}</code></div>
+      <div>Integration <code id="integration">{{.Integration}}</code> · Runtime <code>{{.RuntimeID}}</code></div>
+      <div>Connection <code>{{.ConnectionID}}</code></div>
+      {{with .RepresentedUser}}<div>Represented User <code>{{.}}</code></div>{{end}}
+      {{range .Decisions}}<div>Reviewer <code>{{.Reviewer}}</code></div>{{end}}
+      {{with .Grant}}<div>Grant <code>{{.ID}}</code></div>{{end}}
+    </details>
+  </section>
+
+  <section class="card" id="identity" aria-labelledby="identity-h">
+    <div class="card-h"><h2 id="identity-h">Identity at request time</h2>{{template "trust" .}}</div>
+    {{with .Identity}}{{if .Origin}}
+    <dl class="kv">
+      <dt>Verified workload</dt><dd class="mono" id="workload-id">{{.Origin}}</dd>
+      <dt>MCP Gate</dt><dd><span class="small muted">Authenticated</span> <span class="mono" id="gate-id">{{.GateID}}</span></dd>
+      {{if .Gateway}}<dt>Shared Tool Gateway</dt><dd><span class="small muted">Authenticated</span> <span class="mono" id="gateway-id">{{.Gateway}}</span> · route <code>{{.GatewayRoute}}</code></dd>{{end}}
+      <dt>Assignment</dt><dd id="binding"><code>{{.BindingID}}</code> · revision {{.AssignmentRevision}}</dd>
+      {{with .DelegationID}}<dt>Delegation ID</dt><dd class="mono" id="delegation-id">{{.}}</dd>{{end}}
+      {{with .ConsentState}}<dt>Consent now</dt><dd id="consent-state">{{.}}</dd>{{end}}
+      <dt>Originating session</dt><dd id="session">{{if .SessionRef}}Verified when requested · <code id="session-ref">{{.SessionRef}}</code>
+        {{with .EndedAt}}<div class="small muted">Session ended {{template "when" .}}</div>{{end}}
+        {{with .SessionAuthority}}<div class="small muted">Session Authority <span class="mono">{{.}}</span></div>{{end}}
+      {{else}}No chat session required{{end}}</dd>
+    </dl>
+    {{if $r.CanInspectAssignment}}<div class="card-b agent-actions">
+      <a id="assignment-link" href="/agents/{{$r.Integration}}/{{$r.RuntimeID}}">Inspect assignment</a>
+      {{if $r.CanRevokeConsent}}<details class="withdraw">
+        <summary>Revoke consent</summary>
+        {{template "withdraw-warning" .}}
+        <form id="revoke-consent" method="post" action="/agents/{{$r.Integration}}/{{$r.RuntimeID}}/revoke">
+          <input type="hidden" name="revision" value="{{.AssignmentRevision}}">
+          <input type="hidden" id="consent-generation" name="generation" value="{{.Generation}}">
+          <input type="hidden" name="reference" value="{{.DelegationID}}">
+          <button class="btn btn-danger btn-sm" type="submit">Confirm revocation</button>
+        </form>
+      </details>{{end}}
+    </div>{{end}}
+    {{else}}<div class="card-b muted">
+      <p>This protected request predates the saved workload evidence. Its original identities cannot be verified here.</p>
+      {{if .DelegationID}}<p>{{if .SessionRef}}Interactive{{else}}Standing{{end}} Delegation <span id="delegation-id" class="mono">{{.DelegationID}}</span></p>{{end}}
+    </div>{{end}}
+    {{else}}<div class="card-b">The integration identified this Runtime by credential. No workload or chat session was verified by Open Approval.</div>{{end}}
   </section>
 
   {{if .Preview}}
@@ -41,11 +86,11 @@
   <section class="card" aria-labelledby="reviews-h">
     <div class="card-h"><h2 id="reviews-h">Reviews</h2><span class="muted small" id="approvals">{{.Approvals}} of {{.Requirements}} approved</span></div>
     {{with .ReviewRequirements}}<ul class="timeline" id="requirements">
-      {{range $i, $n := .}}<li id="requirement-{{add1 $i}}" class="{{if .By}}decision-approve{{else}}waiting{{end}}"><span class="dot">{{if .By}}{{icon "check"}}{{else}}{{icon "clock"}}{{end}}</span><div><span class="strong">{{.Who}}:</span> <span class="small muted">{{with .By}}approved by {{.Reviewer}}, {{shapeLabel .Shape}}, via {{.Via}}{{else}}waiting{{end}}</span></div></li>
+      {{range $i, $n := .}}<li id="requirement-{{add1 $i}}" class="{{if .By}}decision-approve{{else}}waiting{{end}}"><span class="dot">{{if .By}}{{icon "check"}}{{else}}{{icon "clock"}}{{end}}</span><div><span class="strong">{{$.Viewer.Requirement .Requirement $r.RepresentedUser}}:</span> <span class="small muted">{{with .By}}approved by {{$.Viewer.PersonLabel .Reviewer}}, {{shapeLabel .Shape}}, via {{.Via}}{{else}}waiting{{end}}</span></div></li>
       {{end}}
     </ul>{{end}}
     <ul class="timeline" id="reviews">
-      {{range .Decisions}}<li class="decision-{{.Verdict}}"><span class="dot">{{if eq .Verdict "approve"}}{{icon "check"}}{{else}}{{icon "x"}}{{end}}</span><div><div class="strong">{{if eq .Verdict "approve"}}Approved{{else}}Denied{{end}} by {{.Reviewer}}</div><div class="small muted">via {{.Via}} · {{ago .DecidedAt}}{{with .PolicyVersion}} · Policy version <span class="review-policy-version">{{.}}</span>{{end}}</div></div></li>
+      {{range .Decisions}}<li class="decision-{{.Verdict}}"><span class="dot">{{if eq .Verdict "approve"}}{{icon "check"}}{{else}}{{icon "x"}}{{end}}</span><div><div class="strong">{{if eq .Verdict "approve"}}Approved{{else}}Denied{{end}} by {{$.Viewer.PersonLabel .Reviewer}}</div><div class="small muted">via {{.Via}} · {{ago .DecidedAt}}{{with .PolicyVersion}} · Policy version <span class="review-policy-version">{{.}}</span>{{end}}</div></div></li>
       {{else}}<li class="muted small">No one has decided yet.</li>{{end}}
     </ul>
   </section>
@@ -80,6 +125,10 @@
     <div class="card-h"><h2 id="decision-h">Decision</h2></div>
     <div class="card-b" id="decision-state">
       {{if .Grant}}<p>Approved for <b id="grant-shape">{{shapeLabel .Grant.Shape}}</b>.</p><p class="small muted" id="grant">Grant {{.Grant.State}}{{if eq .Grant.State "active"}}, expires {{until .Grant.ExpiresAt}}{{end}}.{{with .Grant.PolicyVersion}} Issued under Policy version <span id="grant-policy-version">{{.}}</span>.{{end}}</p>
+        {{if eq .Grant.State "active"}}<form id="revoke-grant" method="post" action="/grants/{{.Grant.ID}}/revoke">
+          <button class="btn btn-danger btn-sm" type="submit">Revoke this Grant</button>
+          <p class="small muted">Stops future use of this Grant. Other Grants and consent stay in place.</p>
+        </form>{{end}}
       {{else if eq .State "pending"}}<p class="muted">{{if .Decisions}}Waiting on the other Reviewers.{{else}}Waiting on a Reviewer. You can't decide this one.{{end}}</p>
       {{else}}<p><span class="badge b-{{.State}}">{{stateLabel .State}}</span></p>{{with .Reason}}<p class="small muted" id="cancel-reason">{{.}}</p>{{end}}{{end}}
     </div>

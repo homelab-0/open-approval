@@ -18,6 +18,7 @@ import (
 
 // Config is the deployment configuration.
 type Config struct {
+	Workload             *Workload
 	Database             Database
 	PublicURL            *url.URL
 	InsecureDev          bool
@@ -112,6 +113,7 @@ const Day = 24 * time.Hour
 func Load(getenv func(string) string) (Config, error) {
 	r := reader{getenv: getenv}
 	c := Config{
+		Workload:             r.workload(false),
 		Database:             r.database(),
 		InsecureDev:          r.boolean("OA_INSECURE_DEV", false),
 		PolicyDir:            r.str("OA_POLICY_DIR", DefaultPolicyDir),
@@ -186,6 +188,7 @@ func (d Database) MigrationURL() string {
 // Gate is the MCP Gate's deployment configuration. What it fronts is in its
 // own file, which the gate package reads.
 type Gate struct {
+	Workload    *Workload
 	ConfigFile  string
 	Addr        string
 	MetricsAddr string
@@ -202,6 +205,7 @@ const (
 func LoadGate(getenv func(string) string) (Gate, error) {
 	r := reader{getenv: getenv}
 	g := Gate{
+		Workload:    r.workload(true),
 		ConfigFile:  r.str("OA_GATE_CONFIG", DefaultGateConfig),
 		Addr:        r.str("OA_GATE_ADDR", DefaultGateAddr),
 		MetricsAddr: r.str("OA_METRICS_ADDR", DefaultMetricsAddr),
