@@ -32,7 +32,7 @@ for os in linux darwin; do
     path=$(jq -er --arg name "$name" '.[] | select(.name == $name and .type == "Binary") | .path' "$src/artifacts.json")
     install -m 0555 "$path" "$out/binaries/$name"
     if [[ $os == linux ]]; then
-      file "$path" | grep -q 'statically linked'
+      grep -q 'statically linked' <<<"$(file "$path")"
       cp "$path" "$work/linux/open-approval_linux_$arch"
     fi
   done

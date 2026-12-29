@@ -5,6 +5,12 @@ usage() { echo "usage: verify local|candidate|public [dedicated [1.16.1|1.17.0]|
 [[ $# -ge 1 && $# -le 3 ]] || usage
 case "$1" in local|candidate|public) ;; *) usage;; esac
 if (( $# == 1 )); then
+  if [[ $1 != local ]]; then
+    : "${OA_RESULTS:?set a fresh results directory}"
+    OA_RESULTS="$(realpath -m "$OA_RESULTS")"
+    export OA_RESULTS
+    mkdir "$OA_RESULTS"
+  fi
   # All results are required in independent clusters. A compatibility
   # control can never satisfy the protected workload proof.
   "$0" "$1" dedicated
@@ -40,8 +46,18 @@ if [[ $MODE == local ]]; then
   docker image inspect "$local_image" >/dev/null
   OA_CHART="$root/dist/open-approval-$OA_VERSION.tgz"
 else
-  : "${OA_VERSION:?}" "${OA_IMAGE:?}" "${OA_CHART:?}"
-  [[ $OA_IMAGE =~ ^[^@]+@sha256:[a-f0-9]{64}$ ]]
+  : "${OA_VERSION:?}" "${OA_IMAGE:?}" "${OA_CHART:?}" "${DIGEST:?}"
+  [[ $OA_IMAGE == *@"$DIGEST" && $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+  case "$(uname -sm)/$ARCH" in
+    "Linux x86_64/amd64") OA_PLATFORM=$AMD64 OA_CONFIG=$CONFIG_AMD64 ;;
+    "Linux aarch64/arm64") OA_PLATFORM=$ARM64 OA_CONFIG=$CONFIG_ARM64 ;;
+    *) echo "Expected native Linux runner" >&2; exit 1 ;;
+  esac
+  [[ $(go env GOHOSTARCH) == "$ARCH" && $(go env GOARCH) == "$ARCH" ]]
+  [[ $OA_PLATFORM =~ ^sha256:[a-f0-9]{64}$ && $OA_CONFIG =~ ^sha256:[a-f0-9]{64}$ ]]
+  [[ $(sha256sum "$OA_CHART" | cut -d' ' -f1) == "$CHART_SHA" ]]
+  export OA_PLATFORM OA_CONFIG OA_SUITE="$suite"
+  : "${OA_RESULTS:?}"
 fi
 OA_CHART="$(realpath "$OA_CHART")"
 export OA_CHART OA_VERSION
@@ -59,6 +75,16 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+record() {
+  [[ $MODE != local ]] || return 0
+  local name="$suite"
+  if [[ $suite == dedicated ]]; then name="dedicated-$OA_SPIRE_VERSION"; fi
+  test -s "$work/running"
+  test -s "$work/effects.jsonl"
+  mkdir "$OA_RESULTS/$name"
+  cp "$work/running" "$work/effects.jsonl" "$OA_RESULTS/$name/"
+  echo "$name" >>"$OA_RESULTS/order"
+}
 for field in version appVersion; do
   test "$(helm show chart "$OA_CHART" | awk -v key="$field:" '$1==key {print $2}' | tr -d '"')" = "$OA_VERSION"
 done
@@ -110,6 +136,7 @@ if [[ $suite == dedicated || $suite == recovery ]]; then
     if [[ -n ${OA_RECOVERY_REPORT:-} ]]; then
       cp "$work/recovery-passed" "$OA_RECOVERY_REPORT"
     fi
+    record
     exit 0
   fi
   go test -mod=readonly -tags dedicated -count=1 -timeout 15m -v -run '^TestDedicated$' . | tee "$work/tests"
@@ -135,6 +162,8 @@ elif [[ $suite == shared ]]; then
   fi
 else
   python3 cluster.py install
-  go test -mod=readonly -count=1 -timeout 15m -v .
+  go test -mod=readonly -count=1 -timeout 15m -v . | tee "$work/tests"
+  grep -q '^--- PASS: TestDeployment ' "$work/tests"
   test -s "$work/passed"
 fi
+record
