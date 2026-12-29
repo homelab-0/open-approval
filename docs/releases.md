@@ -22,7 +22,7 @@ export ARCH="$(go env GOHOSTARCH)" OA_RESULTS="$PWD/$out/observations"
 scripts/release/test-images.sh "$out" candidate
 ```
 
-The output contains `image.tar` and `chart.tar` in OCI format, an installable Helm `.tgz`, the two SPDX JSON files and four binaries under `binaries/` with `checksums.txt`. On native Linux amd64 or arm64 this rehearsal tests a digest pull and the packaged chart in a temporary registry, runs the native Compose suite and then runs the disposable Kubernetes scenarios. Omit `candidate` to exercise Compose alone on either native architecture. The archives are unsigned and stay local.
+The output contains `image.tar` and `chart.tar` in OCI format, an installable Helm `.tgz`, the two SPDX JSON files and four binaries under `binaries/` with `checksums.txt`. On native Linux amd64 or arm64 this rehearsal tests a digest pull and the packaged chart in a temporary registry, runs the native Compose suite and then runs the disposable Kubernetes scenarios. Omit `candidate` to exercise Compose alone on either native architecture. The archives are unsigned and stay local. A full local run writes the checked deltas to `$OA_RESULTS/observations.json`. This file cannot satisfy the workflow’s release checks.
 
 ## Publication gates
 

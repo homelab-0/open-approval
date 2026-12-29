@@ -41,5 +41,9 @@ if [[ ${2:-} == candidate ]]; then
   scripts/release/test-promotion.sh "$host" "$out"
   export OA_IMAGE="$OA_E2E_IMAGE" OA_VERSION="$VERSION"
   e2e/kubernetes/verify candidate
-  if [[ -n ${OA_RECEIPT:-} ]]; then python3 scripts/release/acceptance.py stamp candidate; fi
+  if [[ -n ${OA_RECEIPT:-} ]]; then
+    python3 scripts/release/acceptance.py stamp candidate
+  else
+    python3 scripts/release/acceptance.py observations >"$OA_RESULTS/observations.json"
+  fi
 fi

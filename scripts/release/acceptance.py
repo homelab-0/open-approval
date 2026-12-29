@@ -123,14 +123,20 @@ def case(name, requests, consumed, calls):
     return dict(name=name, requests=requests, consumed=consumed, calls=calls, result="pass")
 
 
-def validate(proof, phase, arch):
+def validate_suites(observations):
     # Reconstruct the entire expected structure. Compare JSON, including types
     # (Python considers False == 0). Never pass arbitrary strings into output.
     suites = []
-    for name, observed in zip(ORDER, proof["suites"], strict=True):
+    for name, observed in zip(ORDER, observations, strict=True):
         rows = EXPECTED[name.split("-")[0]]
         suites.append(suite(name, observed["cluster"], observed["kubernetes"], [case(*r) for r in rows]))
     require(len({s["cluster"] for s in suites}) == len(ORDER))
+    require(encode(observations) == encode(suites))
+    return suites
+
+
+def validate(proof, phase, arch):
+    suites = validate_suites(proof["suites"])
     require(set(proof["versions"]) == set(tools(phase)))
     versions = {name: field(proof["versions"][name], r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}") for name in tools(phase)}
     require(versions["kind"] == "0.32.0" and versions["oras"] == "1.5.0")
@@ -139,20 +145,25 @@ def validate(proof, phase, arch):
     return expected
 
 
-def collect(phase, work, receipt, directory):
-    arch = os.environ["ARCH"]
-    proof = header(phase, arch)
-    require(receipt.read_text() == encode(proof))
+def observations(work):
     require((work / "order").read_text().splitlines() == ORDER)
-    proof["versions"] = tool_versions(phase)
-    proof["suites"] = []
+    suites = []
     for name in ORDER:
         source = work / name
         cluster, version = json.loads((source / "running").read_text())
         rows = [json.loads(line) for line in (source / "effects.jsonl").read_text().splitlines()]
         require(all(isinstance(row, list) and len(row) == 4 for row in rows))
         cases = [case(*row) for row in rows]
-        proof["suites"].append(suite(name, cluster, version, cases))
+        suites.append(suite(name, cluster, version, cases))
+    return validate_suites(suites)
+
+
+def collect(phase, work, receipt, directory):
+    arch = os.environ["ARCH"]
+    proof = header(phase, arch)
+    require(receipt.read_text() == encode(proof))
+    proof["suites"] = observations(work)
+    proof["versions"] = tool_versions(phase)
     checked = validate(proof, phase, arch)
     directory.mkdir(exist_ok=True)
     with (directory / f"{phase}-{arch}.json").open("x") as f:
@@ -210,6 +221,10 @@ def main(action, *args):
     if action == "metadata":
         for key, value in metadata(Path("dist/candidate/metadata.txt").read_text()).items():
             print(key + "=" + value)
+    elif action == "observations":
+        # A local run has no trusted workflow identity or publication rights.
+        suites = observations(Path(os.environ["OA_RESULTS"]))
+        print(encode({"scope": "local-observations", "suites": suites}), end="")
     elif action == "verify":
         validate_report(Path("acceptance.json").read_text())
     elif action == "stamp":

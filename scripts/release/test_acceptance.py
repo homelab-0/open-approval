@@ -103,6 +103,16 @@ class Reports(unittest.TestCase):
             self.assertEqual(list(target.iterdir()), [])
             path.write_text(original)
 
+    def test_local_observations_cannot_stand_in_for_a_signed_proof(self):
+        suites = a.observations(self.work)
+        self.assertEqual(suites, json.loads(self.proof.read_text())["suites"])
+        self.proof.write_text(a.encode({"suites": suites}))
+        with self.assertRaises((KeyError, ValueError)):
+            a.aggregate(self.files)
+        (self.work / "compatibility" / "effects.jsonl").write_text("")
+        with self.assertRaises(ValueError):
+            a.observations(self.work)
+
     def test_preserve_the_original_build_only_for_the_same_source(self):
         metadata = {k.lower():v for k,v in environment().items()
                     if not k.startswith("GITHUB_") and k not in ("VERIFIER_SHA", "ARCH")}
