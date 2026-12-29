@@ -273,6 +273,9 @@ def effects():
 def main(action, *args):
     if action == "install":
         install()
+    elif action == "running":
+        import running
+        running.verify(run, kube, work, image)
     elif action == "effects":
         print(json.dumps(effects()))
     elif action == "read-audit":

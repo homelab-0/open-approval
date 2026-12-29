@@ -156,6 +156,7 @@ func TestRecovery(t *testing.T) {
 	step("mixed-versions", effects{})
 	alice := login(t, inbox, "alice")
 	ip := pair(t, sam, alice, "both")
+	cluster(t, "running")
 	waitHealthy(t)
 	readiness(t, forward(t, "deployment/oa-approval-protected-gate", "9090"), 200)
 	compatibility("operations", 4)

@@ -159,6 +159,7 @@ func TestShared(t *testing.T) {
 		refs = append(refs, pairShared(t, login(t, inbox, who), who, "accept"))
 	}
 	address := sharedFixture(t, "bind", refs[0], refs[1])
+	cluster(t, "running")
 	auth := control(forward(t, "pod/sessions", "9000"))
 	alice := control(forward(t, "pod/alice", "9000"))
 	bob := control(forward(t, "pod/bob", "9000"))

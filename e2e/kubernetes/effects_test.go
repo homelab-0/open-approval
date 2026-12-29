@@ -2,6 +2,8 @@ package acceptance
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -30,6 +32,12 @@ func (before effects) expect(t *testing.T, step string, want effects) effects {
 	if got != want {
 		t.Fatalf("%s: got %+v, want %+v", step, got, want)
 	}
+	// Persist measured deltas only. Logs and provider responses never enter the report.
+	f, err := os.OpenFile(filepath.Join(os.Getenv("WORK"), "effects.jsonl"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
+	check(t, err)
+	err = json.NewEncoder(f).Encode([]any{step, got.requests, got.consumed, got.calls})
+	check(t, f.Close())
+	check(t, err)
 	t.Logf("%s requests=%d consumed=%d calls=%d", step, got.requests, got.consumed, got.calls)
 	return after
 }

@@ -116,6 +116,7 @@ func TestDedicated(t *testing.T) {
 		t.Fatal("consent does not match proposal")
 	}
 	fixture(t, "ready")
+	cluster(t, "running")
 	waitHealthy(t)
 	readiness(t, metrics, 200)
 	step("alice-accepted", effects{})
