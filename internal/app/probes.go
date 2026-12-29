@@ -18,7 +18,7 @@ func live(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n"
 
 // operations is the operator's listener: Prometheus metrics, liveness and
 // readiness.
-func operations(metrics http.Handler, pool *pgxpool.Pool, policies *policy.Live) http.Handler {
+func operations(metrics http.Handler, pool *pgxpool.Pool, policies *policy.Live) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", metrics)
 	// Liveness checks only that the process serves: a database outage must

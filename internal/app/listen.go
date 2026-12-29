@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 type listener struct {
 	name, addr string
 	h          http.Handler
+	tlsConfig  *tls.Config
 }
 
 // listen opens each listener and serves it in the background. A
@@ -29,6 +31,9 @@ func listen(log *slog.Logger, writeTimeout time.Duration, ls []listener) (map[st
 				_ = o.Close()
 			}
 			return nil, nil, fmt.Errorf("listen %s on %s: %w", l.name, l.addr, err)
+		}
+		if l.tlsConfig != nil {
+			ln = tls.NewListener(ln, l.tlsConfig)
 		}
 		opened[l.name] = ln
 		srv := &http.Server{

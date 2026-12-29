@@ -26,33 +26,56 @@ func runGate(ctx context.Context, getenv func(string) string, stderr io.Writer) 
 		return 1
 	}
 	log := logging.New(stderr, env.LogLevel)
-	cfg, err := gate.Load(env.ConfigFile)
-	if err != nil {
-		log.Error("gate configuration rejected", "error", err.Error())
-		fmt.Fprintf(stderr, "open-approval: gate configuration: %v\n", err)
-		return 1
-	}
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
-	g, err := gate.New(cfg, gate.Options{Logger: log, Metrics: reg})
-	if err != nil {
-		fmt.Fprintf(stderr, "open-approval: gate: %v\n", err)
-		return 1
+	ops := http.NewServeMux()
+	ops.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	ops.HandleFunc("GET /healthz", live)
+	front := listener{name: "gate", addr: env.Addr}
+	var drain func(context.Context)
+	if w := env.Workload; w != nil {
+		identity, err := openIdentity(ctx, w)
+		if err != nil {
+			fmt.Fprintf(stderr, "open-approval: workload identity: %v\n", err)
+			return 1
+		}
+		defer identity.Close()
+		protected, err := gate.NewProtected(identity, w.ServiceURL, w.ServiceID)
+		if err != nil {
+			fmt.Fprintln(stderr, "open-approval: invalid SPIFFE service identity")
+			return 1
+		}
+		front.addr, front.tlsConfig, front.h = w.Addr, identity.ServerTLS(), protected
+		workloadProbes(ops, protected.IdentityReady)
+		ops.HandleFunc("GET /readyz", workloadUnavailable)
+	} else {
+		cfg, err := gate.Load(env.ConfigFile)
+		if err != nil {
+			log.Error("gate configuration rejected", "error", err.Error())
+			fmt.Fprintf(stderr, "open-approval: gate configuration: %v\n", err)
+			return 1
+		}
+		g, err := gate.New(cfg, gate.Options{Logger: log, Metrics: reg})
+		if err != nil {
+			fmt.Fprintf(stderr, "open-approval: gate: %v\n", err)
+			return 1
+		}
+		defer g.Close()
+		go g.KeepCatalogs(ctx)
+		drain = g.Shutdown
+		mux := http.NewServeMux()
+		mux.HandleFunc("/{server}/mcp", func(w http.ResponseWriter, r *http.Request) {
+			httpx.RecordRoute(r)
+			g.ServeHTTP(w, r)
+		})
+		front.h = mux
+		// Compatibility mode reports service outages as metrics, not loss of readiness.
+		ops.HandleFunc("GET /readyz", live)
 	}
-	defer g.Close() // if it never got to Shutdown
-	go g.KeepCatalogs(ctx)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/{server}/mcp", func(w http.ResponseWriter, r *http.Request) {
-		httpx.RecordRoute(r)
-		g.ServeHTTP(w, r)
-	})
+	front.h = httpx.Wrap(front.h, "gate", log, httpx.NewMetrics(reg))
 	// No write timeout: a tool call takes as long as its server does, and
 	// the MCP client sets its own limit.
-	_, servers, err := listen(log, 0, []listener{
-		{"gate", env.Addr, httpx.Wrap(mux, "gate", log, httpx.NewMetrics(reg))},
-		{"metrics", env.MetricsAddr, gateOperations(promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))},
-	})
+	_, servers, err := listen(log, 0, []listener{front, {name: "metrics", addr: env.MetricsAddr, h: ops}})
 	if err != nil {
 		fmt.Fprintf(stderr, "open-approval: %v\n", err)
 		return 1
@@ -63,21 +86,12 @@ func runGate(ctx context.Context, getenv func(string) string, stderr io.Writer) 
 	defer cancel()
 	err = shutdown(shutdownCtx, servers)
 	// Calls that ended may still be reporting their Outcomes.
-	g.Shutdown(shutdownCtx)
+	if drain != nil {
+		drain(shutdownCtx)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "open-approval: shutdown: %v\n", err)
 		return 1
 	}
 	return 0
-}
-
-// gateOperations serves the gate's metrics and probes. Readiness covers the
-// gate only: an open-approval outage is a metric and a log line, and every
-// call refused meanwhile fails closed.
-func gateOperations(metrics http.Handler) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", metrics)
-	mux.HandleFunc("GET /healthz", live)
-	mux.HandleFunc("GET /readyz", live)
-	return mux
 }

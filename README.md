@@ -21,6 +21,8 @@ This runs the whole loop on your laptop: an agent calls a fake CRM through the M
 
 [Deploy Open Approval and the MCP Gate](docs/deployment.md) covers a clean Helm installation, OIDC enrollment, shared chat routing and how to verify who can approve each request. The inbox reads your display name from your sign-in provider. [Use Authentik or Entra ID for Admin and Reviewer roles](docs/deployment.md#use-identity-provider-roles) while keeping enrollment and action rules in Policy. Use a [completed release](https://github.com/homelab-0/open-approval/releases/latest) for installation.
 
+[Test native SPIFFE authentication](docs/workload-identity.md) in an isolated environment. The protected listeners currently support health checks only.
+
 ## Build a local image and Helm chart
 
 With Docker Buildx and Helm installed, run `scripts/build-local.sh`. It loads a development image into Docker and writes a matching chart package under `dist/`. Nothing is pushed. See the [chart guide](charts/open-approval/README.md) for the database, Policy, OIDC and optional MCP Gate setup.

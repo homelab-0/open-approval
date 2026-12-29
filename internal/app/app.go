@@ -1,5 +1,5 @@
 // Package app wires open-approval together: the serve, migrate and token
-// commands, and the three listeners (inbox, Integration API, metrics).
+// commands, and HTTP listeners.
 package app
 
 import (
@@ -34,6 +34,7 @@ import (
 	"github.com/homelab-0/open-approval/internal/press"
 	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
+	"github.com/homelab-0/open-approval/internal/workload"
 )
 
 // Options are what Start needs from its environment.
@@ -50,6 +51,7 @@ type Options struct {
 
 // Server is a running open-approval service.
 type Server struct {
+	identity  *workload.SPIFFE
 	log       *slog.Logger
 	pool      *pgxpool.Pool
 	servers   []*http.Server
@@ -60,7 +62,7 @@ type Server struct {
 }
 
 // Start loads configuration and Policy, migrates the database when
-// configured to, and starts the three listeners.
+// configured to, and starts the configured listeners.
 func Start(ctx context.Context, opts Options) (*Server, error) {
 	if opts.Clock == nil {
 		opts.Clock = clock.Real{}
@@ -190,12 +192,23 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		return nil, err
 	}
 
+	ops := operations(promhttp.HandlerFor(reg, promhttp.HandlerOpts{}), pool, policies)
+	listeners := []listener{
+		{name: "inbox", addr: cfg.InboxAddr, h: httpx.Wrap(inboxHandler, "inbox", log, metrics)},
+		{name: "api", addr: cfg.APIAddr, h: httpx.Wrap(apiHandler, "api", log, metrics)},
+		{name: "metrics", addr: cfg.MetricsAddr, h: ops},
+	}
+	if cfg.Workload != nil {
+		s.identity, err = openIdentity(jobs, cfg.Workload)
+		if err != nil {
+			return nil, fmt.Errorf("workload identity: %w", err)
+		}
+		workloadProbes(ops, func(context.Context) bool { return s.identity.Ready() })
+		listeners = append(listeners, listener{name: "workload", addr: cfg.Workload.Addr,
+			h: httpx.Wrap(protectedAPI(s.identity), "workload", log, metrics), tlsConfig: s.identity.ServerTLS()})
+	}
 	// Long-polls wait up to 50 s.
-	s.listeners, s.servers, err = listen(log, 75*time.Second, []listener{
-		{"inbox", cfg.InboxAddr, httpx.Wrap(inboxHandler, "inbox", log, metrics)},
-		{"api", cfg.APIAddr, httpx.Wrap(apiHandler, "api", log, metrics)},
-		{"metrics", cfg.MetricsAddr, operations(promhttp.HandlerFor(reg, promhttp.HandlerOpts{}), pool, policies)},
-	})
+	s.listeners, s.servers, err = listen(log, 75*time.Second, listeners)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +221,14 @@ func (s *Server) InboxAddr() string { return s.listeners["inbox"].Addr().String(
 
 // APIAddr is the Integration API listener's address.
 func (s *Server) APIAddr() string { return s.listeners["api"].Addr().String() }
+
+// WorkloadAddr returns the optional protected listener's address.
+func (s *Server) WorkloadAddr() string {
+	if l := s.listeners["workload"]; l != nil {
+		return l.Addr().String()
+	}
+	return ""
+}
 
 // MetricsAddr is the metrics listener's address.
 func (s *Server) MetricsAddr() string { return s.listeners["metrics"].Addr().String() }
@@ -235,6 +256,9 @@ func (s *Server) close() {
 func (s *Server) stopBackground() {
 	if s.stopJobs != nil {
 		s.stopJobs()
+	}
+	if s.identity != nil {
+		s.identity.Close()
 	}
 	s.jobs.Wait()
 }
