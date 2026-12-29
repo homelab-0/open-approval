@@ -181,16 +181,23 @@ def install():
 
 
 def network(allowed):
-    # A 401 is reachable. Only a TCP denial after a successful baseline counts.
-    result = kube("exec", "connector", "--", "node", "-e", """
+    # A Ready Pod can precede Service routing. Before installing any
+    # policy, allow a short propagation delay but require a real connection.
+    # After installation observe exactly one attempt, with no retries.
+    attempts = 10 if allowed else 1
+    for attempt in range(attempts):
+        result = kube("exec", "connector", "--", "node", "-e", """
 const s = require('net').connect(8000, 'crm');
 s.setTimeout(2500);
 s.on('connect', () => { console.log('connected'); s.destroy() });
 s.on('timeout', () => { console.log('blocked'); s.destroy() });
 s.on('error', e => console.log(e.code));
 """)
-    if result != ("connected" if allowed else "blocked"):
-        raise RuntimeError("unexpected provider connectivity: " + result)
+        if result == ("connected" if allowed else "blocked"):
+            return
+        if result != "ECONNREFUSED" or attempt == attempts - 1:
+            raise RuntimeError("unexpected provider connectivity: " + result)
+        time.sleep(1)
 
 
 def wait_for(condition, description):
