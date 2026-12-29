@@ -27,15 +27,28 @@ def server(*args):
 def parent():
     node, = json.loads(run("kubectl", "get", "nodes", "-ojson"))["items"]
     path = "/spire/agent/k8s_psat/dedicated/" + node["metadata"]["uid"]
-    agent, = json.loads(server("agent", "list", "-output", "json"))["agents"]
     # The SPIRE CLI writes --version to stderr.
     version = subprocess.check_output([*server_cli, "--version"], stderr=subprocess.STDOUT,
                                       text=True, timeout=15).strip()
-    if version != os.environ["OA_SPIRE_VERSION"] or agent["agent_version"] != version:
+    if version != os.environ["OA_SPIRE_VERSION"]:
         raise RuntimeError("unexpected SPIRE version")
-    if (agent["id"] != {"trust_domain": "example.org", "path": path}
-            or agent["attestation_type"] != "k8s_psat" or agent["banned"]):
-        raise RuntimeError("unexpected SPIRE node attestation")
+
+    # Helm readiness can precede PSAT registration on a newly created node.
+    # Wait only for an empty list. Never retry conflicting evidence.
+    def attested():
+        listed = json.loads(server("agent", "list", "-output", "json"))["agents"]
+        if listed == []:
+            return False
+        if not isinstance(listed, list) or len(listed) != 1:
+            raise RuntimeError("expected exactly one SPIRE agent")
+        agent = listed[0]
+        if (agent["agent_version"] != version
+                or agent["id"] != {"trust_domain": "example.org", "path": path}
+                or agent["attestation_type"] != "k8s_psat" or agent["banned"] is not False):
+            raise RuntimeError("unexpected SPIRE node attestation")
+        return True
+
+    wait_for(attested, "SPIRE node attestation")
     return "spiffe://example.org" + path
 
 
