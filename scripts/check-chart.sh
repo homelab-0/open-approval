@@ -98,7 +98,12 @@ done
 provider="workload.servers[0].name=crm,workload.servers[0].port=8000,workload.servers[0].podLabels.app=crm"
 routes="workload.existingSecret=protected-routes"
 helm template approval "$chart" -n approvals --set "$protected,$caller,$provider,$routes" | kubeconform -strict -summary
-for bad in "$provider,$routes" "$protected,$caller,$provider" "$protected,$caller,$routes" \
+# Identical pod labels in different namespaces select different pods.
+remote="$protected,$caller,$provider,$routes,gate.enabled=true,$selector,$server.name=legacy"
+helm template approval "$chart" -n approvals --set "$remote,workload.servers[0].namespace=records" | kubeconform -strict -summary
+for bad in "$remote,workload.servers[0].namespace=approvals" "$remote,workload.servers[0].namespace=" \
+  "$remote,workload.servers[0].namespace=wrong.name" "$enabled,$selector,$server.namespace=records" \
+  "$provider,$routes" "$protected,$caller,$provider" "$protected,$caller,$routes" \
   "$protected,$caller,$provider,workload.existingSecret=open-approval-service" \
   "$protected,$caller,$provider,gate.enabled=true,workload.existingSecret=open-approval-gate" \
   "$protected,$caller,$provider,$routes,gate.enabled=true,$selector,$server.name=legacy"; do

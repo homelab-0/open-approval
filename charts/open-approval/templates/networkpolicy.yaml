@@ -76,6 +76,11 @@ spec:
       to:
         - podSelector:
             matchLabels: {{ .podLabels | toJson }}
+          {{- if ne (default $.Release.Namespace .namespace) $.Release.Namespace }}
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | quote }}
+          {{- end }}
     {{- end }}
     {{- end }}
 {{- end }}
@@ -91,6 +96,9 @@ spec:
 {{- fail "Each gated server must have a unique name" }}
 {{- end }}
 {{- $_ := set $names .name true }}
+{{- if ne (default $.Release.Namespace .namespace) $.Release.Namespace }}
+{{- continue }}
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

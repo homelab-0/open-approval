@@ -325,3 +325,32 @@ gate:
 		t.Fatal("a protected provider must only admit this protected Gate")
 	}
 }
+
+func TestChartProtectedProviderNamespaces(t *testing.T) {
+	items := chart(t, chartValues+`  existingSecret: providers
+  servers:
+    - {name: remote, namespace: records, port: 8448, podLabels: {run: crm}}
+    - {name: local, namespace: approvals, port: 8000, podLabels: {run: local}}
+`)
+	egress := items["NetworkPolicy/oa-approval-protected-gate"].Spec.Egress
+	if len(egress) != 4 {
+		t.Fatal("expected only API, DNS and two provider rules")
+	}
+	for i, want := range []struct {
+		port           int
+		app, namespace string
+	}{{8448, "crm", "records"}, {8000, "local", ""}} {
+		r := egress[i+2]
+		if len(r.Ports) != 1 || r.Ports[0].Port != want.port || r.Ports[0].Protocol != "TCP" ||
+			len(r.To) != 1 || r.To[0].Pod.Labels["run"] != want.app ||
+			r.To[0].Namespace.Labels["kubernetes.io/metadata.name"] != want.namespace {
+			t.Fatalf("expected one peer matching both namespace and pod on %d", want.port)
+		}
+	}
+	if _, ok := items["NetworkPolicy/oa-approval-protected-mcp-remote"]; ok {
+		t.Fatal("remote provider must not create a chart-owned ingress rule")
+	}
+	if _, ok := items["NetworkPolicy/oa-approval-protected-mcp-local"]; !ok {
+		t.Fatal("explicit release namespace must retain provider ingress protection")
+	}
+}

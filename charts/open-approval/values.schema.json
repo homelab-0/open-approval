@@ -218,7 +218,18 @@
           "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
         },
         "servers": {
-          "$ref": "#/properties/networkPolicy/properties/gatedServers"
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "port", "podLabels"],
+            "properties": {
+              "name": {"$ref": "#/properties/networkPolicy/properties/gatedServers/items/properties/name"},
+              "namespace": {"$ref": "#/properties/workload/properties/clients/items/properties/namespace"},
+              "port": {"$ref": "#/properties/networkPolicy/properties/gatedServers/items/properties/port"},
+              "podLabels": {"$ref": "#/properties/workload/properties/clients/items/properties/podLabels"}
+            }
+          }
         }
       }
     },

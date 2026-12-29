@@ -84,7 +84,9 @@ workload:
       podLabels: {app: crm}
 ```
 
-Only the protected Gate receives this Secret. It switches to `/readyz/workload` for readiness. The chart permits egress to the selected same-namespace provider pods on the configured TCP port and restricts their ingress to the protected Gate. Use disjoint selectors for compatibility providers. Verify the provider URL resolves to the intended Service and the configured port is the provider pod port. Inspect additional policies for other allowed paths. Restart the Gate after changing its Secret. This configuration supports dedicated automation only.
+Only the protected Gate receives this Secret. It switches to `/readyz/workload` for readiness. The chart permits egress to matching provider pods on the specified TCP port. When `namespace` is omitted or matches the release namespace, the chart also restricts ingress to those pods to this protected Gate. Use disjoint selectors for compatibility providers. Verify the provider URL resolves to the intended Service and the configured port is the provider pod port. Inspect additional policies for other allowed paths. Restart the Gate after changing its Secret.
+
+To reach a different namespace, set `workload.servers[0].namespace` to its name, for example `records`, and use the matching Service address in `routes.yaml`. The Gate must match both the destination namespace and the pod labels in a single egress rule. **The provider operator owns ingress in that namespace.** Before activation, restrict the provider port to the protected Gate pods in the release namespace. Match `kubernetes.io/metadata.name: approvals` and the Gate's release and component labels in the same source peer. Verify access from the Gate and denial from other callers. The chart creates no ingress policy for that entry.
 
 ## Optional features
 
@@ -147,6 +149,6 @@ Use a unique name and labels that select only the intended provider pods. This r
 | workload.clients | list | `[]` | Dedicated callers. Each entry needs a namespace, serviceAccount and nonempty podLabels selector. These settings control transport only. |
 | workload.enabled | bool | `false` | Enable the protected service listener and a separate protected Gate for mutual TLS checks. Requires image.digest and networkPolicy.enabled. |
 | workload.existingSecret | string | `""` | Optional Secret containing routes.yaml and downstream credentials. Empty keeps the protected Gate in transport-only mode. |
-| workload.servers | list | `[]` | Same-namespace protected providers. Set name, port and podLabels for each. Required with workload.existingSecret. |
+| workload.servers | list | `[]` | Protected providers. Set name, port, podLabels and optionally namespace for each. Defaults to the release namespace. Manage ingress for remote providers separately. Required with workload.existingSecret. |
 | workload.sessionAuthority | object | `{}` | Optional outbound Session Authority for interactive v2 calls. Set namespace, serviceAccount and url (HTTPS origin). Only the service receives these settings. |
 | workload.trustDomain | string | `""` | SPIFFE trust domain, without a scheme. Required in protected mode. |

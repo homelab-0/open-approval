@@ -12,7 +12,7 @@
 {{- $secrets = append $secrets .Values.workload.existingSecret }}
 {{- range $provider := .Values.workload.servers }}
 {{- range $legacy := $.Values.networkPolicy.gatedServers }}
-{{- $disjoint := false }}
+{{- $disjoint := ne (default $.Release.Namespace $provider.namespace) $.Release.Namespace }}
 {{- range $k,$v := $provider.podLabels }}
 {{- if and (hasKey $legacy.podLabels $k) (ne (get $legacy.podLabels $k) $v) }}
 {{- $disjoint = true }}
