@@ -74,7 +74,8 @@ func (t *Tenant) protectIntegrations(ctx context.Context, tx pgx.Tx) error {
 			var fenced bool
 			if err := tx.QueryRow(ctx, `SELECT row_security_active('runtime_sets') AND row_security_active('approval_requests')
  AND row_security_active('grants') AND row_security_active('authorizations') AND row_security_active('idempotency_keys')
- AND coalesce(current_setting('open_approval.api_version',true),'')='2'`).Scan(&fenced); err != nil {
+ AND coalesce(current_setting('open_approval.api_version',true),'')='2'
+ AND coalesce(current_setting('open_approval.delegations',true),'')='1'`).Scan(&fenced); err != nil {
 				return err
 			}
 			if !fenced {
@@ -103,6 +104,13 @@ func saveWorkload(ctx context.Context, tx pgx.Tx, rt *Runtime) error {
 	b := rt.Workload
 	if b == nil {
 		return nil
+	}
+	var reserved bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM replaced_workloads WHERE origin=$1 OR (integration=$2 AND binding_id=$3))`, b.Origin, rt.Integration, b.ID).Scan(&reserved); err != nil {
+		return err
+	}
+	if reserved {
+		return conflict("replaced workload IDs cannot be reused")
 	}
 	result, err := tx.Exec(ctx, `INSERT INTO workload_bindings(integration,runtime_id,origin,binding_id,assignment_revision,scope_hash)
  VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(integration,runtime_id) DO UPDATE SET

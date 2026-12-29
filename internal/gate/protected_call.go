@@ -70,7 +70,7 @@ func (p *Protected) handle(w http.ResponseWriter, r *http.Request, b originRoute
 		if peer.ValidUntil.Before(expires) {
 			expires = peer.ValidUntil
 		}
-		call.Evidence = protected.Evidence{Attempt: uuid.New(), Origin: peer.ID, Route: b.Route, Binding: b.Binding, Revision: b.Revision, Audience: p.audience,
+		call.Evidence = protected.Evidence{DelegationID: b.DelegationID, Attempt: uuid.New(), Origin: peer.ID, Route: b.Route, Binding: b.Binding, Revision: b.Revision, Audience: p.audience,
 			Verified: now, Expires: expires, Digest: protected.Hash(inv)}
 		reply, status := p.post(r.Context(), op, call)
 		if !p.current(r, b) || !call.Evidence.Fresh(time.Now()) {

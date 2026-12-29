@@ -45,6 +45,7 @@ func (q *Queries) BlockProtectedAuthorizations(ctx context.Context, arg BlockPro
 const cancelRuntimeRequests = `-- name: CancelRuntimeRequests :many
 UPDATE approval_requests SET state='cancelled', cancel_reason = $1::text, decided_at = $2::timestamptz
 WHERE integration = $3 AND runtime_id = $4 AND state='pending'
+  AND NOT (action_id=ANY($5::text[]) AND effective_permission=ANY($6::text[]))
 RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason
 `
 
@@ -53,6 +54,8 @@ type CancelRuntimeRequestsParams struct {
 	Now         time.Time
 	Integration string
 	RuntimeID   string
+	KeepActions []string
+	KeepLevels  []string
 }
 
 func (q *Queries) CancelRuntimeRequests(ctx context.Context, arg CancelRuntimeRequestsParams) ([]ApprovalRequest, error) {
@@ -61,6 +64,8 @@ func (q *Queries) CancelRuntimeRequests(ctx context.Context, arg CancelRuntimeRe
 		arg.Now,
 		arg.Integration,
 		arg.RuntimeID,
+		arg.KeepActions,
+		arg.KeepLevels,
 	)
 	if err != nil {
 		return nil, err
@@ -137,21 +142,55 @@ func (q *Queries) CredentialActive(ctx context.Context, arg CredentialActivePara
 	return column_1, err
 }
 
+const currentConsent = `-- name: CurrentConsent :one
+SELECT EXISTS (
+    SELECT FROM protected_requests p JOIN standing_delegations d ON d.id=p.delegation_id
+    JOIN workload_bindings w USING (integration,runtime_id)
+    WHERE p.request_id = $1 AND d.state='active' AND d.expires_at > $2::timestamptz
+      AND NOT w.disabled AND w.review_due > $2 AND d.assignment_revision=w.assignment_revision
+)::boolean
+`
+
+type CurrentConsentParams struct {
+	RequestID uuid.UUID
+	Now       time.Time
+}
+
+// A personal protected Decision also needs the original, unexpired consent.
+func (q *Queries) CurrentConsent(ctx context.Context, arg CurrentConsentParams) (bool, error) {
+	row := q.db.QueryRow(ctx, currentConsent, arg.RequestID, arg.Now)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const endRuntimeGrants = `-- name: EndRuntimeGrants :many
-UPDATE grants SET state='revoked', revoked_at = $1::timestamptz
-WHERE integration = $2 AND runtime_id = $3 AND state='active'
+UPDATE grants SET state=CASE WHEN $1::boolean THEN 'expired' ELSE 'revoked' END,
+    revoked_at = CASE WHEN $1 THEN NULL ELSE $2::timestamptz END
+WHERE integration = $3 AND runtime_id = $4 AND state='active'
+  AND NOT (action_pattern=ANY($5::text[]) AND ceiling=ANY($6::text[]))
 RETURNING id, tenant, integration, runtime_id, represented_user, approval_request_id, shape, connection_id, account_id, action_pattern, resource, ceiling, digest_version, digest, one_time, state, issued_at, expires_at, consumed_at, policy_version, connection_label, account_verified, revoked_at, runtime_revision
 `
 
 type EndRuntimeGrantsParams struct {
+	Expire      bool
 	Now         time.Time
 	Integration string
 	RuntimeID   string
+	KeepActions []string
+	KeepLevels  []string
 }
 
 // Close every outstanding row even if a delayed sweep has yet to expire it.
 func (q *Queries) EndRuntimeGrants(ctx context.Context, arg EndRuntimeGrantsParams) ([]Grant, error) {
-	rows, err := q.db.Query(ctx, endRuntimeGrants, arg.Now, arg.Integration, arg.RuntimeID)
+	rows, err := q.db.Query(ctx, endRuntimeGrants,
+		arg.Expire,
+		arg.Now,
+		arg.Integration,
+		arg.RuntimeID,
+		arg.KeepActions,
+		arg.KeepLevels,
+	)
 	if err != nil {
 		return nil, err
 	}

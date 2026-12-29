@@ -51,6 +51,7 @@ type subjectKey struct{ issuer, subject string }
 
 // Tenant is one Tenant's Policy.
 type Tenant struct {
+	Delegation      DelegationLimits
 	protectedRules  string
 	OIDCRoles       bool
 	RoleEpoch       int64
@@ -549,6 +550,7 @@ func actionMatches(pattern, action string) bool {
 
 // The YAML document. Unknown keys are rejected.
 type document struct {
+	Delegation      *delegationDoc                   `yaml:"delegation" json:",omitempty"`
 	RoleSource      string                           `yaml:"role_source"`
 	RuntimeRevision int64                            `yaml:"runtime_revision"`
 	Tenant          string                           `yaml:"tenant"`
@@ -811,6 +813,9 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 		version:      Version{Hash: hashOf(raw), Source: path, Document: string(raw)},
 	}
 
+	if !t.configureDelegation(doc.Delegation) {
+		errs = append(errs, fail("delegation: require 1 <= standing_days <= max_standing_days <= 90 and 1 <= review_days <= 90"))
+	}
 	for _, h := range sortedKeys(doc.People) {
 		p := doc.People[h]
 		if !handleRe.MatchString(h) {

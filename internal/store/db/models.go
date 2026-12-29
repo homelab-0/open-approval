@@ -276,9 +276,18 @@ type ProtectedOperation struct {
 }
 
 type ProtectedRequest struct {
-	RequestID  uuid.UUID
-	Authority  string
-	Invocation string
+	RequestID    uuid.UUID
+	Authority    string
+	Invocation   string
+	DelegationID *uuid.UUID
+}
+
+type ReplacedWorkload struct {
+	Integration        string
+	RuntimeID          string
+	AssignmentRevision int64
+	Origin             *string
+	BindingID          *string
 }
 
 type RoleAssertion struct {
@@ -335,6 +344,24 @@ type Session struct {
 	RoleEpoch   int64
 }
 
+type StandingDelegation struct {
+	ID                 uuid.UUID
+	Tenant             string
+	Integration        string
+	RuntimeID          string
+	AssignmentRevision int64
+	BindingID          string
+	PersonID           uuid.UUID
+	Administrator      uuid.UUID
+	Actions            []string
+	Ceiling            string
+	Days               int32
+	ProposedAt         time.Time
+	AcceptedAt         *time.Time
+	ExpiresAt          *time.Time
+	State              string
+}
+
 type WorkloadBinding struct {
 	Integration        string
 	RuntimeID          string
@@ -342,4 +369,8 @@ type WorkloadBinding struct {
 	BindingID          string
 	AssignmentRevision int64
 	ScopeHash          string
+	Disabled           bool
+	Generation         int64
+	ReviewedAt         *time.Time
+	ReviewDue          *time.Time
 }

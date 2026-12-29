@@ -2,7 +2,7 @@
 
 Start with **transport verification**. A dedicated workload authenticates the MCP Gate and the Gate authenticates the workload. On a second connection, the Gate and the Open Approval service authenticate each other.
 
-A successful health check proves the peers can establish mutual TLS. It does not bind a Runtime to a Person, accept Delegation or permit a tool call. To test a dedicated automation Runtime, follow the [protected operations guide](protected-operations.md) after verifying both hops. The listeners are off by default. Keep existing credential routes separate.
+A successful health check proves the peers can establish mutual TLS. It does not bind a Runtime to a Person, accept Delegation or permit a tool call. To test a dedicated automation or personal Runtime, follow the [protected operations guide](protected-operations.md) after verifying both hops. The listeners are off by default. Keep existing credential routes separate.
 
 ## Prepare the three identities
 
@@ -60,7 +60,7 @@ The dedicated client must present its own X.509-SVID and verify the Gate's exact
 | --- | --- | --- |
 | Private metrics | `GET /healthz` | 200 while the process serves |
 | Private metrics | `GET /readyz/identity` | 200 with usable local identity and peer bundles. On the Gate this also requires a successful service handshake and probe. Otherwise 503. |
-| Private metrics | `GET /readyz/workload` | 503 in transport-only mode. For v2 the service needs a current enabled automation binding. The Gate checks each configured tool against live registration and Policy. |
+| Private metrics | `GET /readyz/workload` | 503 in transport-only mode. The v2 service needs an enabled automation binding or current personal consent. The Gate checks every configured tool against registration, Policy and applicable consent. |
 | Private metrics | `GET /readyz` | The protected Gate reports workload readiness. The service retains its database and Policy checks. |
 | Protected TLS | `GET /healthz` | 204 for an authenticated peer with a healthy transport path |
 | Protected TLS | MCP and Integration operations | 503 in transport-only mode. Explicitly configured routes enforce [v2](../api/protected-v2.md). |
@@ -85,4 +85,4 @@ To use existing installations instead, use a disposable Linux environment with D
 go test -tags spiretest -race -count=1 -run '^TestSPIRELocal$' -v ./internal/app
 ```
 
-This check starts a loopback SPIRE server and three temporary agents. It uses Unix user selectors and separate sockets for the synthetic roles. It checks mutual TLS across both hops, rejection of bearer credentials and a closed MCP path in transport-only mode. It then activates a dedicated automation route, records an inbox Decision and checks that duplicate deliveries across two Gates reach the synthetic provider only once. It does not establish Kubernetes attestation, process isolation or [release acceptance](https://github.com/homelab-0/open-approval/issues/88#issuecomment-8170123948).
+This check starts a loopback SPIRE server and three temporary agents. It uses Unix user selectors and separate sockets for the synthetic roles. It checks mutual TLS across both hops, rejection of bearer credentials and a closed MCP path in transport-only mode. It then exercises both dedicated automation and personal pairing. Each case requires a separate inbox Decision and checks that duplicate deliveries across two Gates reach the synthetic provider only once. The personal case also verifies that revoking consent removes readiness. It does not establish Kubernetes attestation, process isolation or [release acceptance](https://github.com/homelab-0/open-approval/issues/88#issuecomment-8170123948).

@@ -89,6 +89,7 @@ const (
 type Invocation struct {
 	// Set only by the protected entry point under the registration lock.
 	authority    string
+	delegationID string
 	RuntimeID    string
 	CredentialID string
 	Digest       Digest
@@ -699,6 +700,10 @@ func (a *attempt) event(typ audit.EventType) audit.Event {
 	}
 	if a.inv.authority != "" {
 		ev.Data = map[string]string{"binding_id": a.rt.Workload.ID, "assignment_revision": fmt.Sprint(a.rt.Workload.Revision), "trust": "workload"}
+		if a.inv.delegationID != "" {
+			ev.Data["delegation_id"] = a.inv.delegationID
+			ev.Data["mode"] = "standing"
+		}
 	}
 	if a.req != nil {
 		ev.ApprovalRequestID = &a.req.ID

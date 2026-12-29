@@ -126,7 +126,7 @@ func (s *Service) runProtected(ctx context.Context, p *protectedAttempt, op stri
 		return protected.Reply{}, ErrNotPermitted
 	}
 	if p.created {
-		if _, err := p.tx.Exec(ctx, "INSERT INTO protected_requests VALUES($1,$2,$3)", p.req.ID, p.authority, p.invocation); err != nil {
+		if _, err := p.tx.Exec(ctx, `INSERT INTO protected_requests(request_id,authority,invocation,delegation_id) VALUES($1,$2,$3,NULLIF($4,'')::uuid)`, p.req.ID, p.authority, p.invocation, p.inv.delegationID); err != nil {
 			return protected.Reply{}, err
 		}
 	}

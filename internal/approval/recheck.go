@@ -173,6 +173,9 @@ func (s *Service) recheck(ctx context.Context, q *db.Queries, tenant *policy.Ten
 	if active, err := tenant.RuntimeAvailable(ctx, q, row.Integration, row.RuntimeID); err != nil || !active {
 		return err
 	}
+	if valid, err := currentConsent(ctx, q, tenant, row, now); err != nil || !valid {
+		return err
+	}
 	decisions, err := q.ListDecisions(ctx, id)
 	if err != nil {
 		return err

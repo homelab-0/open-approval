@@ -237,3 +237,20 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 .filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
 .filters input, .filters select { box-sizing: border-box; height: 30px; font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
 .pager { padding: 12px 16px; border-top: 1px solid var(--border); }
+
+.agent .card-b { border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.agent h3 { font-size: 15px; margin: 0; }
+.agent .stack > * + * { margin-top: 12px; }
+.agent .card-h h2 { display: flex; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.agent .card-h .badge { flex: none; }
+.filters input[type=search] { width: min(260px, 65vw); }
+.agent summary { cursor: pointer; color: var(--brand-600); }
+.agent-actions, .agent .scope, .agent fieldset { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.agent .scope { margin-top: 14px; align-items: end; }
+.agent fieldset { flex-basis: 100%; margin: 0; min-width: 0; padding: 0; border: 0; }
+.agent legend, .agent .scope > label { color: var(--text-2); font-size: 13px; }
+.agent legend { margin-bottom: 6px; }
+.agent select, .agent input[type=number] {
+  display: block; margin-top: 4px; padding: 7px 10px; font: inherit; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+}

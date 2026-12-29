@@ -91,6 +91,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		return nil, fmt.Errorf("database: %w", err)
 	}
 	poolCfg.ConnConfig.RuntimeParams["open_approval.api_version"] = "2"
+	poolCfg.ConnConfig.RuntimeParams["open_approval.delegations"] = "1"
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)

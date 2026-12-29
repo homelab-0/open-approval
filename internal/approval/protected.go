@@ -23,6 +23,7 @@ type protectedAttempt struct {
 	call       protected.Call
 	authority  string
 	invocation string
+	validUntil time.Time
 }
 
 func (s *Service) Protected(ctx context.Context, i *policy.Integration, op string, c protected.Call, verify func() bool) (protected.Reply, error) {
@@ -44,6 +45,7 @@ func (s *Service) Protected(ctx context.Context, i *policy.Integration, op strin
 
 func (s *Service) observeOrAct(ctx context.Context, i *policy.Integration, op string, c protected.Call, verify func() bool) (protected.Reply, error) {
 	var reply protected.Reply
+	var validUntil time.Time
 	err := store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		p, err := s.verifyWorkload(ctx, tx, i, c)
 		if err != nil {
@@ -52,6 +54,7 @@ func (s *Service) observeOrAct(ctx context.Context, i *policy.Integration, op st
 		if !verify() {
 			return ErrNotPermitted
 		}
+		validUntil = p.validUntil
 		reply, err = s.runProtected(ctx, p, op)
 		if err != nil {
 			return err
@@ -59,7 +62,7 @@ func (s *Service) observeOrAct(ctx context.Context, i *policy.Integration, op st
 		if err := p.flush(ctx, p.q); err != nil {
 			return err
 		}
-		if !verify() || !c.Evidence.Fresh(time.Now()) {
+		if !verify() || !c.Evidence.Fresh(time.Now()) || !validUntil.IsZero() && !s.clock.Now().Before(validUntil) {
 			return ErrNotPermitted
 		}
 		return nil
@@ -68,7 +71,7 @@ func (s *Service) observeOrAct(ctx context.Context, i *policy.Integration, op st
 		return protected.Reply{}, err
 	}
 	// If a slow commit outlasts proof, recovery needs fresh evidence.
-	if !verify() || !c.Evidence.Fresh(time.Now()) {
+	if !verify() || !c.Evidence.Fresh(time.Now()) || !validUntil.IsZero() && !s.clock.Now().Before(validUntil) {
 		return protected.Reply{}, ErrNotPermitted
 	}
 	return reply, nil
@@ -78,9 +81,7 @@ func (s *Service) verifyWorkload(ctx context.Context, tx pgx.Tx, i *policy.Integ
 	x, e := c.Invocation, c.Evidence
 	t := i.Tenant
 	rt, ok := t.Runtime(i.ID, x.Runtime)
-	// Never treat a personal registration as automation. Delegation, interactive
-	// sessions and independent gateway confirmations require separate verifiers.
-	if !ok || !rt.Enabled || rt.Person != "" || rt.Workload == nil || i.GateID == "" {
+	if !ok || !rt.Enabled || (rt.Person != "") != (e.DelegationID != "") || rt.Workload == nil || i.GateID == "" {
 		return nil, ErrNotPermitted
 	}
 	b := rt.Workload
@@ -114,7 +115,16 @@ func (s *Service) verifyWorkload(ctx context.Context, tx pgx.Tx, i *policy.Integ
 	if !bound || !e.Fresh(time.Now()) {
 		return nil, ErrNotPermitted
 	}
-	return &protectedAttempt{attempt: a, tx: tx, q: q, call: c, authority: authority, invocation: signature}, nil
+	var until time.Time
+	if rt.Person != "" {
+		until, err = standingAuthority(ctx, tx, t, rt, e.DelegationID, x.Action, effective, a.now)
+		if err != nil {
+			return nil, err
+		}
+		authority = protected.Hash([]string{authority, rt.Person, e.DelegationID})
+		a.inv.authority, a.inv.delegationID = authority, e.DelegationID
+	}
+	return &protectedAttempt{validUntil: until, attempt: a, tx: tx, q: q, call: c, authority: authority, invocation: signature}, nil
 }
 
 func (p *protectedAttempt) status(ctx context.Context, id uuid.UUID) (protected.Reply, error) {
@@ -191,11 +201,14 @@ func (s *Service) WorkloadReady(ctx context.Context, i *policy.Integration, rout
 			return tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM protected_integrations p JOIN workload_bindings w USING(integration)
  JOIN runtime_bindings r USING(integration,runtime_id)
  WHERE p.integration=$1 AND p.gate_id=$2 AND p.minimum_api=2 AND p.minimum_trust='workload'
- AND r.enabled AND NOT r.retired AND NOT r.suspended AND r.person='')`, i.ID, i.GateID).Scan(&ready)
+ AND r.enabled AND NOT r.retired AND NOT r.suspended AND NOT w.disabled
+ AND (r.person='' OR EXISTS(SELECT FROM standing_delegations d JOIN people h USING(person_id)
+  WHERE d.integration=r.integration AND d.runtime_id=r.runtime_id AND d.state='active' AND d.assignment_revision=w.assignment_revision
+   AND h.handle=r.person AND h.member AND NOT h.suspended AND d.expires_at>$3 AND w.review_due>$3)))`, i.ID, i.GateID, s.clock.Now()).Scan(&ready)
 		}
 		x := route
 		rt, ok := t.Runtime(i.ID, x.Runtime)
-		if !ok || rt.Workload == nil || !rt.Enabled || rt.Person != "" {
+		if !ok || rt.Workload == nil || !rt.Enabled || (rt.Person != "") != (x.DelegationID != "") {
 			return nil
 		}
 		b := rt.Workload
@@ -204,8 +217,13 @@ func (s *Service) WorkloadReady(ctx context.Context, i *policy.Integration, rout
 		if x.Origin != b.Origin || x.Binding != b.ID || x.Revision != b.Revision || !b.Covers(x.Connection, x.Account, x.Action, nil, perm) {
 			return nil
 		}
-		if t.Evaluate(policy.Invocation{Integration: i.ID, Runtime: x.Runtime, Action: x.Action, Connection: x.Connection, Permission: perm}).Admission != policy.Allowed {
+		if t.Evaluate(policy.Invocation{Integration: i.ID, Runtime: x.Runtime, RepresentedUser: rt.Person, Action: x.Action, Connection: x.Connection, Permission: perm}).Admission != policy.Allowed {
 			return nil
+		}
+		if rt.Person != "" {
+			if _, err := standingAuthority(ctx, tx, t, rt, x.DelegationID, x.Action, perm, s.clock.Now()); err != nil {
+				return err
+			}
 		}
 		ready, err = boundWorkload(ctx, tx, i, rt)
 		return err
@@ -220,8 +238,38 @@ func boundWorkload(ctx context.Context, tx pgx.Tx, i *policy.Integration, rt *po
  JOIN workload_bindings w USING(integration) JOIN runtime_bindings r USING(integration,runtime_id)
  JOIN integration_tenants t USING(integration)
  WHERE t.tenant=$1 AND p.integration=$2 AND p.gate_id=$3 AND p.minimum_api=2 AND p.minimum_trust='workload'
- AND r.runtime_id=$4 AND r.enabled AND NOT r.retired AND NOT r.suspended AND r.person=''
+ AND r.runtime_id=$4 AND r.enabled AND NOT r.retired AND NOT r.suspended AND NOT w.disabled AND r.person=$9
  AND w.origin=$5 AND w.binding_id=$6 AND w.assignment_revision=$7 AND w.scope_hash=$8)`,
-		i.Tenant.Slug, i.ID, i.GateID, rt.ID, b.Origin, b.ID, b.Revision, b.Hash()).Scan(&bound)
+		i.Tenant.Slug, i.ID, i.GateID, rt.ID, b.Origin, b.ID, b.Revision, b.Hash(), rt.Person).Scan(&bound)
 	return bound, err
+}
+
+// The Gate supplies only a reference. The registered Person and the authority
+// behind it are resolved here, under the registration lock.
+func standingAuthority(ctx context.Context, tx pgx.Tx, t *policy.Tenant, rt *policy.Runtime, ref, action string, perm Permission, now time.Time) (time.Time, error) {
+	person, active, err := t.CurrentPerson(ctx, db.New(tx), rt.Person)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !active {
+		return time.Time{}, ErrNotPermitted
+	}
+	var until time.Time
+	var ceiling policy.Permission
+	err = tx.QueryRow(ctx, `SELECT least(d.expires_at,w.review_due),d.ceiling FROM standing_delegations d JOIN workload_bindings w USING(integration,runtime_id)
+ WHERE d.id::text=$1 AND d.person_id=$2 AND d.tenant=$3 AND d.integration=$4 AND d.runtime_id=$5
+ AND d.assignment_revision=w.assignment_revision AND d.binding_id=w.binding_id AND d.state='active'
+ AND d.expires_at>$6 AND w.review_due>$6 AND NOT w.disabled AND $7=ANY(d.actions)`, ref, person, t.Slug, rt.Integration, rt.ID, now, action).Scan(&until, &ceiling)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && perm.Rank() > ceiling.Rank() {
+		return time.Time{}, ErrNotPermitted
+	}
+	return until, err
+}
+
+func currentConsent(ctx context.Context, q *db.Queries, t *policy.Tenant, row db.ApprovalRequest, now time.Time) (bool, error) {
+	rt, ok := t.Runtime(row.Integration, row.RuntimeID)
+	if !ok || rt.Workload == nil || rt.Person == "" {
+		return ok, nil
+	}
+	return q.CurrentConsent(ctx, db.CurrentConsentParams{RequestID: row.ID, Now: now})
 }

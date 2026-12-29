@@ -11,6 +11,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/homelab-0/open-approval/internal/protected"
 
 	"github.com/homelab-0/open-approval/internal/workload"
@@ -81,12 +83,13 @@ func (p *Protected) serve(w http.ResponseWriter, r *http.Request, peer workload.
 }
 
 type originRoute struct {
-	Origin   string `yaml:"spiffe_id"`
-	Binding  string `yaml:"binding_id"`
-	Revision int64  `yaml:"assignment_revision"`
-	Route    string `yaml:"route"`
-	runtime  string
-	server   *mcpServer
+	DelegationID string `yaml:"delegation_id"`
+	Origin       string `yaml:"spiffe_id"`
+	Binding      string `yaml:"binding_id"`
+	Revision     int64  `yaml:"assignment_revision"`
+	Route        string `yaml:"route"`
+	runtime      string
+	server       *mcpServer
 }
 
 // Activate is called once before accepting traffic. Do not interpret a
@@ -105,7 +108,7 @@ func (p *Protected) Activate(path string, peers []string) error {
 	routes := map[string]originRoute{}
 	for id, b := range file.Bindings {
 		s, exists := servers[b.Route]
-		if !exists || !runtimeID.MatchString(id) || !runtimeID.MatchString(b.Binding) || b.Revision < 1 ||
+		if !exists || !runtimeID.MatchString(id) || !runtimeID.MatchString(b.Binding) || b.Revision < 1 || b.DelegationID != "" && uuid.Validate(b.DelegationID) != nil ||
 			!slices.Contains(peers, b.Origin) || routes[b.Origin].server != nil || len(s.Tools) == 0 {
 			return errors.New("expected one registered route for each exact origin with configured tools")
 		}
@@ -142,7 +145,7 @@ func (p *Protected) Ready(ctx context.Context) bool {
 	}
 	for _, b := range p.routes {
 		for tool, settings := range b.server.Tools {
-			check := protected.Route{Runtime: b.runtime, Origin: b.Origin, Binding: b.Binding, Revision: b.Revision, Connection: b.Route,
+			check := protected.Route{DelegationID: b.DelegationID, Runtime: b.runtime, Origin: b.Origin, Binding: b.Binding, Revision: b.Revision, Connection: b.Route,
 				Account: b.server.Account, Action: b.Route + "." + tool, Permission: settings.Permission}
 			if _, status := p.post(ctx, "ready", check); status != http.StatusNoContent {
 				return false

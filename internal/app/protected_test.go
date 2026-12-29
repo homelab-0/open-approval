@@ -371,6 +371,13 @@ func TestProtectedGateExecutesOneApprovedCallAcrossReplicas(t *testing.T) {
 
 func exerciseProtectedGates(t *testing.T, serviceSocket, gateSocket string, newClient func() *http.Client) {
 	t.Helper()
+	for _, mode := range []string{"automation", "standing"} {
+		t.Run(mode, func(t *testing.T) { exerciseGateMode(t, serviceSocket, gateSocket, newClient, mode) })
+	}
+}
+
+func exerciseGateMode(t *testing.T, serviceSocket, gateSocket string, newClient func() *http.Client, mode string) {
+	t.Helper()
 	var calls atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -389,7 +396,11 @@ func exerciseProtectedGates(t *testing.T, serviceSocket, gateSocket string, newC
 		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%q,"result":{"content":[{"type":"text","text":"verified-value"}]}}`, rpc.ID)
 	}))
 	defer provider.Close()
-	oa := oatest.Start(t, protectedPolicy, oatest.WithEnv("OA_WORKLOAD_ADDR", "127.0.0.1:0"), oatest.WithEnv("SPIFFE_ENDPOINT_SOCKET", serviceSocket), oatest.WithEnv("OA_SPIFFE_ID", serviceIdentity), oatest.WithEnv("OA_SPIFFE_PEERS", gateIdentity))
+	document := protectedPolicy
+	if mode == "standing" {
+		document = personalPolicy()
+	}
+	oa := oatest.Start(t, document, oatest.WithEnv("OA_WORKLOAD_ADDR", "127.0.0.1:0"), oatest.WithEnv("SPIFFE_ENDPOINT_SOCKET", serviceSocket), oatest.WithEnv("OA_SPIFFE_ID", serviceIdentity), oatest.WithEnv("OA_SPIFFE_PEERS", gateIdentity))
 	env := protectedGateEnv(gateSocket, oa.WorkloadURL)
 	dir := t.TempDir()
 	env["OA_PROTECTED_GATE_CONFIG"] = filepath.Join(dir, "routes.yaml")
@@ -410,6 +421,10 @@ servers:
     tools:
       lookup: {permission: read}
 `
+	if mode == "standing" {
+		ref := pairRuntime(t, oa, "report", "crm.lookup", "read")
+		config = strings.Replace(config, "    route: crm", "    delegation_id: "+ref+"\n    route: crm", 1)
+	}
 	if err := os.WriteFile(env["OA_PROTECTED_GATE_CONFIG"], []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -457,6 +472,15 @@ servers:
 	for _, code := range []string{"abc", "other"} {
 		if _, body = call(first["gate"], key, code); strings.Contains(body, "verified-value") || strings.Contains(body, "/requests/") || calls.Load() != 1 {
 			t.Fatal("replayed provider operation or disclosure", body)
+		}
+	}
+	if mode == "standing" {
+		agentForm(t, agents(t, oa, "alice"), "revoke-tools-report").Submit()
+		if status, _ := get(t, "http://"+second["metrics"]+"/readyz/workload"); status != 503 {
+			t.Fatal("Gate remained ready after withdrawal")
+		}
+		if _, body = call(first["gate"], uuid.NewString(), "abc"); strings.Contains(body, "/requests/") || calls.Load() != 1 {
+			t.Fatal("revoked workload admitted")
 		}
 	}
 	if len(eventsOfType(oa.AuditEvents(), "grant.consumed")) != 1 {
@@ -509,10 +533,12 @@ func TestProtectedEvidenceAndPolicyMustAgreeBeforeAdmission(t *testing.T) {
 	// A new personal assignment needs real consent. An assertion of consent
 	// or the old workload alone is insufficient.
 	personal := strings.ReplaceAll(doc, "type: automation", "type: personal\n      person: alice")
-	personal = revision(strings.ReplaceAll(personal, "assignment_revision: 1", "assignment_revision: 2"), 2)
+	personal = revision(strings.NewReplacer("assignment_revision: 1", "assignment_revision: 2", dedicatedIdentity, dedicatedIdentity+"-other", "binding_id: reports", "binding_id: other").Replace(personal), 2)
 	oa = oa.Restart(personal)
 	waitFor(t, func() bool { return probe(t, oa, "/readyz/identity") == 200 })
 	body = evidence("personal")
+	body["evidence"].(map[string]any)["origin"] = dedicatedIdentity + "-other"
+	body["evidence"].(map[string]any)["binding_id"] = "other"
 	body["evidence"].(map[string]any)["assignment_revision"] = 2
 	protectedPost(t, c, oa, "authorizations", body, 403)
 	if probe(t, oa, "/readyz/workload") != 503 || len(eventsOfType(oa.AuditEvents(), "approval_request.created")) != 1 || len(eventsOfType(oa.AuditEvents(), "approval_request.cancelled")) != 1 {

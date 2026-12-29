@@ -23,12 +23,15 @@ SELECT EXISTS (
 -- name: CancelRuntimeRequests :many
 UPDATE approval_requests SET state='cancelled', cancel_reason = @reason::text, decided_at = @now::timestamptz
 WHERE integration = @integration AND runtime_id = @runtime_id AND state='pending'
+  AND NOT (action_id=ANY(@keep_actions::text[]) AND effective_permission=ANY(@keep_levels::text[]))
 RETURNING *;
 
 -- name: EndRuntimeGrants :many
 -- Close every outstanding row even if a delayed sweep has yet to expire it.
-UPDATE grants SET state='revoked', revoked_at = @now::timestamptz
+UPDATE grants SET state=CASE WHEN @expire::boolean THEN 'expired' ELSE 'revoked' END,
+    revoked_at = CASE WHEN @expire THEN NULL ELSE @now::timestamptz END
 WHERE integration = @integration AND runtime_id = @runtime_id AND state='active'
+  AND NOT (action_pattern=ANY(@keep_actions::text[]) AND ceiling=ANY(@keep_levels::text[]))
 RETURNING *;
 
 -- name: AllowsCredentials :one
@@ -44,3 +47,12 @@ UPDATE authorizations a SET replay_blocked = true
 WHERE a.integration = @integration AND a.runtime_id = @runtime_id
   AND NOT replay_blocked
   AND EXISTS (SELECT FROM protected_integrations p WHERE p.integration = a.integration);
+
+-- name: CurrentConsent :one
+-- A personal protected Decision also needs the original, unexpired consent.
+SELECT EXISTS (
+    SELECT FROM protected_requests p JOIN standing_delegations d ON d.id=p.delegation_id
+    JOIN workload_bindings w USING (integration,runtime_id)
+    WHERE p.request_id = @request_id AND d.state='active' AND d.expires_at > @now::timestamptz
+      AND NOT w.disabled AND w.review_due > @now AND d.assignment_revision=w.assignment_revision
+)::boolean;

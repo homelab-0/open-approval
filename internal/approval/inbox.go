@@ -65,6 +65,9 @@ type Summary struct {
 // their Tenant: as Represented User, as an eligible Reviewer under the
 // current Policy, or as a Tenant admin.
 func (s *Service) Inbox(ctx context.Context, tenant *policy.Tenant, handle string) (in Inbox, err error) {
+	if err = tenant.ExpireDelegations(ctx, s.pool, s.clock.Now()); err != nil {
+		return in, err
+	}
 	err = s.inSnapshot(ctx, func(q *db.Queries) error {
 		in, err = s.inbox(ctx, q, tenant, handle)
 		return err
@@ -212,6 +215,9 @@ type Detail struct {
 // Detail returns one of the Tenant's Approval Requests for the Person, or
 // ErrNotFound if they may not see it.
 func (s *Service) Detail(ctx context.Context, tenant *policy.Tenant, handle string, id uuid.UUID) (d Detail, err error) {
+	if err = tenant.ExpireDelegations(ctx, s.pool, s.clock.Now()); err != nil {
+		return d, err
+	}
 	err = s.inSnapshot(ctx, func(q *db.Queries) error {
 		d, err = s.detail(ctx, q, tenant, handle, id)
 		return err

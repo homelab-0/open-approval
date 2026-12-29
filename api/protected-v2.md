@@ -28,4 +28,10 @@ Successful Call responses use HTTP 200 and contain either `request_id`, `state` 
 
 Idempotency binds the operation, target, stable assignment, Invocation and effective Permission. A new presentation of the same operation may use fresh proof. Reusing an Attempt for a different presentation is refused. PostgreSQL coordinates operation keys, Grant consumption and dispatch ownership across replicas. Operation hashes and identifiers remain reserved after history pruning to prevent an old delivery from acquiring new authority. No reusable credentials, certificates, raw provider inputs or results are stored in those records.
 
-The initial implementation admits only dedicated automation. Personal, shared gateway and interactive evidence are unsupported. See the [operator guide](../docs/protected-operations.md) and [accepted decision](https://github.com/homelab-0/open-approval/issues/89#issuecomment-8169895678).
+## Standing Delegation
+
+For a dedicated personal Runtime, set `delegation_id` in both the Route and the Call's `evidence` to the canonical UUID of the active Standing Delegation. The Gate reads it from the operator's binding. Omit it for automation. A reference alone authorizes nothing. The service resolves the enrolled Person from the current assignment, then matches Tenant, Integration, Runtime, binding, revision, active consent, review deadline, allowed action and effective Permission. The workload, connection, account and resource must still match registration.
+
+Consent is part of operation identity. A new Delegation requires new keys and fresh approvals. Losing consent also blocks observation, cancellation, recovery, dispatch and release of protected results. The original Gate can still submit an Outcome. An inbox sign-out has no effect on Standing Delegation.
+
+Shared gateway and interactive evidence remain unsupported. See the [operator guide](../docs/protected-operations.md) and [accepted decision](https://github.com/homelab-0/open-approval/issues/89#issuecomment-8169895678).

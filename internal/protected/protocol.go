@@ -28,15 +28,16 @@ type Invocation struct {
 
 // Evidence describes one observation, never the idempotency identity.
 type Evidence struct {
-	Attempt  uuid.UUID `json:"attempt_id"`
-	Origin   string    `json:"origin"`
-	Binding  string    `json:"binding_id"`
-	Revision int64     `json:"assignment_revision"`
-	Route    string    `json:"route"`
-	Audience string    `json:"audience"`
-	Verified time.Time `json:"verified_at"`
-	Expires  time.Time `json:"expires_at"`
-	Digest   string    `json:"digest"`
+	DelegationID string    `json:"delegation_id,omitempty"`
+	Attempt      uuid.UUID `json:"attempt_id"`
+	Origin       string    `json:"origin"`
+	Binding      string    `json:"binding_id"`
+	Revision     int64     `json:"assignment_revision"`
+	Route        string    `json:"route"`
+	Audience     string    `json:"audience"`
+	Verified     time.Time `json:"verified_at"`
+	Expires      time.Time `json:"expires_at"`
+	Digest       string    `json:"digest"`
 }
 
 type Call struct {
@@ -159,12 +160,13 @@ type Outcome struct {
 // Route is a non-authorizing readiness check for one configured tool.
 // It never opens work, retrieves an existing request, or serves as evidence.
 type Route struct {
-	Runtime    string `json:"runtime_id"`
-	Origin     string `json:"origin"`
-	Binding    string `json:"binding_id"`
-	Revision   int64  `json:"assignment_revision"`
-	Connection string `json:"connection"`
-	Account    string `json:"account"`
-	Action     string `json:"action"`
-	Permission string `json:"permission"`
+	DelegationID string `json:"delegation_id,omitempty"`
+	Runtime      string `json:"runtime_id"`
+	Origin       string `json:"origin"`
+	Binding      string `json:"binding_id"`
+	Revision     int64  `json:"assignment_revision"`
+	Connection   string `json:"connection"`
+	Account      string `json:"account"`
+	Action       string `json:"action"`
+	Permission   string `json:"permission"`
 }

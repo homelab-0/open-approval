@@ -1,0 +1,109 @@
+{{define "assignment"}}
+<input type="hidden" name="revision" value="{{.Workload.Revision}}">
+<input type="hidden" name="generation" value="{{.Generation}}">
+{{end}}
+
+{{define "content"}}
+<div class="page-h"><div><h1>Agents</h1>
+<p>{{if .Viewer.Admin}}Manage protected Runtimes for {{.Viewer.Tenant}}.{{else}}Review which Runtimes can request actions for you.{{end}} Each action still follows the review rules in Policy.</p>
+</div></div>
+{{if or (gt .Total 1) .Query}}
+<form class="card filters" role="search" method="get" action="/agents">
+  <label>Find an agent <input type="search" name="q" placeholder="Runtime, person or SPIFFE ID" value="{{.Query}}"></label>
+  <button class="btn btn-sm" type="submit">Search</button>
+  {{if .Query}}<a href="/agents">Clear</a>{{end}}
+</form>
+{{end}}
+<div class="stack">
+{{range .Agents}}
+{{$a := .}}{{$id := print .Integration "-" .ID}}{{$path := print "/agents/" .Integration "/" .ID}}
+<section class="card agent" aria-labelledby="agent-{{$id}}">
+  <div class="card-h">
+    <h2 id="agent-{{$id}}">{{icon "agents"}} {{if .Name}}{{.Name}}{{else}}{{.ID}}{{end}}</h2>
+    {{if not .Available}}<span class="badge b-neutral">{{if .Suspended}}Suspended{{else}}Disabled{{end}}</span>
+    {{else if not .Person}}<span class="badge b-brand">Automation</span>
+    {{else if .Proposal}}<span class="badge b-pending">Awaiting consent</span>
+    {{else if .Active}}<span class="badge b-approved">Active</span>
+    {{else}}<span class="badge b-neutral">No consent</span>{{end}}
+  </div>
+  <dl class="kv">
+    <dt>Runtime</dt><dd id="assignment-{{$id}}"><code>{{.Integration}} / {{.ID}}</code> {{if .Person}}for <b dir="auto">{{if .Owner}}{{$.Viewer.Name}} (you){{else}}{{.Person}}{{end}}</b>{{else}}No represented user{{end}}</dd>
+    <dt>Registration</dt><dd>{{$.Source}} · {{.Workload.ID}} · revision {{.Workload.Revision}}</dd>
+    <dt>SPIFFE ID</dt><dd class="mono">{{.Workload.Origin}}</dd>
+    <dt>Connection</dt><dd>{{.Workload.Route}} · {{.Workload.Account}} <span class="small muted">(configured label)</span>{{with .Workload.Resource}} · {{.}}{{end}}</dd>
+    <dt>Registered limits</dt><dd>{{range .Workload.Actions}}<code>{{.}}</code> {{end}}{{template "permission" .Workload.Ceiling}}</dd>
+    <dt>Review due</dt><dd>{{template "when" .ReviewDue}}</dd>
+    <dt>Work</dt><dd id="work-{{$id}}">{{.Pending}} pending request{{if ne .Pending 1}}s{{end}} · {{.Grants}} active Grant{{if ne .Grants 1}}s{{end}}</dd>
+    {{with .History}}
+    <dt>Last activity</dt><dd><details id="history-{{$id}}"><summary>{{template "when" (index . 0).At}} · Recent events</summary>
+       {{range .}}<div class="small">{{template "when" .At}} · <span class="mono">{{.Type}}</span></div>{{end}}
+       <a href="/activity{{if $a.Admin}}?runtime={{$a.ID}}{{end}}">View Activity</a>
+    </details></dd>{{end}}
+  </dl>
+  {{if .Available}}
+  {{with .Active}}
+  <div class="card-b stack">
+    <h3>Standing Delegation</h3>
+    <p>Expires {{template "when" .ExpiresAt}}. Signing out does not end this access.</p>
+    <div>{{range .Actions}}<code>{{.}}</code> {{end}}{{template "permission" .Ceiling}}</div>
+    <p class="small muted">Delegation ID <span class="mono" id="active-{{$id}}">{{.ID}}</span></p>
+    <details><summary>Narrow access</summary>
+      <form id="narrow-{{$id}}" method="post" action="{{$path}}/narrow" class="scope">
+        {{template "assignment" $a}}<input type="hidden" name="reference" value="{{.ID}}">
+        <fieldset><legend>Keep these actions</legend>{{range .Actions}}<label><input type="checkbox" name="action" value="{{.}}" checked> {{.}}</label>{{end}}</fieldset>
+        <label>Maximum permission <select name="ceiling">{{range $a.ActiveLevels}}<option value="{{.}}"{{if eq . $a.Active.Ceiling}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+        <button class="btn btn-sm">Narrow access</button>
+      </form>
+    </details>
+    <form id="revoke-{{$id}}" method="post" action="{{$path}}/revoke">
+     {{template "assignment" $a}}<input type="hidden" name="reference" value="{{.ID}}">
+     <button class="btn btn-danger btn-sm">Revoke consent</button>
+    </form>
+  </div>
+  {{end}}
+  {{with .Proposal}}
+  <div id="proposal-{{$id}}" class="card-b stack">
+    <h3>Proposed Standing Delegation · {{.Days}} day{{if ne .Days 1}}s{{end}}</h3>
+    <p>Allow <b>{{$a.ID}}</b> to request these actions for <b dir="auto">{{if $a.Owner}}you{{else}}{{$a.Person}}{{end}}</b> on {{$a.Workload.Route}} · {{$a.Workload.Account}}, even while signed out.</p>
+    <div class="mono">{{$a.Workload.Origin}}</div>
+    <p class="small muted">The Gate checks this SPIFFE ID on each call. Accepting permits requests only.</p>
+    <div>{{range .Actions}}<code>{{.}}</code> {{end}}{{template "permission" .Ceiling}}</div>
+    <p class="small muted">Proposal ID <span class="mono" id="reference-{{$id}}">{{.ID}}</span></p>
+    {{if $a.Active}}<p>Accepting replaces current consent, cancels pending requests and revokes existing Grants for this Runtime.</p>{{end}}
+    <div class="agent-actions">
+      {{if $a.Owner}}
+      <form id="accept-{{$id}}" method="post" action="{{$path}}/accept">{{template "assignment" $a}}<input type="hidden" name="reference" value="{{.ID}}"><button class="btn btn-primary">Accept delegation</button></form>
+      <form id="decline-{{$id}}" method="post" action="{{$path}}/decline">{{template "assignment" $a}}<input type="hidden" name="reference" value="{{.ID}}"><button class="btn">Decline</button></form>
+      {{end}}
+      {{if $a.Admin}}<form id="withdraw-{{$id}}" method="post" action="{{$path}}/withdraw">{{template "assignment" $a}}<input type="hidden" name="reference" value="{{.ID}}"><button class="btn">Withdraw proposal</button></form>{{end}}
+    </div>
+  </div>
+  {{else}}{{if and .Admin .Person}}
+  <div class="card-b stack">
+  {{if and .Owner $.Limits.SeparateAdministrator}}<p>Another administrator must propose your assignment.</p>
+  {{else}}
+    <h3>{{if .Active}}Request new consent{{else}}Propose Standing Delegation{{end}}</h3>
+    <form id="propose-{{$id}}" method="post" action="{{$path}}/propose" class="scope">
+      {{template "assignment" .}}
+      <fieldset><legend>Actions</legend>{{range .Workload.Actions}}<label><input type="checkbox" name="action" value="{{.}}"> {{.}}</label>{{end}}</fieldset>
+      <label>Maximum permission <select name="ceiling">{{range .Levels}}<option value="{{.}}">{{.}}</option>{{end}}</select></label>
+      <label>Days <input type="number" name="days" min="1" max="{{$.Limits.MaxStandingDays}}" value="{{$.Limits.StandingDays}}" required></label>
+      <button class="btn btn-primary">Authorize and propose</button>
+    </form>
+  {{end}}
+  </div>
+  {{end}}
+  {{end}}
+  <div class="card-b agent-actions">
+    {{if .Admin}}<form id="review-{{$id}}" method="post" action="{{$path}}/review">{{template "assignment" .}}<button class="btn btn-sm">Mark registration reviewed</button></form>{{end}}
+    <form id="disable-{{$id}}" method="post" action="{{$path}}/disable">{{template "assignment" .}}<button class="btn btn-sm btn-danger">Disable Runtime</button></form>
+  </div>
+  {{else if and .Disabled .Admin .Enabled (not .Suspended)}}
+    <form class="card-b" id="enable-{{$id}}" method="post" action="{{$path}}/enable">{{template "assignment" .}}<button class="btn">Re-enable Runtime</button></form>
+  {{end}}
+</section>
+{{else}}
+{{if .Query}}<div class="empty">No matching Runtimes</div>{{else}}<div class="empty" id="no-agents"><div class="ring">{{icon "agents"}}</div><div class="title">No protected Runtimes</div><div class="small">Assignments will appear here when registered in Policy.</div></div>{{end}}
+{{end}}
+</div>
+{{end}}

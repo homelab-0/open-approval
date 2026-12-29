@@ -84,7 +84,7 @@ workload:
       podLabels: {app: crm}
 ```
 
-Only the protected Gate receives this Secret. It switches to `/readyz/workload` for readiness. The chart permits egress to the selected same-namespace provider pods on the configured TCP port and restricts their ingress to the protected Gate. Use disjoint selectors for compatibility providers. Verify the provider URL resolves to the intended Service and the configured port is the provider pod port. Inspect additional policies for other allowed paths. Restart the Gate after changing its Secret. This configuration supports dedicated automation only.
+Only the protected Gate receives this Secret. It switches to `/readyz/workload` for readiness. The chart permits egress to the selected same-namespace provider pods on the configured TCP port and restricts their ingress to the protected Gate. Use disjoint selectors for compatibility providers. Verify the provider URL resolves to the intended Service and the configured port is the provider pod port. Inspect additional policies for other allowed paths. Restart the Gate after changing its Secret. For a [dedicated personal Runtime](../../docs/protected-operations.md#pair-a-personal-runtime), complete pairing through the inbox before activating the route. Put the active `delegation_id` in its `routes.yaml` binding. After renewal, update the reference and restart the protected Gate. A route without current consent keeps the Gate unready.
 
 ## Optional features
 
