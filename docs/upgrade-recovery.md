@@ -4,7 +4,7 @@ Use this procedure when moving a credential Integration to workload identity or 
 
 ## Before activation
 
-1. Record the release name, namespace, Helm revision, known-good chart package checksum, image digest, Policy revision and assignment revisions. Preserve the corresponding configuration and Secret versions in the operator's secure store. Back up the database and check the restore procedure. A restore from before a withdrawal can lose the revocation.
+1. Record the release name, namespace, Helm revision, known-good chart package checksum, [image digest and matching SPIRE registrations](#change-an-image-pinned-in-spire), Policy revision and assignment revisions. Preserve the corresponding configuration and Secret versions in the operator's secure store. Back up the database and check the restore procedure. A restore from before a withdrawal can lose the revocation.
 2. Rehearse with the [disposable verification suite](#reproduce-the-rehearsal). Keep compatibility traffic on its own Integration, Runtime credentials, Gate, provider credentials and routes. Remove alternate access to the protected provider. Keep provider network controls in place independently of chart resources that a rollback could remove.
 3. Pause new requests, reconcile outstanding writes and stop dispatch on the affected routes. Keep the original Gate able to report late Outcomes. Drain incompatible replicas and withdraw their access to the database and providers before activation. The test intentionally retains isolated v1 controls to exercise this failure case.
 4. Use separate migration and service roles. The service must be a non-owner subject to row security. Never supply version markers on behalf of a binary. Upgrade the service before directing Gates to it.
@@ -25,6 +25,14 @@ Keep the original Helm release, namespace and database. Pin the verified chart a
 
 A pre-activation database restore discards **all changes since the backup**. This can remove minimums, requests, Decisions, Grant consumptions, Delegation withdrawals, Outcomes, idempotency records and audit events. An older snapshot can make previously withdrawn or spent access appear active again. Provider effects survive a database restore. Keep dispatch closed and reconcile authoritative records and external effects before resuming after any disaster recovery. Use a compatible roll-forward for an upgrade failure.
 
+## Change an image pinned in SPIRE
+
+**Plan the image and its SPIRE registrations as one change.** Helm restores the image from the selected revision. SPIRE registrations live outside the Open Approval chart. If a replacement Pod cannot obtain its identity, an upgrade or rollback with `--wait` can time out, even in transport-only mode.
+
+1. Record the exact [selectors](workload-identity.md#prepare-the-three-identities) for the service and protected Gate separately. The compatibility Gate needs no registration. For each target platform, [check the image digest SPIRE attests](workload-identity.md#configure-the-listeners) against the verified release. It can differ from the index digest in `image.digest`.
+2. Stage the new registrations before replacing Pods. When versions overlap, use separate entries for the two approved digests. Each requesting container must receive exactly one matching X.509-SVID. Preserve node, namespace, ServiceAccount and container restrictions. Never drop the image selector to make a rollout pass.
+3. Allow time for the SPIRE agents to receive the entries. Verify [identity and workload readiness](workload-identity.md#interpret-health-and-readiness) on the replacement Pods. Retire superseded entries after the old Pods have terminated. Keep the matching registration definitions with the rollback revision.
+
 ## If a rollout fails
 
 Keep affected traffic closed. Check the rollout and the actual running images, including terminating Pods. These commands use the example release `approval` in `approvals`.
@@ -33,9 +41,11 @@ Keep affected traffic closed. Check the rollout and the actual running images, i
 helm history approval -n approvals
 kubectl -n approvals get deployments
 kubectl -n approvals get pods -l app.kubernetes.io/instance=approval \
-  -o 'custom-columns=NAME:.metadata.name,READY:.status.containerStatuses[*].ready,IMAGE:.status.containerStatuses[*].imageID'
+  -o 'custom-columns=NAME:.metadata.name,READY:.status.containerStatuses[*].ready,IMAGE:.status.containerStatuses[*].image,IMAGE_ID:.status.containerStatuses[*].imageID'
 kubectl -n approvals get endpointslices
 ```
+
+An old Gate Pod can still serve traffic while its replacement waits for an identity. The service can pass `/readyz` without a usable workload identity. Compare the [image selectors](https://github.com/spiffe/spire/blob/v1.16.1/doc/plugin_agent_workloadattestor_k8s.md) from `IMAGE` and `IMAGE_ID` with the registrations for each service and protected Gate Pod.
 
 Use a read-only operator connection to compare the affected Integration with the pre-rollout record. Adapt the synthetic name to the installation.
 
@@ -49,19 +59,23 @@ WHERE p.integration = 'tools';
 ```
 
 - Expect `2` and `workload` for an activated Integration. A missing registration, lower minimum or unexpected revision requires investigation before traffic resumes. Do not delete rows, reverse migrations or grant the service owner privileges.
-- A previous release is suitable for rollback only if it supports the schema and all stored requirements, including Delegation, session and shared-gateway checks. Drain incompatible processes before switching revisions. For a compatible revision, use `helm rollback approval "$COMPATIBLE_REVISION" -n approvals --wait` and repeat every check below.
+- A previous release is suitable for rollback only if it supports the schema and all stored requirements, including Delegation, session and shared-gateway checks. Drain incompatible processes before switching revisions.
+- For a compatible rollback, restore the matching SPIRE entries before running `helm rollback approval "$COMPATIBLE_REVISION" -n approvals --wait`. If a controller manages the rollout, revert the image pin and the corresponding registrations in its source configuration, even after an automatic Helm rollback. Remove entries for the failed image once its Pods have drained. Repeat the [recovery checks](#roll-forward-and-verify) before reopening traffic.
 - If an incompatible rollback already happened, keep routes isolated. In the v0.2.0 rehearsal Helm reports the rollback deployed and the credential Gate becomes Ready. The old service fails startup because row security denies its registration update. Treat this as an outage. A storage error, an unavailable endpoint or a generic denial alone cannot prove that the minimum held.
 
 ## Roll forward and verify
 
 1. Restore the approved configuration for the current revision. Pin a compatible chart and image. For example, run `helm upgrade approval "$CHART_PACKAGE" -n approvals -f "$RECOVERY_VALUES" --wait` when all routes can become Ready. For a withdrawn assignment, stage the service with the protected Gate in [identity-only mode](workload-identity.md) and leave traffic closed while arranging new consent. Expect workload readiness to remain unavailable until the route is usable.
-2. Confirm migration success, running digests, the stored minimums and the absence of stale serving replicas. Check the private `/readyz/identity` and `/readyz/workload` endpoints on each service and Gate. The general health endpoint alone cannot establish workload readiness.
+2. Confirm migration success, running digests, the stored minimums and the absence of stale serving replicas. Require `/readyz/identity` to return 200 on each SPIFFE-enabled service and protected Gate. Verify an authenticated `GET /healthz` returns 204 through the Gate on a fresh connection. Keep traffic closed if these checks fail by the rollout deadline.
+   - In transport-only mode the Gate must still return 503 on `/readyz/workload` and refuse tool calls.
+   - For active routes, require `/readyz/workload` to return 200 on both the service and the protected Gate.
 3. Inspect [Agents, Inbox and Activity](identity-evidence.md). Confirm revoked Grants remain revoked and old requests, cached successes and credentials cannot be reused. Compare actual provider records with outstanding unknown writes. Only settle a write once the provider establishes whether it ran. Revocation leaves this investigation possible.
-4. Update Gate routes to match narrower consent. If consent ended, require a new proposal, personal acceptance and a new review. Check an approved exact read once, then verify its duplicate has no effect. Verify an explicitly separate compatibility route independently before opening it.
+4. For protected operations, update Gate routes to match narrower consent. If consent ended, require a new proposal, personal acceptance and a new review. Check an approved exact read once, then verify its duplicate has no effect. Verify an explicitly separate compatibility route independently before opening it.
 
 ## Interrupted operations
 
-- While evidence is valid, a routine certificate renewal can preserve a pending request. An expired connection must be replaced. During a SPIRE outage, expect the Gate to lose readiness as cached evidence expires. An unavailable Session Authority blocks interactive use even when the workload certificate remains valid.
+- While evidence is valid, a routine certificate renewal can preserve a pending request. An expired connection must be replaced. An unavailable Session Authority blocks interactive use even when the workload certificate remains valid.
+- If the local SPIRE agent becomes unreachable, [cached evidence](workload-identity.md#interpret-health-and-readiness) lasts at most five minutes from receipt of the last valid Workload API snapshot. Certificate expiry can shorten that window. Once evidence expires, expect identity and workload readiness to return 503 on the affected path. A SPIRE server outage can leave the agent serving snapshots.
 - If the service response to an Authorization is lost, the Gate can return HTTP 503 even though the service has consumed a Grant. Keep the same operation key, exact call, assignment and session. Supply renewed evidence. A shared Runtime must prepare a new Attempt and obtain its own challenge. A different sign-in cannot recover the first session's operation.
 - A normal approval is different. Repeating the ID of the pending request only observes it. Submit the intended execution with a fresh operation key after review.
 - Once dispatch is claimed, losing a result never entitles the Gate to dispatch again. Check the provider before trying any new write. A successful Authorization does not prove execution.
@@ -82,7 +96,7 @@ For the complete sequence run `e2e/kubernetes/verify local`. It runs the dedicat
 
 | Check | Required observation |
 | --- | --- |
-| Dedicated proof | A single HTTP pool presents two renewals during review without losing access. Expiry on the original connection and a SPIRE outage block access. Recovery permits one read. |
+| Dedicated proof | A single HTTP pool presents two renewals during review without losing access. The original connection loses access at certificate expiry, including when the SPIRE server is offline. Recovery permits one read. |
 | Shared proof | A Session Authority outage produces no dispatch. Two independently pinned Gate and service pairs race for each execution. Exactly one result reaches the origin. |
 | Lost service reply | A synthetic mutual TLS test relay drops the reply after commit. Two Gate and service instances recover with fresh proof. One Grant is consumed and one provider call occurs. |
 | Mixed versions | The real previous service first replays a success. After activation, stale and current services refuse the v1 path. The prior Gate cannot use the old route. |
