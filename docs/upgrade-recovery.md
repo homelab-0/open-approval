@@ -59,18 +59,21 @@ WHERE p.integration = 'tools';
 ```
 
 - Expect `2` and `workload` for an activated Integration. A missing registration, lower minimum or unexpected revision requires investigation before traffic resumes. Do not delete rows, reverse migrations or grant the service owner privileges.
-- A previous release is suitable for rollback only if it supports the schema and all stored requirements, including Delegation, session and shared-gateway checks. Drain incompatible processes before switching revisions.
+- A previous release is suitable for rollback only if it supports the schema and all stored requirements, including Delegation, session and shared-gateway checks. If its Gate routes exceed current consent, [roll forward with corrected routes](#roll-forward-and-verify). Drain incompatible processes before switching revisions.
 - For a compatible rollback, restore the matching SPIRE entries before running `helm rollback approval "$COMPATIBLE_REVISION" -n approvals --wait`. If a controller manages the rollout, revert the image pin and the corresponding registrations in its source configuration, even after an automatic Helm rollback. Remove entries for the failed image once its Pods have drained. Repeat the [recovery checks](#roll-forward-and-verify) before reopening traffic.
 - If an incompatible rollback already happened, keep routes isolated. In the v0.2.0 rehearsal Helm reports the rollback deployed and the credential Gate becomes Ready. The old service fails startup because row security denies its registration update. Treat this as an outage. A storage error, an unavailable endpoint or a generic denial alone cannot prove that the minimum held.
 
 ## Roll forward and verify
 
-1. Restore the approved configuration for the current revision. Pin a compatible chart and image. For example, run `helm upgrade approval "$CHART_PACKAGE" -n approvals -f "$RECOVERY_VALUES" --wait` when all routes can become Ready. For a withdrawn assignment, stage the service with the protected Gate in [identity-only mode](workload-identity.md) and leave traffic closed while arranging new consent. Expect workload readiness to remain unavailable until the route is usable.
-2. Confirm migration success, running digests, the stored minimums and the absence of stale serving replicas. Require `/readyz/identity` to return 200 on each SPIFFE-enabled service and protected Gate. Verify an authenticated `GET /healthz` returns 204 through the Gate on a fresh connection. Keep traffic closed if these checks fail by the rollout deadline.
+1. Pin a compatible chart and image. Prepare the [Gate routes](protected-operations.md#configure-the-dedicated-gate) before running Helm. The Gate checks every configured tool for readiness.
+   - If consent narrowed, remove tools outside the remaining Scope. Put the updated routes in a new Secret and set `workload.existingSecret` to its name so the replacement Pods load them.
+   - If consent ended, keep traffic closed and stage the Gate in transport-only mode with `workload.existingSecret` and `workload.servers` empty. To restore that route, [propose and accept a new Delegation](protected-operations.md#pair-a-personal-runtime) and configure its new `delegation_id` before enabling operations.
+2. Apply the prepared values with `helm upgrade approval "$CHART_PACKAGE" -n approvals -f "$RECOVERY_VALUES" --wait`. Confirm migration success, running digests, the stored minimums and the absence of stale serving replicas.
+3. Require `/readyz/identity` to return 200 on each SPIFFE-enabled service and protected Gate. Verify an authenticated `GET /healthz` returns 204 through the Gate on a fresh connection. Keep traffic closed if these checks fail by the rollout deadline.
    - In transport-only mode the Gate must still return 503 on `/readyz/workload` and refuse tool calls.
    - For active routes, require `/readyz/workload` to return 200 on both the service and the protected Gate.
-3. Inspect [Agents, Inbox and Activity](identity-evidence.md). Confirm revoked Grants remain revoked and old requests, cached successes and credentials cannot be reused. Compare actual provider records with outstanding unknown writes. Only settle a write once the provider establishes whether it ran. Revocation leaves this investigation possible.
-4. For protected operations, update Gate routes to match narrower consent. If consent ended, require a new proposal, personal acceptance and a new review. Check an approved exact read once, then verify its duplicate has no effect. Verify an explicitly separate compatibility route independently before opening it.
+4. Inspect [Agents, Inbox and Activity](identity-evidence.md). Confirm revoked Grants remain revoked and old requests, cached successes and credentials cannot be reused. Compare actual provider records with outstanding unknown writes. Only settle a write once the provider establishes whether it ran. Revocation leaves this investigation possible.
+5. For active protected routes, obtain a fresh review for one exact read. Verify the approved read executes once and its duplicate has no effect. Verify an explicitly separate compatibility route independently before opening it.
 
 ## Interrupted operations
 
