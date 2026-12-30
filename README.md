@@ -30,6 +30,8 @@ Open Approval is a **self-hosted service** for deciding which tools AI agents ca
 
 Approve one edit in a local demo CRM. You need Git, Docker Engine 26+ and Docker Compose v2+. The demo includes a sign-in provider and a scripted agent that runs without a model API key.
 
+If you’ve run the demo before, a recent denial can still block the same edit, even in a new clone. To start fresh, [reset the demo](demo/README.md#start-again) from the repository root. This deletes the demo database and seeded tokens.
+
 ```sh
 git clone https://github.com/homelab-0/open-approval.git &&
   cd open-approval/demo &&
@@ -50,7 +52,7 @@ docker compose run --rm agent \
 2. Keep **Just this call** selected and click **Approve**. The agent waits 20 seconds. If it printed a request link, rerun the command after approval.
 3. Confirm one update in the [CRM change log](http://localhost:8001). Repeat the command to see a new request. Choose **Deny** and the log stays unchanged.
 
-Run `docker compose down` in the same directory to stop. The [demo guide](demo/README.md) covers time-limited access, a second assistant and how to reset the demo.
+Run `docker compose down` in the same directory to stop and keep the database. The [demo guide](demo/README.md) covers time-limited access and a second assistant.
 
 ## How it works
 
@@ -106,7 +108,9 @@ The [release workflow](docs/releases.md#publication-gates) tests both the candid
 
 [Open an issue](https://github.com/homelab-0/open-approval/issues) to describe a use case or report a bug. Use synthetic data for reproduction steps. Pull requests with a regression test make fixes easier to review.
 
-Use the Go version in [`go.mod`](go.mod) and a running Docker daemon. The tests use PostgreSQL containers. Stop the demo to free its ports, then run both suites from the repository root.
+Use the Go version in [`go.mod`](go.mod) and a running Docker daemon for the PostgreSQL test containers. The end-to-end suite requires Docker Engine 26+ and Docker Compose v2+.
+
+Stop the demo to free its ports, then run both suites from the repository root. Run only one end-to-end suite per Docker daemon at a time. Each run removes the previous run’s containers and volumes.
 
 ```sh
 go test -race ./...
