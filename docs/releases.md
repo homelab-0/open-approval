@@ -4,6 +4,88 @@ The [Release workflow](../.github/workflows/release.yml) builds the raw binaries
 
 Helm packages the chart and writes it to an isolated loopback registry. The workflow saves that exact OCI manifest and verifies the digest of the packaged chart layer. Repackaging or repeating `helm push` can produce a different manifest. Publication copies both archives by digest.
 
+Versioned releases pair image tags `X.Y.Z` and `X.Y` with Helm chart version `X.Y.Z`. The workflow publishes no `latest` image tag. Edge images use `sha-<short commit>`, the signing ref `refs/heads/main` and the corresponding push commit. They have no matching published chart.
+
+## Verify release artifacts
+
+Choose a [completed release](https://github.com/homelab-0/open-approval/releases/latest). From its successful [Release workflow run](https://github.com/homelab-0/open-approval/actions/workflows/release.yml), copy the tag, full commit SHA, image index digest and chart manifest digest. Include the `sha256:` prefixes. The chart manifest and the chart package have different digests.
+
+Use Bash 4 or newer on Linux with ORAS, Cosign 3, GitHub CLI, jq, Helm and GNU coreutils. Sign in with GitHub CLI to read attestations. Use a new private directory, keep shell tracing off and run all three blocks in the same shell. Stop if any check fails.
+
+Check the tag, the image index and the chart against the release commit and signing workflow.
+
+```bash
+set -euo pipefail
+umask 077
+repo=homelab-0/open-approval
+workflow=$repo/.github/workflows/release.yml
+image=ghcr.io/$repo
+chart=ghcr.io/homelab-0/charts/open-approval
+read -rp 'Release tag (vX.Y.Z) > ' tag
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+version=${tag#v}
+ref=refs/tags/$tag
+read -rp 'Release commit SHA > ' commit
+read -rp 'Image index digest > ' image_digest
+read -rp 'Chart manifest digest > ' chart_digest
+[[ $commit =~ ^[0-9a-f]{40}$ ]]
+[[ $image_digest =~ ^sha256:[0-9a-f]{64}$ && $chart_digest =~ ^sha256:[0-9a-f]{64}$ ]]
+gh release view "$tag" --repo "$repo" --json tagName,isDraft,isPrerelease |
+  jq -e --arg tag "$tag" '.tagName==$tag and (.isDraft|not) and (.isPrerelease|not)'
+test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$commit"
+test "$(oras resolve "$image:$version")" = "$image_digest"
+test "$(oras resolve "$chart:$version")" = "$chart_digest"
+signer=(--certificate-oidc-issuer https://token.actions.githubusercontent.com
+        --certificate-github-workflow-sha "$commit"
+        --certificate-identity "https://github.com/$workflow@$ref")
+provenance=(--repo "$repo" --deny-self-hosted-runners
+            --signer-workflow "$workflow" --signer-digest "$commit"
+            --source-ref "$ref" --source-digest "$commit")
+for artifact in "$image@$image_digest" "$chart@$chart_digest"; do
+  cosign verify "$artifact" "${signer[@]}"
+  gh attestation verify "oci://$artifact" "${provenance[@]}"
+done
+```
+
+Verify the two signed platform manifests and the SPDX attestations. Check the downloaded chart bytes against the signed manifest's content layer. Keep the verified package for installation.
+
+```bash
+oras manifest fetch "$image@$image_digest" > index.json
+for arch in amd64 arm64; do
+  platform=$(jq -er --arg arch "$arch" '
+    [.manifests[] | select(.platform.os=="linux" and .platform.architecture==$arch)]
+    | select(length==1) | .[0].digest' index.json)
+  cosign verify "$image@$platform" "${signer[@]}"
+  gh attestation verify "oci://$image@$platform" "${provenance[@]}" \
+    --predicate-type https://spdx.dev/Document/v2.3
+done
+package="open-approval-$version.tgz"
+helm pull "oci://$chart" --version "$version"
+layer=$(oras manifest fetch "$chart@$chart_digest" | jq -er '
+  [.layers[] | select(.mediaType=="application/vnd.cncf.helm.chart.content.v1.tar+gzip")]
+  | select(length==1) | .[0].digest')
+test "sha256:$(sha256sum "$package" | cut -d' ' -f1)" = "$layer"
+helm show chart "$package"
+```
+
+Confirm both `version` and `appVersion` match the image version. Download the operator binary for your Linux host. Verify the signature on the checksum list, the binary’s checksum and its provenance before running it.
+
+```bash
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) echo "Unsupported Linux architecture" >&2; exit 1 ;;
+esac
+binary=open-approval_${version}_linux_${arch}
+gh release download "$tag" --repo "$repo" --pattern "$binary" --pattern 'checksums.txt*'
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json "${signer[@]}"
+expected=$(awk -v file="$binary" '$2==file {print $1}' checksums.txt)
+test "$(sha256sum "$binary" | cut -d' ' -f1)" = "$expected"
+gh attestation verify "$binary" "${provenance[@]}"
+```
+
+Keep `package`, `image_digest` and `binary` in this shell for [database and cluster setup](deployment.md#obtain-the-release). To check the signed Kubernetes results and repeat the installation on both platforms, [verify the signed report](#verify-a-signed-report).
+
 ## Local rehearsal
 
 Use Go 1.27.5, GoReleaser v2.20.6, Docker with a docker-container Buildx builder, Docker Compose, Helm with OCI digest support, ORAS v1.5.0, jq, curl and GNU core utilities. For Kubernetes also install kubectl, Python 3.10+ and OpenSSL. Install kind with `go install sigs.k8s.io/kind@v0.32.0`. Ensure the Go binary directory is on PATH. Leave the Compose demo and e2e projects stopped. Run these commands from the repository root in Bash. Choose an unused output directory. GoReleaser cleans only `dist/goreleaser`.
@@ -51,7 +133,11 @@ The [reproduction command](../scripts/release/reproduce.sh) checks the report si
 
 The [report validator](../scripts/release/acceptance.py) accepts only the defined fields and case order. `target` identifies the source, build and verification attempts, OCI digests, native image configurations, chart bytes, inventories, checksums and verifier. Each `proofs` entry names a phase and architecture and includes tool versions, checks, hashed cluster identifiers and measured changes in requests, consumed Grants and provider calls. During recovery, `calls` counts protected dispatches. Each compatibility step in that scenario separately requires one call to the compatibility provider. The report omits request content, identities, tokens, raw logs and session evidence.
 
+<a id="partial-publication"></a>
+
 ## Recover an interrupted publication
+
+Record the run URL and attempt, tested digests, visible tags and failed check. Inspect the draft and verify public references independently with `oras resolve`. After recovery, [verify the published artifacts](#verify-release-artifacts).
 
 - A failed, skipped or missing proof blocks release and rolling tag advancement. Keep the affected protected routes disabled. Use the previous completed release by digest and follow [upgrade recovery](upgrade-recovery.md) for installed systems.
 - For a transient failure, **re-run all jobs** in the same workflow run while the `candidate` artifact is retained (14 days). The build restores those exact bytes. All four jobs must produce fresh evidence. A retry of failed jobs alone cannot reuse another attempt's proof. If the candidate is unavailable, stop and prepare a new version with new evidence.
@@ -86,9 +172,3 @@ For a local development check of v1 alone, run `e2e/kubernetes/verify local comp
 | Bob's session uses Alice's entire valid route for a different read (`v1-read-misrouting-control`) | 1 | 0 | 0 |
 
 The final row reproduces a known limitation of credential routing. The inbox attributes Bob's request to Alice even though the provider received no call. Passing this control means the verifier detected the error. The [protected release criteria](https://github.com/homelab-0/open-approval/issues/88#issuecomment-8170123948) require refusal with all three counts unchanged and no request or result disclosed.
-
-## Partial publication
-
-Inspect the failed run's build metadata, promotion summary and draft ID. Record the workflow URL and attempt, artifact digests, publicly visible tags and failing check in the [public verification ticket](https://github.com/homelab-0/open-approval/issues/72). Confirm the registry state independently using `oras resolve`. Treat the GitHub release as incomplete while any check is outstanding.
-
-Use **Re-run failed jobs** on that run while its original candidate is retained (14 days). This preserves the tested manifests. Retrying promotion accepts the same digest and refuses a different versioned artifact. The draft upload fills only missing assets and verifies them all. If an existing artifact differs or the candidate has expired, investigate and cut a fresh version as needed. Leave the failed release incomplete. Follow the [verification commands](../README.md#release-targets) for the final record.

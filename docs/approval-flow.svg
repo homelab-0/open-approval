@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 244" width="840" height="244" role="img" aria-labelledby="title description">
+  <title id="title">How Open Approval gates an MCP tool call</title>
+  <desc id="description">An agent sends a tool call to the MCP Gate. Open Approval checks Policy and collects any required Reviewer decisions. The Gate forwards the call to the MCP server only after authorization.</desc>
+  <defs>
+    <style>
+      .canvas { fill: #f8f9fd }
+      .grid { fill: #d9dded }
+      .node { fill: #fff; stroke: #d5d9e8 }
+      .core { fill: #f0eeff; stroke: #aca4f5 }
+      .icon, .arrow { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2 }
+      .icon { stroke: #6654ce }
+      .arrow { stroke: #7c71ce }
+      text { font: 600 19px system-ui, sans-serif; fill: #1d2538 }
+      .label { font-size: 15px; font-weight: 500; fill: #505974; text-anchor: middle }
+      @media (prefers-color-scheme: dark) {
+        .canvas { fill: #141722 }
+        .grid { fill: #303446 }
+        .node { fill: #1d2130; stroke: #393f53 }
+        .core { fill: #29254b; stroke: #6f62cf }
+        .icon { stroke: #b8abff }
+        .arrow { stroke: #a79bec }
+        text { fill: #f4f5ff }
+        .label { fill: #c6c9de }
+      }
+    </style>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle class="grid" cx="4" cy="4" r="0.8"/>
+    </pattern>
+    <g id="right" class="arrow"><path d="M0 0h94m-7-6 7 6-7 6"/></g>
+  </defs>
+  <rect class="canvas" width="840" height="244" rx="16"/>
+  <rect fill="url(#dots)" width="840" height="244" rx="16"/>
+
+  <!-- Tool traffic -->
+  <rect class="node" x="24" y="26" width="168" height="60" rx="12"/>
+  <g class="icon" transform="translate(55 43)">
+    <rect x="1" y="5" width="26" height="19" rx="6"/>
+    <path d="M14 5V0h-4M9 13v3m10-3v3M1 12h-3m29 0h3"/>
+  </g>
+  <text x="94" y="63">Agent</text>
+
+  <text class="label" x="249" y="47">Tool call</text>
+  <use href="#right" x="202" y="60"/>
+  <rect class="core" x="306" y="26" width="228" height="60" rx="12"/>
+  <g class="icon" transform="translate(351 42)">
+    <path d="M14 1 26 6v7c0 7-5 11-12 15C7 24 2 20 2 13V6Z"/>
+    <path d="m9 14 4 4 7-8"/>
+  </g>
+  <text x="390" y="63">MCP Gate</text>
+
+  <text class="label" x="591" y="47">If allowed</text>
+  <use href="#right" x="544" y="60"/>
+  <rect class="node" x="648" y="26" width="168" height="60" rx="12"/>
+  <g class="icon" transform="translate(661 43)">
+    <rect x="1" y="1" width="26" height="10" rx="3"/>
+    <rect x="1" y="16" width="26" height="10" rx="3"/>
+    <path d="M6 6h1M6 21h1"/>
+  </g>
+  <text x="700" y="63">MCP server</text>
+
+  <!-- A request and its authorization are separate from provider traffic. -->
+  <text class="label" x="361" y="127">Request</text>
+  <path class="arrow" d="M409 96v52m-6-7 6 7 6-7M431 148V96m-6 7 6-7 6 7"/>
+  <text class="label" x="500" y="127">Authorization</text>
+
+  <rect class="node" x="24" y="158" width="168" height="60" rx="12"/>
+  <g class="icon" transform="translate(55 174)">
+    <path d="M4 2h12l8 8v17H4ZM16 2v8h8M9 15h10M9 21h7"/>
+  </g>
+  <text x="94" y="195">Policy</text>
+
+  <text class="label" x="249" y="179">Rules</text>
+  <use href="#right" x="202" y="192"/>
+  <rect class="core" x="306" y="158" width="228" height="60" rx="12"/>
+  <g class="icon" transform="translate(322 174)">
+    <path d="M19 4a12 12 0 1 0 7 11M8 14l6 6L26 5" stroke-width="2.8"/>
+  </g>
+  <text x="361" y="195">Open Approval</text>
+
+  <text class="label" x="591" y="179">Decision</text>
+  <use href="#right" transform="translate(638 192) scale(-1 1)"/>
+  <rect class="node" x="648" y="158" width="168" height="60" rx="12"/>
+  <g class="icon" transform="translate(668 174)">
+    <circle cx="14" cy="8" r="6"/>
+    <path d="M3 26v-2c0-4 4-7 11-7s11 3 11 7v2"/>
+  </g>
+  <text x="707" y="195">Reviewer</text>
+</svg>

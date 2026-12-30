@@ -43,13 +43,13 @@ kubectl -n approvals get deployments,services
 
 The release above creates `oa-approval-inbox:8080` and `oa-approval-api:8081`. Expose only the inbox through your HTTPS entry point. `ingress.enabled` supports an existing `ingress.tlsSecret` and optional `ingress.className`. Alternatively enable `httpRoute.enabled` and set `httpRoute.gatewayName` to an existing Gateway in the namespace. The default URLs use reserved placeholders and cannot complete a login.
 
-For a published release, follow the [verification instructions](../../README.md#release-targets) for `oci://ghcr.io/homelab-0/charts/open-approval`. Use the verified package as `$package` and replace `--set image.pullPolicy=Never` with `--set-string image.digest="$digest"`, where `$digest` is the verified image index digest including `sha256:`. All workloads use the same image. See the [release pipeline](../../docs/releases.md) for publication prerequisites.
+For a published release, follow the [verification instructions](../../docs/releases.md#verify-release-artifacts) for `oci://ghcr.io/homelab-0/charts/open-approval`. Use the verified package as `$package` and replace `--set image.pullPolicy=Never` with `--set-string image.digest="$image_digest"` from the verification step. All workloads use the same image. See the [release pipeline](../../docs/releases.md) for publication prerequisites.
 
 ## Test protected listeners
 
 Use an isolated Kubernetes namespace, a CNI that enforces NetworkPolicy and an existing SPIRE installation with the `csi.spiffe.io` driver. Provision the three [workload identities](../../docs/workload-identity.md#prepare-the-three-identities) before waiting for the protected Gate. Pin `image.digest` to the verified artifact. The requesting container image must also match the digest SPIRE attests on the target platform.
 
-For release `approval` in namespace `approvals`, add the following to your values and pass the digest with `--set-string image.digest="$digest"`.
+For release `approval` in namespace `approvals`, add the following to your values and pass the digest with `--set-string image.digest="$image_digest"`.
 
 ```yaml
 networkPolicy:
