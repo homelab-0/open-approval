@@ -15,7 +15,7 @@ Install a verified release without cloning the repository. A shared chat platfor
 
 ## Obtain the release
 
-Use Bash 4 or newer on Linux with Helm, kubectl, jq, OpenSSL and the [release verification tools](../README.md#release-targets). Select the target cluster explicitly and work in a new private directory. Disable shell tracing. Follow the linked commands in the same shell to verify the image, chart and operator binary. Keep the resulting `package`, `image_digest` and `binary` variables. Use an empty node cache and anonymous registry access when rehearsing a public installation.
+Use Bash 4 or newer on Linux with Helm, kubectl, jq, OpenSSL and the [release verification tools](releases.md#verify-release-artifacts). Select the target cluster explicitly and work in a new private directory. Disable shell tracing. Follow the linked commands in the same shell to verify the image, chart and operator binary. Keep the resulting `package`, `image_digest` and `binary` variables. Use an empty node cache and anonymous registry access when rehearsing a public installation.
 
 ```bash
 set -euo pipefail

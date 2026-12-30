@@ -1,123 +1,125 @@
+<h1 align="center">
+  <img src="docs/brand/mark.svg" width="56" height="56" alt=""><br>
+  Open Approval
+</h1>
+
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lockup-dark.svg">
-    <img src="docs/brand/lockup-light.svg" alt="open-approval" width="360">
-  </picture>
+  <strong>Review AI tool calls before they run.</strong>
 </p>
 
-# open-approval
+<p align="center">
+  <a href="https://github.com/homelab-0/open-approval/releases/latest"><img src="https://img.shields.io/github/v/release/homelab-0/open-approval?label=release&amp;color=6956cf" alt="Latest release"></a>
+  <a href="https://github.com/homelab-0/open-approval/actions/workflows/ci.yml"><img src="https://github.com/homelab-0/open-approval/actions/workflows/ci.yml/badge.svg?branch=main" alt="Continuous integration on main"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/homelab-0/open-approval?color=596e7d" alt="Apache License 2.0"></a>
+</p>
 
-the AI approval system you have been looking for
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#connect-an-agent">Integrations</a> ·
+  <a href="#deploy-on-kubernetes">Deploy</a> ·
+  <a href="#contributing">Contribute</a>
+</p>
 
-## Try it
+Open Approval is a **self-hosted service** for deciding which tools AI agents can use and who can approve each call. Let an assistant look up contacts for an hour and require a fresh approval for every edit. Review requests in the web inbox or through a [linked Discord account](demo/README.md#discord).
+
+![An agent calls the MCP Gate. The Gate checks with Open Approval, which applies Policy and collects any required reviews. Only an authorized call reaches the MCP server.](docs/approval-flow.svg)
+
+<a id="try-it"></a>
+
+## Quick start
+
+Approve one edit in a local demo CRM. You need Git, Docker Engine 26+ and Docker Compose v2+. The demo includes a sign-in provider and a scripted agent that runs without a model API key.
 
 ```sh
-docker compose -f demo/compose.yaml up --build
+git clone https://github.com/homelab-0/open-approval.git &&
+  cd open-approval/demo &&
+  docker compose up -d --build
 ```
 
-This runs the whole loop on your laptop: an agent calls a fake CRM through the MCP Gate, and you approve or deny the call in the inbox. [demo/README.md](demo/README.md) walks through the three scenes.
+Sign in to the [local inbox](http://localhost:8080) as `alice@example.com` with password `demo`. Ask Alice’s assistant to update Dana’s email.
+
+```sh
+docker compose run --rm agent \
+  alice-assistant contacts.update '{
+    "id": "c-1",
+    "email": "dana.whitfield@example.com"
+  }'
+```
+
+1. Refresh the inbox and open `fakecrm.contacts.update`. Check the assistant, contact ID and new address.
+2. Keep **Just this call** selected and click **Approve**. The agent waits 20 seconds. If it printed a request link, rerun the command after approval.
+3. Confirm one update in the [CRM change log](http://localhost:8001). Repeat the command to see a new request. Choose **Deny** and the log stays unchanged.
+
+Run `docker compose down` in the same directory to stop. The [demo guide](demo/README.md) covers time-limited access, a second assistant and how to reset the demo.
+
+## How it works
+
+The **MCP Gate** sits between your agent and a Model Context Protocol (MCP) server. A backend that controls tool execution can also call the [v1 Integration API](api/openapi.yaml) directly.
+
+1. **Request.** Each agent backend has a registered identity called a **Runtime**. Open Approval checks its request against your [Policy](docs/adr/0002-declarative-most-restrictive-policy.md). If no rule matches, the request is denied.
+2. **Review.** Policy determines who can review the action and how many approvals it needs. Reviewers see which Runtime asked and whom it represents.
+3. **Execute.** Approval creates a **Grant** for one exact call (including its arguments) or for repeated use over a limited time. Before forwarding a call, the Gate checks that the Grant and current Policy allow it.
+
+In **Activity**, follow the [Audit Trail](docs/identity-evidence.md#trace-the-result) to see who approved a write and what the Gate reported after execution.
+
+> [!IMPORTANT]
+> An agent with a direct path to the same tool can bypass review. [Restrict the protected server and its credentials to the Gate](docs/deployment.md#protect-the-trust-boundaries).
+
+## Connect an agent
+
+The demo uses one token per Runtime. To verify the calling workload, configure [SPIFFE mutual TLS](docs/workload-identity.md) between the agent and the Gate, and between the Gate and the [protected v2 API](api/protected-v2.md).
+
+| Use case | How Open Approval identifies the requester |
+| --- | --- |
+| [Existing MCP client](demo/README.md#point-a-real-mcp-client-at-the-gate) | The Gate maps a token to a [registered Runtime](docs/runtime-registration.md). A token alone cannot verify the workload or chat session. |
+| [Dedicated personal agent](docs/protected-operations.md#pair-a-personal-runtime) | An administrator assigns a verified workload to a person, who accepts the scope and duration in **Agents**. |
+| [Unattended automation](docs/protected-operations.md#configure-the-service) | A registered workload runs without a user assignment. Policy names its Reviewers. |
+| [Shared Open Connector](docs/shared-gateway.md) | The Runtime independently confirms the exact call. A [Session Authority](docs/interactive-sessions.md) verifies the originating chat session. |
+
+**Personal consent allows an agent to request access.** Each action still follows the review rules. You can [narrow access, withdraw consent or revoke a Grant](docs/identity-evidence.md#choose-what-to-stop).
 
 ## Deploy on Kubernetes
 
-[Deploy Open Approval and the MCP Gate](docs/deployment.md) covers a clean Helm installation, OIDC enrollment, shared chat routing and how to verify who can approve each request. The inbox reads your display name from your sign-in provider. [Use Authentik or Entra ID for Admin and Reviewer roles](docs/deployment.md#use-identity-provider-roles) while keeping enrollment and action rules in Policy. Use a [completed release](https://github.com/homelab-0/open-approval/releases/latest) for installation.
+Start with a [published release](https://github.com/homelab-0/open-approval/releases/latest), PostgreSQL 15+ and an OpenID Connect (OIDC) provider.
 
-Run the [dedicated Runtime proof with real SPIRE](docs/dedicated-proof.md) in disposable Kubernetes or [test native SPIFFE authentication](docs/workload-identity.md) locally. The optional [v2 operations](docs/protected-operations.md) support dedicated automation and [personal Runtimes with explicit consent](docs/protected-operations.md#pair-a-personal-runtime). Both still require action review. For interactive work, [verify each chat session](docs/interactive-sessions.md) and [confirm the originating Runtime through a shared Open Connector](docs/shared-gateway.md). Both paths are opt-in. Before enabling protected routes, review the [v0.2.0 upgrade and recovery steps](docs/upgrade-recovery.md) and [verify the signed release](docs/releases.md#verify-a-signed-report).
+1. [Verify the image, chart and operator binary](docs/releases.md#verify-release-artifacts). Pin the verified image digest.
+2. [Install with Helm](docs/deployment.md) and configure the [chart values](charts/open-approval/README.md#values). Your OIDC profile supplies your display name in the inbox. You can map Admin and Reviewer roles from [Authentik or Microsoft Entra ID](docs/deployment.md#use-identity-provider-roles). Policy controls enrollment and review rules.
+3. [Verify the deployed route](docs/deployment.md#verify-the-deployed-route) with separate identities before routing real calls.
 
-[Check identity evidence and withdraw access](docs/identity-evidence.md) in the Inbox, Agents and Activity pages.
+**Before upgrading**, read [upgrade and recovery](docs/upgrade-recovery.md). Once you register a protected Integration, it requires API v2 and workload identity even after a Helm rollback. If you’re changing sign-in providers, follow [Identity Recovery](docs/identity-recovery.md).
 
-[Rehearse upgrades and Helm rollback](docs/upgrade-recovery.md) before activating protected Integrations.
+<a id="release-targets"></a>
 
-## Build a local image and Helm chart
+## Releases
 
-With Docker Buildx and Helm installed, run `scripts/build-local.sh`. It loads a development image into Docker and writes a matching chart package under `dist/`. Nothing is pushed. See the [chart guide](charts/open-approval/README.md) for the database, Policy, OIDC and optional MCP Gate setup.
+| Artifact | Location |
+| --- | --- |
+| Service and MCP Gate · Linux amd64 and arm64 | `ghcr.io/homelab-0/open-approval` |
+| OCI Helm chart | `oci://ghcr.io/homelab-0/charts/open-approval` |
+| Linux and macOS binaries · amd64 and arm64 | [Downloads, checksums and signatures](https://github.com/homelab-0/open-approval/releases/latest) |
 
-[Register Runtimes and upgrade existing installations](docs/runtime-registration.md) before enabling traffic. The service requires a verified credential ID on each Invocation. Read [Identity Recovery](docs/identity-recovery.md) for existing membership adoption, operator authorization and safe retries.
+The [release workflow](docs/releases.md#publication-gates) tests both the candidate and the signed public artifacts in fresh Kubernetes clusters on native amd64 and arm64. [Download the latest report](https://github.com/homelab-0/open-approval/releases/latest/download/acceptance.json) or [verify its signature and repeat the tests](docs/releases.md#verify-a-signed-report), including [SPIRE workload identity](docs/dedicated-proof.md), shared sessions and Helm rollback.
 
-<a id="releases"></a>
+<a id="development"></a>
 
-## Release targets
+## Contributing
 
-The [release pipeline](docs/releases.md) prepares the following artifacts for a `vX.Y.Z` tag. Local builds are unsigned. Publication requires the Kubernetes acceptance suite.
+[Open an issue](https://github.com/homelab-0/open-approval/issues) to describe a use case or report a bug. Use synthetic data for reproduction steps. Pull requests with a regression test make fixes easier to review.
 
-- the image `ghcr.io/homelab-0/open-approval`, tagged `X.Y.Z` and `X.Y`, for linux/amd64 and linux/arm64. It runs the service (`serve`) and the MCP Gate (`gate`).
-- the matching Helm chart `oci://ghcr.io/homelab-0/charts/open-approval`, version `X.Y.Z`.
-- raw linux and darwin binaries for amd64 and arm64, with `checksums.txt`, on the [GitHub release](https://github.com/homelab-0/open-approval/releases).
-- `acceptance.json` with the per-case results and its Cosign bundle `acceptance.json.sigstore.json`.
-
-Each push to `main` targets an edge image tagged `sha-<short commit>`. The workflow avoids the `latest` tag. Version releases require the Kubernetes suite on native Linux amd64 and arm64 twice, first against the candidate and then against the signed artifacts in fresh clusters. [Verify the signed acceptance report and repeat the checks](docs/releases.md#verify-a-signed-report).
-
-After publication, use Bash on Linux with ORAS, Cosign, GitHub CLI, jq, Helm and GNU coreutils. Start in a new private directory. Use a GitHub CLI login that can read the attestations. Keep registry credentials separate. Copy the full tag commit and both OCI digests from the trusted release workflow run, including the `sha256:` prefixes on the digests. Stop on any error or missing evidence. The example uses v0.1.0.
-
-```bash
-set -euo pipefail
-umask 077
-version=0.1.0
-repo=homelab-0/open-approval
-workflow=$repo/.github/workflows/release.yml
-ref=refs/tags/v$version
-image=ghcr.io/$repo
-chart=ghcr.io/homelab-0/charts/open-approval
-read -rp 'Release commit SHA > ' commit
-read -rp 'Image index digest > ' image_digest
-read -rp 'Chart manifest digest > ' chart_digest
-[[ $commit =~ ^[0-9a-f]{40}$ ]]
-[[ $image_digest =~ ^sha256:[0-9a-f]{64}$ && $chart_digest =~ ^sha256:[0-9a-f]{64}$ ]]
-test "$(oras resolve "$image:$version")" = "$image_digest"
-test "$(oras resolve "$chart:$version")" = "$chart_digest"
-signer=(--certificate-oidc-issuer https://token.actions.githubusercontent.com
-        --certificate-identity "https://github.com/$workflow@$ref")
-provenance=(--repo "$repo" --signer-workflow "$workflow" --source-ref "$ref" --source-digest "$commit")
-for artifact in "$image@$image_digest" "$chart@$chart_digest"; do
-  cosign verify "$artifact" "${signer[@]}"
-  gh attestation verify "oci://$artifact" "${provenance[@]}"
-done
-```
-
-Verify the two signed platform manifests and the SPDX attestations. Check the downloaded chart bytes against the signed manifest's content layer. Keep the verified package for installation.
-
-```bash
-oras manifest fetch "$image@$image_digest" > index.json
-for arch in amd64 arm64; do
-  platform=$(jq -er --arg arch "$arch" '
-    [.manifests[] | select(.platform.os=="linux" and .platform.architecture==$arch)]
-    | select(length==1) | .[0].digest' index.json)
-  cosign verify "$image@$platform" "${signer[@]}"
-  gh attestation verify "oci://$image@$platform" "${provenance[@]}" \
-    --predicate-type https://spdx.dev/Document/v2.3
-done
-package="open-approval-$version.tgz"
-helm pull "oci://$chart" --version "$version"
-layer=$(oras manifest fetch "$chart@$chart_digest" | jq -er '
-  [.layers[] | select(.mediaType=="application/vnd.cncf.helm.chart.content.v1.tar+gzip")]
-  | select(length==1) | .[0].digest')
-test "sha256:$(sha256sum "$package" | cut -d' ' -f1)" = "$layer"
-helm show chart "$package"
-```
-
-Confirm both `version` and `appVersion` match the image version. Download the operator binary for your machine. Change the suffix to `linux_arm64` for ARM Linux. Verify the signature on the checksum list, the selected file's checksum and its provenance before executing it.
-
-```bash
-binary=open-approval_${version}_linux_amd64
-gh release download "v$version" --repo "$repo" --pattern "$binary" --pattern 'checksums.txt*'
-cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json "${signer[@]}"
-expected=$(awk -v file="$binary" '$2==file {print $1}' checksums.txt)
-test "$(sha256sum "$binary" | cut -d' ' -f1)" = "$expected"
-gh attestation verify "$binary" "${provenance[@]}"
-```
-
-Continue with [database and cluster setup](docs/deployment.md#obtain-the-release). Edge images use the signing ref `refs/heads/main` and the corresponding push commit. They have no matching published chart.
-
-## Development
-
-You need Go (see `go.mod`) and Docker: the tests start Postgres in a container and fail, rather than skip, without it.
+Use the Go version in [`go.mod`](go.mod) and a running Docker daemon. The tests use PostgreSQL containers. Stop the demo to free its ports, then run both suites from the repository root.
 
 ```sh
-go test -race ./...                 # unit and in-process acceptance tests
-go test -tags e2e -count=1 ./e2e/   # the end-to-end suite, on the Compose demo
-go generate ./...                   # regenerate API types (oapi-codegen) and queries (sqlc)
-go run ./cmd/open-approval token generate
+go test -race ./...
+go test -race -tags e2e -count=1 \
+  -timeout 20m ./e2e/
 ```
 
-The end-to-end suite builds and runs the Compose demo, so it can't run while the demo, or another run of the suite, does on the same Docker. `-count=1` keeps Go from reporting a cached pass without starting the stack. [docs/acceptance.md](docs/acceptance.md) maps each item of the MVP acceptance brief to the tests that prove it.
+Run `go generate ./...` after changing the OpenAPI contract or SQL queries. See the [acceptance tests](docs/acceptance.md) and [architecture decisions](docs/adr/) for background.
 
-The Integration API's contract is [`api/openapi.yaml`](api/openapi.yaml).
+### Build a local image and Helm chart
+
+With Docker Buildx and Helm installed, run [`scripts/build-local.sh`](scripts/build-local.sh). It loads the development image into Docker and writes a matching unsigned chart package to `dist/`. Nothing is published.
+
+## License
+
+Open Approval is licensed under the [Apache License 2.0](LICENSE).
