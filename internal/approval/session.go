@@ -22,6 +22,10 @@ import (
 	sa "github.com/homelab-0/open-approval/sessionauthority"
 )
 
+// Keep transport failures distinct from an explicit refusal. The protected
+// API maps this error to 503 without exposing the peer or its response.
+var errSessionUnavailable = errors.New("session authority unavailable")
+
 // SessionAuthority is an outbound-only peer. Its SVID is never accepted on
 // the Gate listener. A fresh nonce binds every answer to a direct lookup.
 type SessionAuthority struct {
@@ -61,12 +65,15 @@ func (s *SessionAuthority) lookup(ctx context.Context, b *policy.InteractiveBind
 	req.Header.Set("Content-Type", "application/json")
 	res, err := s.transport.RoundTrip(req)
 	if err != nil {
-		return a, ErrNotPermitted
+		return a, errSessionUnavailable
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, 8193))
+	if err != nil || res.StatusCode >= http.StatusInternalServerError {
+		return a, errSessionUnavailable
+	}
 	now := time.Now()
-	if err != nil || len(body) > 8192 || res.StatusCode != http.StatusOK || !s.verifier.VerifyServer(res.TLS, s.id) ||
+	if len(body) > 8192 || res.StatusCode != http.StatusOK || !s.verifier.VerifyServer(res.TLS, s.id) ||
 		protected.Decode(body, &a) != nil || a.SessionQuery != q || a.Issuer != b.Issuer || a.Subject != b.Subject || a.ClientID != b.ClientID ||
 		a.Verified.After(now) || !now.Before(a.Expires) || a.Expires.Sub(a.Verified) > protected.ProofLifetime {
 		return protected.SessionAnswer{}, ErrNotPermitted
@@ -80,10 +87,13 @@ func (s *Service) liveSession(ctx context.Context, p *protectedAttempt, op strin
 		return nil
 	}
 	answer, err := s.opts.Sessions.lookup(ctx, p.rt.Workload.Interactive, *e.Session, e.Attempt)
-	if err == nil && answer.State == "ended" {
+	if err != nil {
+		return err
+	}
+	if answer.State == "ended" {
 		return &endedSession{p.integ.Tenant, p.rt, *e.Session}
 	}
-	if err != nil || answer.State != "active" {
+	if answer.State != "active" {
 		return ErrNotPermitted
 	}
 	expected := sa.Intent{Tenant: p.integ.Tenant.Slug, Integration: p.integ.ID, Gate: p.integ.GateID, Audience: e.Audience,

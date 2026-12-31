@@ -70,6 +70,7 @@ func TestInteractiveConsent(t *testing.T) {
 // The chat application and inbox have separate OIDC clients on one issuer.
 type chatLab struct {
 	endpoint    string
+	authority   *http.Server
 	issuerClock *clock.Fake
 	oa          *oatest.Instance
 	gate        *http.Client
@@ -118,6 +119,7 @@ func newChatLab(t *testing.T, change func(string) string, opts ...oatest.Option)
 	}
 	l.endpoint = "https://" + ln.Addr().String()
 	server := &http.Server{Handler: h, ReadHeaderTimeout: time.Second}
+	l.authority = server
 	go func() { _ = server.Serve(tls.NewListener(ln, h.ServerTLS())) }()
 	t.Cleanup(func() { _ = server.Close() })
 	policy := interactivePolicy(issuer.URL)
@@ -429,6 +431,22 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 	post("result", result, 403)
 	l.end(a, false)
 	post("authorizations", l.attempt(a, "spend"), 403)
+}
+
+func TestInteractiveResultAuthorityUnreachable(t *testing.T) {
+	l := newChatLab(t, nil)
+	a := l.login(t, "chat-alice")
+	post := func(op string, b map[string]any, want int) map[string]any {
+		return protectedPost(t, l.gate, l.oa, op, b, want)
+	}
+	id := post("authorizations", l.attempt(a, "ask"), 200)["request_id"].(string)
+	l.approve(t, id)
+	auth := post("authorizations", l.attempt(a, "spend"), 200)["authorization_id"].(string)
+	post("dispatch", l.operation(a, "spend", "dispatch", auth), 200)
+	if err := l.authority.Close(); err != nil {
+		t.Fatal(err)
+	}
+	post("result", l.operation(a, "spend", "result", auth), http.StatusServiceUnavailable)
 }
 
 func TestInteractiveIdleTermination(t *testing.T) {

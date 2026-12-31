@@ -111,7 +111,7 @@ const (
 )
 
 type protectedPeers struct {
-	service, gate workload.Verifier
+	service, gate *workload.SPIFFE
 	caller        *http.Client
 }
 
@@ -333,6 +333,59 @@ func TestProtectedLostReply(t *testing.T) {
 			}
 			if !strings.Contains(logs.String(), `"route":"`+tc.op+`"`) || !strings.Contains(logs.String(), `"reason":"transport"`) {
 				t.Fatalf("missing lost reply diagnostic: %s", logs.String())
+			}
+		})
+	}
+}
+
+func TestProtectedFinalVerification(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		loss   string
+		status int
+		checks int32
+		answer string
+	}{
+		{"lost before result", "provider", 200, 0, "result_unavailable"},
+		{"lost during result", "result", 503, 1, "result_unavailable"},
+		{"lost before release", "result", 200, 1, "result_unavailable"},
+		{"service unavailable", "", 503, 1, "result_unavailable"},
+		{"service refusal", "", 403, 1, "not_permitted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lab := newProtectedPeers(t)
+			var checks atomic.Int32
+			due := time.Now().Add(time.Minute)
+			reply := protected.Reply{AuthorizationID: uuid.New(), OutcomeDueBy: &due}
+			origin := protectedServer(t, lab.service, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v2/outcomes":
+					w.WriteHeader(http.StatusNoContent)
+					return
+				case "/v2/result":
+					checks.Add(1)
+					if tc.loss == "result" {
+						lab.gate.Close()
+					}
+					if tc.status != 200 {
+						w.WriteHeader(tc.status)
+						return
+					}
+				}
+				_ = json.NewEncoder(w).Encode(reply)
+			}))
+			p, err := gate.NewProtected(lab.gate, origin, serviceID, gate.ProtectedOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(p.Close)
+			out := lab.invoke(t, p, func(step string) {
+				if step == "outcomes" && tc.loss == "provider" {
+					lab.gate.Close()
+				}
+			}, 1)
+			if checks.Load() != tc.checks || !strings.Contains(out, tc.answer) || strings.Contains(out, "private-answer") {
+				t.Fatalf("result checks %d, reply %s", checks.Load(), out)
 			}
 		})
 	}
