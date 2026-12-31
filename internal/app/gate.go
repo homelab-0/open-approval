@@ -40,7 +40,7 @@ func runGate(ctx context.Context, getenv func(string) string, stderr io.Writer) 
 			return 1
 		}
 		defer identity.Close()
-		protected, err := gate.NewProtected(identity, w.ServiceURL, w.ServiceID)
+		protected, err := gate.NewProtected(identity, w.ServiceURL, w.ServiceID, gate.ProtectedOptions{Logger: log})
 		if err != nil {
 			fmt.Fprintln(stderr, "open-approval: invalid SPIFFE service identity")
 			return 1

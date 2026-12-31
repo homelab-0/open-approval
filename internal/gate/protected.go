@@ -3,12 +3,17 @@ package gate
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +27,7 @@ import (
 // and downstream configuration. Without it only identity health is available.
 type Protected struct {
 	http.Handler
+	log        *slog.Logger
 	verifier   workload.Verifier
 	transport  *http.Transport
 	healthURL  string
@@ -33,16 +39,26 @@ type Protected struct {
 	provider   *http.Client
 }
 
-func NewProtected(v workload.Verifier, origin, serviceID string) (*Protected, error) {
+type ProtectedOptions struct {
+	Logger *slog.Logger
+	// DialDNS selects a resolver endpoint. Nil uses the system configuration.
+	DialDNS func(context.Context, string, string) (net.Conn, error)
+}
+
+func NewProtected(v workload.Verifier, origin, serviceID string, opts ProtectedOptions) (*Protected, error) {
 	cfg, err := v.ClientTLS(serviceID)
 	if err != nil {
 		return nil, err
 	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
 	p := &Protected{
+		log:      opts.Logger,
 		verifier: v, serviceURL: origin, audience: serviceID, healthURL: origin + "/healthz",
 		// Pin the service on a fresh connection for every request.
 		// RoundTrip sends no caller headers, follows no redirect, and uses no proxy.
-		transport: &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true},
+		transport: &http.Transport{DialContext: workload.PeerDialer(opts.DialDNS), TLSClientConfig: cfg, DisableKeepAlives: true},
 	}
 	p.Handler = workload.Require(v, p.serve)
 	return p, nil
@@ -50,20 +66,69 @@ func NewProtected(v workload.Verifier, origin, serviceID string) (*Protected, er
 
 func (p *Protected) IdentityReady(ctx context.Context) bool {
 	if !p.verifier.Ready() {
+		p.failed("healthz", "identity")
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.healthURL, nil)
 	if err != nil || req.URL.Scheme != "https" || req.URL.User != nil {
+		p.failed("healthz", "request")
 		return false
 	}
-	resp, err := p.transport.RoundTrip(req)
+	resp, err := p.exchange(req, "healthz")
 	if err != nil {
 		return false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusNoContent && p.verifier.VerifyServer(resp.TLS, p.audience)
+	if !p.verifier.VerifyServer(resp.TLS, p.audience) {
+		p.failed("healthz", "identity")
+		return false
+	}
+	return resp.StatusCode == http.StatusNoContent
+}
+
+// Only fixed operation names and failure classes belong in diagnostics.
+// Even a transport error can contain a host, identity or request data.
+func (p *Protected) failed(op, reason string) {
+	p.log.Warn("protected service call failed", "route", op, "reason", reason)
+}
+
+func (p *Protected) exchange(req *http.Request, op string) (*http.Response, error) {
+	// SPIFFE verification can return arbitrary errors from a TLS callback.
+	// Observe the handshake directly instead of inspecting error strings.
+	var handshakeFailed atomic.Bool
+	trace := &httptrace.ClientTrace{TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+		handshakeFailed.Store(err != nil)
+	}}
+	res, err := p.transport.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	if err != nil {
+		var dns *net.DNSError
+		var timeout net.Error
+		switch {
+		case errors.As(err, &dns):
+			p.failed(op, "lookup")
+		case errors.Is(err, context.Canceled):
+			p.failed(op, "canceled")
+		case errors.As(err, &timeout) && timeout.Timeout():
+			p.failed(op, "timeout")
+		case handshakeFailed.Load():
+			p.failed(op, "tls")
+		case neverSent(err):
+			p.failed(op, "connect")
+		default:
+			p.failed(op, "transport")
+		}
+		return nil, err
+	}
+	want := http.StatusOK
+	if op == "healthz" || op == "ready" || op == "outcomes" {
+		want = http.StatusNoContent
+	}
+	if res.StatusCode != want {
+		p.log.Warn("protected service call failed", "route", op, "reason", "status", "status", res.StatusCode)
+	}
+	return res, nil
 }
 
 func (p *Protected) serve(w http.ResponseWriter, r *http.Request, peer workload.Peer) {
@@ -167,7 +232,7 @@ func (p *Protected) Close() {
 }
 
 func (p *Protected) Ready(ctx context.Context) bool {
-	if p.routes == nil || !p.verifier.Ready() {
+	if p.routes == nil {
 		return false
 	}
 	for _, b := range p.routes {
@@ -186,30 +251,43 @@ func (p *Protected) Ready(ctx context.Context) bool {
 // exchange verifies the actual service connection and rejects redirects.
 func (p *Protected) post(ctx context.Context, op string, body any) (protected.Reply, int) {
 	var out protected.Reply
+	if !p.verifier.Ready() {
+		p.failed(op, "identity")
+		return out, http.StatusServiceUnavailable
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
+		p.failed(op, "request")
 		return out, http.StatusServiceUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.serviceURL+"/v2/"+op, bytes.NewReader(raw))
 	if err != nil {
+		p.failed(op, "request")
 		return out, http.StatusServiceUnavailable
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := p.transport.RoundTrip(req)
+	res, err := p.exchange(req, op)
 	if err != nil {
 		return out, http.StatusServiceUnavailable
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 65537))
 	if err != nil || len(data) > 65536 {
+		if errors.Is(err, context.DeadlineExceeded) {
+			p.failed(op, "timeout")
+		} else {
+			p.failed(op, "response")
+		}
 		return out, http.StatusServiceUnavailable
 	}
 	if res.StatusCode == http.StatusOK && json.Unmarshal(data, &out) != nil {
+		p.failed(op, "response")
 		return protected.Reply{}, http.StatusServiceUnavailable
 	}
 	if !p.verifier.VerifyServer(res.TLS, p.audience) {
+		p.failed(op, "identity")
 		return protected.Reply{}, http.StatusServiceUnavailable
 	}
 	return out, res.StatusCode

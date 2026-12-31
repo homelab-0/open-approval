@@ -16,6 +16,10 @@ spec:
         app.kubernetes.io/component: gate
     spec:
       {{- include "oa.pod" . | nindent 6 }}
+      {{- with (default dict .Values.dnsConfig).gate }}
+      dnsConfig:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       serviceAccountName: {{ include "oa.role" (list . "gate") }}
       terminationGracePeriodSeconds: 70
       containers:

@@ -96,6 +96,24 @@ Only the protected Gate receives this Secret. It switches to `/readyz/workload` 
 
 To reach a different namespace, set `workload.servers[0].namespace` to its name, for example `records`, and use the matching Service address in `routes.yaml`. The Gate must match both the destination namespace and the pod labels in a single egress rule. **The provider operator owns ingress in that namespace.** Before activation, restrict the provider port to the protected Gate pods in the release namespace. Match `kubernetes.io/metadata.name: approvals` and the Gate's release and component labels in the same source peer. Verify access from the Gate and denial from other callers. The chart creates no ingress policy for that entry.
 
+## Configure pod DNS
+
+By default, all pods inherit cluster DNS settings. Set `dnsConfig.protectedGate`, `dnsConfig.gate` (compatibility) or `dnsConfig.service` independently. Each takes a Kubernetes `PodDNSConfig` with optional `options`, `searches` and `nameservers`. The migration Job keeps the defaults.
+
+For example, set a one-second resolver timeout on the protected Gate only. Quote option values, including numbers.
+
+```yaml
+dnsConfig:
+  protectedGate:
+    options:
+      - name: timeout
+        value: "1"
+```
+
+These options affect every lookup in that pod. The protected client also [bounds connection setup](../../docs/workload-identity.md#diagnose-protected-service-calls) without requiring a DNS override.
+
+Before a controller renders an older chart without DNS support, remove the entire top-level `dnsConfig` key from its values. The older schema rejects even an empty key. A direct `helm rollback` uses the saved revision's values. See [upgrade recovery](../../docs/upgrade-recovery.md).
+
 ## Optional features
 
 - **Compatibility Gate.** Set `gate.enabled=true`. Create the dedicated `gate.existingSecret` (default `open-approval-gate`) with `kubectl -n approvals create secret generic open-approval-gate --from-file=./gate/`. Include `gate.yaml` and the credential files it references by relative path. For the example release, point the Gate at `http://oa-approval-api:8081` on an isolated network with transport protection. Clients use `oa-approval-gate:8090`. Restart the Gate after updating its Secret. Assign each Runtime a dedicated token and restrict the provider to the Gate alone.
@@ -129,6 +147,9 @@ Use a unique name and labels that select only the intended provider pods. This r
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | discord.clientId | string | `""` | Enable Discord. Requires discord-client-secret and discord-bot-token in the service Secret. |
+| dnsConfig.gate | object | `{}` | Optional Kubernetes PodDNSConfig for the credential-based Gate. |
+| dnsConfig.protectedGate | object | `{}` | Optional Kubernetes PodDNSConfig for the protected Gate. Quote numeric option values. |
+| dnsConfig.service | object | `{}` | Optional Kubernetes PodDNSConfig for the service. The migration Job keeps cluster defaults. |
 | existingSecret | string | `"open-approval-service"` | Service Secret with database-url and oidc-client-secret. |
 | gate.enabled | bool | `false` | Deploy the credential-based compatibility Gate and its Service. |
 | gate.existingSecret | string | `"open-approval-gate"` | Separate Secret with gate.yaml and referenced credential files. |

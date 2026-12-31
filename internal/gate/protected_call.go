@@ -77,9 +77,15 @@ func (p *Protected) execute(w http.ResponseWriter, r *http.Request, b originRout
 		return p.current(r, b) && (proof == nil || proof.valid(p.verifier) && call.Evidence.Fresh(time.Now()))
 	}
 	present := func(op string) (protected.Reply, int) {
+		// After dispatch, losing local proof prevents a final observation.
+		// The provider may already have acted on the request.
+		unverified := http.StatusForbidden
+		if op == "result" {
+			unverified = http.StatusServiceUnavailable
+		}
 		peer, err := p.verifier.VerifyPeer(r.TLS)
 		if err != nil || peer.ID != b.Origin || !current() {
-			return protected.Reply{}, http.StatusForbidden
+			return protected.Reply{}, unverified
 		}
 		if proof == nil {
 			now := time.Now().UTC()
@@ -91,8 +97,11 @@ func (p *Protected) execute(w http.ResponseWriter, r *http.Request, b originRout
 				Verified: now, Expires: expires, Digest: protected.Hash(inv)}
 		}
 		reply, status := p.post(r.Context(), op, call)
+		if status == http.StatusForbidden {
+			return protected.Reply{}, status
+		}
 		if !current() || !call.Evidence.Fresh(time.Now()) {
-			return protected.Reply{}, http.StatusForbidden
+			return protected.Reply{}, unverified
 		}
 		return reply, status
 	}
@@ -146,7 +155,14 @@ func (p *Protected) execute(w http.ResponseWriter, r *http.Request, b originRout
 	}
 	// Buffer the entire answer, including event streams. No progress, headers
 	// or result bytes leave the Gate before fresh origin and service checks.
-	if result, status := present("result"); status != http.StatusOK || result.AuthorizationID != auth.AuthorizationID {
+	result, status := present("result")
+	if status >= http.StatusInternalServerError {
+		// Dispatch has already happened. A lost result check is neither a
+		// denial nor permission to release the buffered provider response.
+		writeRefusal(w, m.ID, resultUnavailable)
+		return
+	}
+	if status != http.StatusOK || result.AuthorizationID != auth.AuthorizationID {
 		writeRefusal(w, m.ID, notPermitted)
 		return
 	}

@@ -1,9 +1,6 @@
 package gate
 
-// The five answers an agent gets when a tool call isn't authorized, each
-// with a fixed message telling it what to do next.
-
-// refusal is a tool call the gate didn't let through.
+// A refusal withholds the tool result and tells the caller what to do next.
 type refusal struct {
 	code    string
 	message string
@@ -56,6 +53,11 @@ func outcomeUnsettled(settleURL string) refusal {
 var notPermitted = refusal{
 	code:    "not_permitted",
 	message: "This call is not allowed. Don't retry it.",
+}
+
+var resultUnavailable = refusal{
+	code:    "result_unavailable",
+	message: "This call may have run, but its result is unavailable. Don't retry it. Ask your user to check the provider.",
 }
 
 var approvalUnavailable = refusal{

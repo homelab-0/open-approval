@@ -22,7 +22,7 @@ import (
 
 // Drop one successful reply between the service and a Gate. The service
 // must commit before the connection closes. No production fault switches.
-func loseAuthorization(t *testing.T, l *sharedLab) (string, *atomic.Bool) {
+func loseReply(t *testing.T, l *sharedLab, path string) (string, *atomic.Bool) {
 	t.Helper()
 	socket := spiffetest.Start(t, l.ca.Issue(t, serviceIdentity, time.Now().Add(time.Hour)))
 	s, err := workload.NewSPIFFE(t.Context(), workload.Config{Socket: socket.Endpoint, ID: serviceIdentity, Peers: []string{gateIdentity}}, clock.Real{})
@@ -45,7 +45,7 @@ func loseAuthorization(t *testing.T, l *sharedLab) (string, *atomic.Bool) {
 			return
 		}
 		defer res.Body.Close()
-		if r.URL.Path == "/v2/authorizations" && res.StatusCode == http.StatusOK && lost.CompareAndSwap(false, true) {
+		if r.URL.Path == path && res.StatusCode == http.StatusOK && lost.CompareAndSwap(false, true) {
 			panic(http.ErrAbortHandler)
 		}
 		w.WriteHeader(res.StatusCode)
@@ -55,6 +55,42 @@ func loseAuthorization(t *testing.T, l *sharedLab) (string, *atomic.Bool) {
 	server.Start()
 	t.Cleanup(server.Close)
 	return "https://" + server.Listener.Addr().String(), &lost
+}
+
+func TestLostResultAfterDispatch(t *testing.T) {
+	l := newSharedLab(t)
+	s := l.login(t, "chat-alice")
+	ask := l.prepare(t, s, uuid.New())
+	out, err := ask.Confirm(t.Context(), l.runtime(t), l.challenge(t, string(ask.Arguments())))
+	id := regexp.MustCompile(`/requests/([0-9a-f-]{36})`).FindSubmatch(out)
+	if err != nil || len(id) != 2 {
+		t.Fatal("missing review", err)
+	}
+	l.approve(t, string(id[1]))
+
+	addr, lost := loseReply(t, l, "/v2/result")
+	fault := l.replica(t, addr)
+	key := uuid.New()
+	run := l.prepare(t, s, key)
+	out, err = run.Confirm(t.Context(), fault.runtime(t), fault.challenge(t, string(run.Arguments())))
+	if err != nil || !lost.Load() || l.calls.Load() != 1 {
+		t.Fatal("expected one execution and a lost result check", err)
+	}
+	body := string(out)
+	if strings.Contains(body, "private-answer") || strings.Contains(body, "/requests/") {
+		t.Fatal("protected data escaped without a result check")
+	}
+	if strings.Contains(body, "not_permitted") {
+		t.Fatal("provider ran once but the Gate replied not_permitted")
+	}
+	if !strings.Contains(body, "result_unavailable") || !strings.Contains(body, "may have run") || !strings.Contains(body, "Don't retry") {
+		t.Fatal("missing execution warning")
+	}
+	duplicate := l.prepare(t, s, key)
+	out, err = duplicate.Confirm(t.Context(), l.runtime(t), l.challenge(t, string(duplicate.Arguments())))
+	if err != nil || !strings.Contains(string(out), "not_permitted") || strings.Contains(string(out), "private-answer") || l.calls.Load() != 1 {
+		t.Fatal("expected replay to be refused without another execution or result", err)
+	}
 }
 
 func TestConcurrentSharedRecoveryAfterLostAuthorization(t *testing.T) {
@@ -69,7 +105,7 @@ func TestConcurrentSharedRecoveryAfterLostAuthorization(t *testing.T) {
 	}
 	l.approve(t, string(id[1]))
 
-	addr, lost := loseAuthorization(t, l)
+	addr, lost := loseReply(t, l, "/v2/authorizations")
 	fault := l.replica(t, addr)
 	key := uuid.New()
 	first := l.prepare(t, s, key)

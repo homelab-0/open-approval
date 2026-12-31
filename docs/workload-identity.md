@@ -73,6 +73,14 @@ The adapter watches the Workload API and reopens a quiet stream after 150 second
 
 For pooled HTTP/1.1 clients, a request in the last ten seconds of either certificate chain's lifetime signals `Connection: close`. The next call opens a new authenticated connection. If a connection is idle across expiry, the first expired request receives 403 and the connection closes. Renew both endpoints independently. Never replay an operation automatically on a refusal. A temporary loss of trust also blocks requests, but the connection can recover if trust returns while the original certificates are still valid.
 
+## Diagnose protected service calls
+
+Look for `protected service call failed` in the Gate log. The `route` field identifies the step (`healthz`, `ready`, `authorizations`, `dispatch`, `outcomes` or `result`). The `reason` field distinguishes DNS lookup (`lookup`), TCP connection (`connect`), TLS handshake (`tls`), identity checks (`identity`) and timeouts (`timeout`). A service response with an unexpected HTTP status includes the numeric `status`. The Gate omits raw errors, identities, credentials and payloads from these diagnostics.
+
+The Gate opens a fresh authenticated connection for each service call. On a DNS or TCP dial timeout, it can try once more with an independent resolver before sending any HTTP request. Identity probes still have two seconds and v2 calls five seconds per step. The service uses the same dial behavior when opening a connection to the Session Authority. Its two-second deadline and connection pooling are unchanged.
+
+For pod-wide resolver settings, see [Configure pod DNS](../charts/open-approval/README.md#configure-pod-dns). If the tool may already have run, follow the [result recovery guidance](protected-operations.md#follow-one-request).
+
 ## Repeat the checks
 
 The regular tests use a synthetic streaming Workload API on Unix sockets, real TLS and a disposable PostgreSQL database. Run them with Docker available.
