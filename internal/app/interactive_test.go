@@ -92,7 +92,7 @@ func (l *chatLab) lookup(_ context.Context, id, attempt uuid.UUID) (sa.Status, e
 	}
 	if l.remaining != nil {
 		if *l.remaining == 0 {
-			return sa.Status{}, errors.New("offline")
+			return sa.Status{}, errors.Join(sa.ErrUnavailable, errors.New("private storage detail"))
 		}
 		*l.remaining--
 	}
@@ -223,6 +223,9 @@ func TestInteractiveAdmission(t *testing.T) {
 	changed := l.attempt(alice, "original")
 	changed["key"] = "changed"
 	call(changed, 403)
+	unknown := l.attempt(alice, "unknown")
+	unknown["evidence"].(map[string]any)["session_id"] = uuid.NewString()
+	call(unknown, http.StatusForbidden)
 	mixed := l.attempt(alice, "mixed")
 	mixed["evidence"].(map[string]any)["session_id"] = bob.ID.String()
 	call(mixed, 403)
@@ -379,7 +382,7 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 		return protectedPost(t, l.gate, l.oa, op, b, want)
 	}
 	l.availableFor(1) // before admission succeeds, before commit fails
-	post("authorizations", l.attempt(a, "ask"), 403)
+	post("authorizations", l.attempt(a, "ask"), 503)
 	if len(eventsOfType(l.oa.AuditEvents(), "approval_request.created")) != 0 {
 		t.Fatal("admission was not rolled back")
 	}
@@ -388,7 +391,7 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 	l.availableFor(2)
 	wait := l.operation(a, "wait", "status", id)
 	wait["wait_seconds"] = 1
-	post("status", wait, 403)
+	post("status", wait, 503)
 	decide(t, l.oa, "sam-subject", &gen.ApprovalRequestRef{Id: uuid.MustParse(id)}, "approve")
 	if len(eventsOfType(l.oa.AuditEvents(), "grant.issued")) != 0 {
 		t.Fatal("offline authority allowed a Decision")
@@ -405,7 +408,7 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 	l.mu.Unlock()
 	post("authorizations", expired, 403)
 	l.availableFor(1)
-	post("authorizations", l.attempt(a, "spend"), 403)
+	post("authorizations", l.attempt(a, "spend"), 503)
 	if len(eventsOfType(l.oa.AuditEvents(), "grant.consumed")) != 0 {
 		t.Fatal("verification failure spent a Grant")
 	}
@@ -417,7 +420,7 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 			b = l.operation(a, "spend", op, auth)
 		}
 		l.availableFor(1)
-		post(op, b, 403)
+		post(op, b, 503)
 		l.availableFor(-1)
 		if post(op, b, 200)["authorization_id"] != auth {
 			t.Fatal("lost authorization after recovery")

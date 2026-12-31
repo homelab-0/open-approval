@@ -83,9 +83,13 @@ In the trusted backend, use the [sessionauthority package](../sessionauthority/a
 1. Verify login state, exchange the OIDC authorization code with PKCE and call `VerifyLogin` with the configured issuer's verifier for the chat client and the original nonce. Keep the resulting Session in authenticated server-side storage. Each login gets a fresh correlation ID unrelated to its browser cookie.
 2. Before selecting tool credentials, call `Session.Bind` with the independently established intent. Store the returned Attempt immutably under that Session. Derive the Person from login state and the Runtime from the trusted assignment. Include the intended Gate, service audience, assignment, scope, exact call digest, operation, key and target IDs. Never resolve the current session from a reference returned by a selector.
 3. Supply `New` with the local Workload API socket, the backend's SPIFFE ID, the exact Open Approval service ID and a `Lookup` callback. Serve its handler on a dedicated TLS listener using `ServerTLS()`. Every replica must see the same authoritative state. Read both records on every call. A zero Attempt ID requests login status only.
-4. Retain a termination record with the original verified identity after logout or revocation. Return `Ended` for confirmed termination, including revocation, and an error for unavailable state. An expired Session also ends access. Issue fresh Attempts only within the same active Session. Never extend a consent deadline or reuse a Session ID for a new login.
+4. Retain a termination record with the original verified identity after logout or revocation. Return `Ended` for confirmed termination, including revocation. An expired Session also ends access. Issue fresh Attempts only within the same active Session. Never extend a consent deadline or reuse a Session ID for a new login.
 
 ## Failure and recovery
+
+If the backend cannot reach its session store, return or wrap `sessionauthority.ErrUnavailable` from `Lookup`. The authority returns HTTP 503 to the verified service. Unknown records, invalid proofs and other lookup errors still return 403. Existing adapters need to opt in to the outage signal.
+
+If the store becomes unavailable after dispatch, the Gate withholds the result and returns `result_unavailable`. The provider may have acted. Do not retry. Check the provider's records and, for writes, the Outcome.
 
 The service checks the authority on admission, every wait observation, before commit, on Grant use, replay, dispatch and result delivery. Decisions also require a live originating login. The recorded approvers must still satisfy current Reviewer requirements for use and recovery. Signing out of the inbox alone leaves the chat login intact.
 
