@@ -29,6 +29,10 @@ spec:
         app.kubernetes.io/component: service
     spec:
       {{- include "oa.pod" . | nindent 6 }}
+      {{- with (default dict .Values.dnsConfig).service }}
+      dnsConfig:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       serviceAccountName: {{ include "oa.role" (list . "service") }}
       terminationGracePeriodSeconds: 70
       containers:

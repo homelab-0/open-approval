@@ -36,6 +36,14 @@ policy:
   # -- Tenant Policy YAML stored in the release and a ConfigMap. Keep credentials out.
   inline: ""
 
+dnsConfig:
+  # -- Optional Kubernetes PodDNSConfig for the service. The migration Job keeps cluster defaults.
+  service: {}
+  # -- Optional Kubernetes PodDNSConfig for the credential-based Gate.
+  gate: {}
+  # -- Optional Kubernetes PodDNSConfig for the protected Gate. Quote numeric option values.
+  protectedGate: {}
+
 gate:
   # -- Deploy the credential-based compatibility Gate and its Service.
   enabled: false

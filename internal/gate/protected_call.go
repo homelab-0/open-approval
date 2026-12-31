@@ -146,7 +146,14 @@ func (p *Protected) execute(w http.ResponseWriter, r *http.Request, b originRout
 	}
 	// Buffer the entire answer, including event streams. No progress, headers
 	// or result bytes leave the Gate before fresh origin and service checks.
-	if result, status := present("result"); status != http.StatusOK || result.AuthorizationID != auth.AuthorizationID {
+	result, status := present("result")
+	if status >= http.StatusInternalServerError {
+		// Dispatch has already happened. A lost result check is neither a
+		// denial nor permission to release the buffered provider response.
+		writeRefusal(w, m.ID, resultUnavailable)
+		return
+	}
+	if status != http.StatusOK || result.AuthorizationID != auth.AuthorizationID {
 		writeRefusal(w, m.ID, notPermitted)
 		return
 	}

@@ -51,6 +51,8 @@ helm template check "$chart" --set httpRoute.enabled=true,httpRoute.gatewayName=
 
 enabled='networkPolicy.enabled=true,gate.enabled=true'
 for bad in 'replicaCount=0' 'migration.existingSecret=open-approval-service' \
+  'dnsConfig.protectedGate.options[0].name=timeout,dnsConfig.protectedGate.options[0].value=1' \
+  'dnsConfig.service.options[0].value=invalid' 'dnsConfig.gate.unrecognized=true' \
   'gate.enabled=true,gate.existingSecret=open-approval-owner' \
   'policy.existingConfigMap=one,policy.existingSecret=two' 'httpRoute.enabled=true' \
   'image.digest=sha256:bad' "image.tag=dev,image.digest=$digest" \
@@ -70,7 +72,8 @@ client='workload.clients[0]'
 caller="$client.namespace=agents,$client.serviceAccount=research,$client.podLabels.app=research"
 protected="$workload,networkPolicy.enabled=true,image.digest=$digest"
 for mode in true false; do
-  helm template approval "$chart" -n approvals --set "$protected,$caller,gate.enabled=$mode" | kubeconform -strict -summary
+  helm template approval "$chart" -n approvals --set "$protected,$caller,gate.enabled=$mode" \
+    --set-string 'dnsConfig.protectedGate.options[0].name=timeout,dnsConfig.protectedGate.options[0].value=1' | kubeconform -strict -summary
 done
 # Only the service can query the independently authenticated chat backend.
 sa=workload.sessionAuthority

@@ -36,7 +36,7 @@ func NewSessionAuthority(v workload.Verifier, id, origin string) (*SessionAuthor
 		return nil, err
 	}
 	return &SessionAuthority{id: id, endpoint: origin + protected.SessionPath, verifier: v, transport: &http.Transport{
-		TLSClientConfig: cfg, DisableCompression: true, IdleConnTimeout: 30 * time.Second,
+		DialContext: workload.PeerDialer(nil), TLSClientConfig: cfg, DisableCompression: true, IdleConnTimeout: 30 * time.Second,
 	}}, nil
 }
 

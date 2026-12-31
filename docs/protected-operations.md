@@ -119,7 +119,9 @@ Send this JSON-RPC message over the dedicated client's authenticated connection 
 3. Submit the same call with a **new UUID**. The Gate verifies the current client, obtains Authorization and wins a single dispatch claim before contacting the provider. It checks the origin and current authorization again before returning the result.
 4. A transport retry reuses the same UUID. A retry can recover an eligible Authorization. Only the winner of the dispatch claim may call the provider. If a reply is lost, a repeat delivery cannot recover provider output. A crash after claiming dispatch may leave zero executions. Investigate uncertain writes and settle them before trying another operation.
 
-The [v2 protocol](../api/protected-v2.md) describes status, waits, cancellation, retry and Outcome handling.
+**Stop on `result_unavailable`.** The Gate contacted the provider but could not complete the final result check. It withheld the response. The operation may have run. Do not retry with the same or a new UUID. Check the provider's records and the Outcome before taking further action. A failed Outcome report leaves the dispatch claim in place for reconciliation.
+
+See [protected service diagnostics](workload-identity.md#diagnose-protected-service-calls) and the [v2 protocol](../api/protected-v2.md) for status, waits, cancellation, retry and Outcome handling.
 
 ## Containment and rollback
 

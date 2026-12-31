@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -61,6 +62,7 @@ type resource struct {
 		}
 		Template struct {
 			Spec struct {
+				DNSConfig  map[string]any `yaml:"dnsConfig"`
 				Containers []container
 				Volumes    []struct {
 					Name string
@@ -136,6 +138,35 @@ workload:
       serviceAccount: research
       podLabels: {app: research}
 `
+
+func TestChartPodDNS(t *testing.T) {
+	const values = chartValues + "gate: {enabled: true}\n"
+	for key, item := range chart(t, values) {
+		if item.Spec.Template.Spec.DNSConfig != nil {
+			t.Fatalf("%s overrides cluster DNS by default", key)
+		}
+	}
+	items := chart(t, values+`dnsConfig:
+  service:
+    searches: [example.org]
+  gate:
+    options: [{name: rotate}]
+  protectedGate:
+    options: [{name: timeout, value: "1"}, {name: attempts, value: "2"}]
+`)
+	for key, want := range map[string]map[string]any{
+		"Deployment/oa-approval":      {"searches": []any{"example.org"}},
+		"Deployment/oa-approval-gate": {"options": []any{map[string]any{"name": "rotate"}}},
+		"Deployment/oa-approval-protected-gate": {"options": []any{
+			map[string]any{"name": "timeout", "value": "1"}, map[string]any{"name": "attempts", "value": "2"},
+		}},
+		"Job/oa-approval-db": nil,
+	} {
+		if got := items[key].Spec.Template.Spec.DNSConfig; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s DNS = %v, want %v", key, got, want)
+		}
+	}
+}
 
 func TestChartProtectedListeners(t *testing.T) {
 	for _, compat := range []bool{false, true} {
