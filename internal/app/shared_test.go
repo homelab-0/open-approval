@@ -38,6 +38,11 @@ type sharedLab struct {
 
 func newSharedLab(t *testing.T) *sharedLab {
 	t.Helper()
+	return newSharedLabWithProviderHook(t, nil)
+}
+
+func newSharedLabWithProviderHook(t *testing.T, onCall func(*chatLab)) *sharedLab {
+	t.Helper()
 	l := &sharedLab{calls: new(atomic.Int32), chatLab: newChatLab(t, func(doc string) string {
 		return strings.Replace(doc, "        interactive:", "        gateway_spiffe_id: "+connectorID+"\n        gateway_route: research\n        interactive:", 1)
 	})}
@@ -52,6 +57,9 @@ func newSharedLab(t *testing.T) *sharedLab {
 		}
 		if json.NewDecoder(r.Body).Decode(&m) != nil || r.Header.Get("Authorization") != "Bearer provider-only" || m.Params.Name != "lookup" || len(m.Params.Arguments) != 1 || m.Params.Arguments["id"] != "42" {
 			t.Error("unexpected provider call")
+		}
+		if onCall != nil {
+			onCall(l.chatLab)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%q,"result":{"content":[{"type":"text","text":"private-answer"}]}}`, m.ID)

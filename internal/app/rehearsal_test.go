@@ -59,6 +59,23 @@ func loseReply(t *testing.T, l *sharedLab, path string) (string, *atomic.Bool) {
 
 func TestLostResultAfterDispatch(t *testing.T) {
 	l := newSharedLab(t)
+	addr, lost := loseReply(t, l, "/v2/result")
+	checkUnavailableResult(t, l, l.replica(t, addr))
+	if !lost.Load() {
+		t.Fatal("expected a lost result check")
+	}
+}
+
+func TestSessionBackendUnavailableAfterDispatch(t *testing.T) {
+	// Drop access to session storage only once the provider has the call.
+	l := newSharedLabWithProviderHook(t, func(chat *chatLab) {
+		chat.availableFor(0)
+	})
+	checkUnavailableResult(t, l, l)
+}
+
+func checkUnavailableResult(t *testing.T, l, executingGate *sharedLab) {
+	t.Helper()
 	s := l.login(t, "chat-alice")
 	ask := l.prepare(t, s, uuid.New())
 	out, err := ask.Confirm(t.Context(), l.runtime(t), l.challenge(t, string(ask.Arguments())))
@@ -68,13 +85,12 @@ func TestLostResultAfterDispatch(t *testing.T) {
 	}
 	l.approve(t, string(id[1]))
 
-	addr, lost := loseReply(t, l, "/v2/result")
-	fault := l.replica(t, addr)
 	key := uuid.New()
 	run := l.prepare(t, s, key)
-	out, err = run.Confirm(t.Context(), fault.runtime(t), fault.challenge(t, string(run.Arguments())))
-	if err != nil || !lost.Load() || l.calls.Load() != 1 {
-		t.Fatal("expected one execution and a lost result check", err)
+	out, err = run.Confirm(t.Context(), executingGate.runtime(t), executingGate.challenge(t, string(run.Arguments())))
+	l.resumeLookups()
+	if err != nil || l.calls.Load() != 1 {
+		t.Fatal("expected one execution and an unavailable result check", err)
 	}
 	body := string(out)
 	if strings.Contains(body, "private-answer") || strings.Contains(body, "/requests/") {

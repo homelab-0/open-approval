@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -92,7 +93,7 @@ func (l *chatLab) lookup(_ context.Context, id, attempt uuid.UUID) (sa.Status, e
 	}
 	if l.remaining != nil {
 		if *l.remaining == 0 {
-			return sa.Status{}, errors.New("offline")
+			return sa.Status{}, errors.Join(sa.ErrUnavailable, errors.New("private storage detail"))
 		}
 		*l.remaining--
 	}
@@ -223,6 +224,9 @@ func TestInteractiveAdmission(t *testing.T) {
 	changed := l.attempt(alice, "original")
 	changed["key"] = "changed"
 	call(changed, 403)
+	unknown := l.attempt(alice, "unknown")
+	unknown["evidence"].(map[string]any)["session_id"] = uuid.NewString()
+	call(unknown, http.StatusForbidden)
 	mixed := l.attempt(alice, "mixed")
 	mixed["evidence"].(map[string]any)["session_id"] = bob.ID.String()
 	call(mixed, 403)
@@ -366,10 +370,13 @@ func TestInteractiveTermination(t *testing.T) {
 func (l *chatLab) availableFor(checks int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.remaining = &checks
+}
+
+func (l *chatLab) resumeLookups() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.remaining = nil
-	if checks >= 0 {
-		l.remaining = &checks
-	}
 }
 
 func TestInteractiveOutageAndRenewal(t *testing.T) {
@@ -379,21 +386,21 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 		return protectedPost(t, l.gate, l.oa, op, b, want)
 	}
 	l.availableFor(1) // before admission succeeds, before commit fails
-	post("authorizations", l.attempt(a, "ask"), 403)
+	post("authorizations", l.attempt(a, "ask"), 503)
 	if len(eventsOfType(l.oa.AuditEvents(), "approval_request.created")) != 0 {
 		t.Fatal("admission was not rolled back")
 	}
-	l.availableFor(-1)
+	l.resumeLookups()
 	id := post("authorizations", l.attempt(a, "ask"), 200)["request_id"].(string)
 	l.availableFor(2)
 	wait := l.operation(a, "wait", "status", id)
 	wait["wait_seconds"] = 1
-	post("status", wait, 403)
+	post("status", wait, 503)
 	decide(t, l.oa, "sam-subject", &gen.ApprovalRequestRef{Id: uuid.MustParse(id)}, "approve")
 	if len(eventsOfType(l.oa.AuditEvents(), "grant.issued")) != 0 {
 		t.Fatal("offline authority allowed a Decision")
 	}
-	l.availableFor(-1)
+	l.resumeLookups()
 	l.approve(t, id)
 	expired := l.attempt(a, "spend")
 	intent := uuid.MustParse(expired["evidence"].(map[string]any)["attempt_id"].(string))
@@ -405,11 +412,11 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 	l.mu.Unlock()
 	post("authorizations", expired, 403)
 	l.availableFor(1)
-	post("authorizations", l.attempt(a, "spend"), 403)
+	post("authorizations", l.attempt(a, "spend"), 503)
 	if len(eventsOfType(l.oa.AuditEvents(), "grant.consumed")) != 0 {
 		t.Fatal("verification failure spent a Grant")
 	}
-	l.availableFor(-1)
+	l.resumeLookups()
 	auth := post("authorizations", l.attempt(a, "spend"), 200)["authorization_id"].(string)
 	for _, op := range []string{"authorizations", "dispatch", "result"} {
 		b := l.attempt(a, "spend")
@@ -417,8 +424,8 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 			b = l.operation(a, "spend", op, auth)
 		}
 		l.availableFor(1)
-		post(op, b, 403)
-		l.availableFor(-1)
+		post(op, b, 503)
+		l.resumeLookups()
 		if post(op, b, 200)["authorization_id"] != auth {
 			t.Fatal("lost authorization after recovery")
 		}
@@ -512,6 +519,29 @@ func TestInteractiveReviewerEligibility(t *testing.T) {
 	protectedPost(t, l.gate, l.oa, "result", result, 403)
 	if len(eventsOfType(l.oa.AuditEvents(), "grant.consumed")) != 1 {
 		t.Fatal("lost eligibility did not block use")
+	}
+}
+
+func TestInteractiveAuthorityLookupErrors(t *testing.T) {
+	l := newChatLab(t, nil)
+	client := identityClient(t, l.ca, serviceIdentity, authorityID)
+	session := l.login(t, "chat-alice")
+	l.availableFor(0)
+	for _, tc := range []struct {
+		id   uuid.UUID
+		want int
+	}{
+		{session.ID, http.StatusServiceUnavailable},
+		{uuid.New(), http.StatusForbidden},
+	} {
+		body := fmt.Sprintf(`{"nonce":%q,"session_id":%q}`, uuid.NewString(), tc.id.String())
+		status, reply := exchange(t.Context(), client, l.endpoint+"/v1/session-checks", body)
+		if status != tc.want {
+			t.Fatalf("authority returned %d, want %d", status, tc.want)
+		}
+		if reply != "session unavailable\n" {
+			t.Fatal("expected a generic error without session or backend details")
+		}
 	}
 }
 
