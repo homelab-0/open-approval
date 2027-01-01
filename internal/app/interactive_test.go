@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -369,10 +370,13 @@ func TestInteractiveTermination(t *testing.T) {
 func (l *chatLab) availableFor(checks int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.remaining = &checks
+}
+
+func (l *chatLab) resumeLookups() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.remaining = nil
-	if checks >= 0 {
-		l.remaining = &checks
-	}
 }
 
 func TestInteractiveOutageAndRenewal(t *testing.T) {
@@ -386,7 +390,7 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 	if len(eventsOfType(l.oa.AuditEvents(), "approval_request.created")) != 0 {
 		t.Fatal("admission was not rolled back")
 	}
-	l.availableFor(-1)
+	l.resumeLookups()
 	id := post("authorizations", l.attempt(a, "ask"), 200)["request_id"].(string)
 	l.availableFor(2)
 	wait := l.operation(a, "wait", "status", id)
@@ -396,7 +400,7 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 	if len(eventsOfType(l.oa.AuditEvents(), "grant.issued")) != 0 {
 		t.Fatal("offline authority allowed a Decision")
 	}
-	l.availableFor(-1)
+	l.resumeLookups()
 	l.approve(t, id)
 	expired := l.attempt(a, "spend")
 	intent := uuid.MustParse(expired["evidence"].(map[string]any)["attempt_id"].(string))
@@ -412,7 +416,7 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 	if len(eventsOfType(l.oa.AuditEvents(), "grant.consumed")) != 0 {
 		t.Fatal("verification failure spent a Grant")
 	}
-	l.availableFor(-1)
+	l.resumeLookups()
 	auth := post("authorizations", l.attempt(a, "spend"), 200)["authorization_id"].(string)
 	for _, op := range []string{"authorizations", "dispatch", "result"} {
 		b := l.attempt(a, "spend")
@@ -421,7 +425,7 @@ func TestInteractiveOutageAndRenewal(t *testing.T) {
 		}
 		l.availableFor(1)
 		post(op, b, 503)
-		l.availableFor(-1)
+		l.resumeLookups()
 		if post(op, b, 200)["authorization_id"] != auth {
 			t.Fatal("lost authorization after recovery")
 		}
@@ -515,6 +519,29 @@ func TestInteractiveReviewerEligibility(t *testing.T) {
 	protectedPost(t, l.gate, l.oa, "result", result, 403)
 	if len(eventsOfType(l.oa.AuditEvents(), "grant.consumed")) != 1 {
 		t.Fatal("lost eligibility did not block use")
+	}
+}
+
+func TestInteractiveAuthorityLookupErrors(t *testing.T) {
+	l := newChatLab(t, nil)
+	client := identityClient(t, l.ca, serviceIdentity, authorityID)
+	session := l.login(t, "chat-alice")
+	l.availableFor(0)
+	for _, tc := range []struct {
+		id   uuid.UUID
+		want int
+	}{
+		{session.ID, http.StatusServiceUnavailable},
+		{uuid.New(), http.StatusForbidden},
+	} {
+		body := fmt.Sprintf(`{"nonce":%q,"session_id":%q}`, uuid.NewString(), tc.id.String())
+		status, reply := exchange(t.Context(), client, l.endpoint+"/v1/session-checks", body)
+		if status != tc.want {
+			t.Fatalf("authority returned %d, want %d", status, tc.want)
+		}
+		if reply != "session unavailable\n" {
+			t.Fatal("expected a generic error without session or backend details")
+		}
 	}
 }
 

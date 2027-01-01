@@ -58,29 +58,24 @@ func loseReply(t *testing.T, l *sharedLab, path string) (string, *atomic.Bool) {
 }
 
 func TestLostResultAfterDispatch(t *testing.T) {
-	checkUnavailableResult(t, func(l *sharedLab) *sharedLab {
-		addr, lost := loseReply(t, l, "/v2/result")
-		t.Cleanup(func() {
-			if !lost.Load() {
-				t.Error("expected a lost result check")
-			}
-		})
-		return l.replica(t, addr)
-	})
+	l := newSharedLab(t)
+	addr, lost := loseReply(t, l, "/v2/result")
+	checkUnavailableResult(t, l, l.replica(t, addr))
+	if !lost.Load() {
+		t.Fatal("expected a lost result check")
+	}
 }
 
 func TestSessionBackendUnavailableAfterDispatch(t *testing.T) {
-	checkUnavailableResult(t, func(l *sharedLab) *sharedLab {
-		// Authorization and dispatch each verify the session before admission
-		// and before commit. Fail the next lookup while the authority stays up.
-		l.availableFor(4)
-		return l
+	// Drop access to session storage only once the provider has the call.
+	l := newSharedLabWithProviderHook(t, func(chat *chatLab) {
+		chat.availableFor(0)
 	})
+	checkUnavailableResult(t, l, l)
 }
 
-func checkUnavailableResult(t *testing.T, inject func(*sharedLab) *sharedLab) {
+func checkUnavailableResult(t *testing.T, l, executingGate *sharedLab) {
 	t.Helper()
-	l := newSharedLab(t)
 	s := l.login(t, "chat-alice")
 	ask := l.prepare(t, s, uuid.New())
 	out, err := ask.Confirm(t.Context(), l.runtime(t), l.challenge(t, string(ask.Arguments())))
@@ -90,11 +85,10 @@ func checkUnavailableResult(t *testing.T, inject func(*sharedLab) *sharedLab) {
 	}
 	l.approve(t, string(id[1]))
 
-	fault := inject(l)
 	key := uuid.New()
 	run := l.prepare(t, s, key)
-	out, err = run.Confirm(t.Context(), fault.runtime(t), fault.challenge(t, string(run.Arguments())))
-	l.availableFor(-1)
+	out, err = run.Confirm(t.Context(), executingGate.runtime(t), executingGate.challenge(t, string(run.Arguments())))
+	l.resumeLookups()
 	if err != nil || l.calls.Load() != 1 {
 		t.Fatal("expected one execution and an unavailable result check", err)
 	}
