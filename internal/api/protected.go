@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -34,6 +35,13 @@ func ProtectedHandler(d Deps, v workload.Verifier, audience string) http.Handler
 			return
 		}
 		verify := func() bool { p, err := v.VerifyPeer(r.TLS); return err == nil && p.ID == peer.ID }
+		if d.Service.ProtectedOperationsEnabled() {
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(raw, &fields) == nil && (fields["capability"] != nil || op == "attempts") {
+				s.protectedOperation(w, r, peer.ID, audience, i, op, raw, verify)
+				return
+			}
+		}
 		if op == "ready" {
 			var route protected.Route
 			if protected.Decode(raw, &route) != nil || !d.Service.WorkloadReady(r.Context(), i, &route) || !verify() {

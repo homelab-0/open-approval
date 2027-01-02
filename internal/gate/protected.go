@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.yaml.in/yaml/v3"
 
+	"github.com/homelab-0/open-approval/internal/credential"
 	"github.com/homelab-0/open-approval/internal/protected"
 	"github.com/homelab-0/open-approval/internal/workload"
 )
@@ -125,7 +127,7 @@ func (p *Protected) exchange(req *http.Request, op string) (*http.Response, erro
 	if op == "healthz" || op == "ready" || op == "outcomes" {
 		want = http.StatusNoContent
 	}
-	if res.StatusCode != want {
+	if res.StatusCode != want && (op != "authorizations" || res.StatusCode != http.StatusAccepted) {
 		p.log.Warn("protected service call failed", "route", op, "reason", "status", "status", res.StatusCode)
 	}
 	return res, nil
@@ -157,13 +159,14 @@ func (p *Protected) serve(w http.ResponseWriter, r *http.Request, peer workload.
 }
 
 type originRoute struct {
-	Gateway      string `yaml:"gateway_spiffe_id"`
-	GatewayRoute string `yaml:"gateway_route"`
-	DelegationID string `yaml:"delegation_id"`
-	Origin       string `yaml:"spiffe_id"`
-	Binding      string `yaml:"binding_id"`
-	Revision     int64  `yaml:"assignment_revision"`
-	Route        string `yaml:"route"`
+	Contract     yaml.Node `yaml:"authorization_contract"`
+	Gateway      string    `yaml:"gateway_spiffe_id"`
+	GatewayRoute string    `yaml:"gateway_route"`
+	DelegationID string    `yaml:"delegation_id"`
+	Origin       string    `yaml:"spiffe_id"`
+	Binding      string    `yaml:"binding_id"`
+	Revision     int64     `yaml:"assignment_revision"`
+	Route        string    `yaml:"route"`
 	runtime      string
 	server       *mcpServer
 }
@@ -185,6 +188,9 @@ func (p *Protected) Activate(path string, peers []string) error {
 	gateways := map[string]bool{}
 	shared := map[string]originRoute{}
 	for id, b := range file.Bindings {
+		if b.Contract.Kind != 0 && (b.Contract.ShortTag() != "!!str" || b.Contract.Value != string(credential.PolicyDispatch)) {
+			return errors.New("unsupported protected authorization contract")
+		}
 		s, exists := servers[b.Route]
 		if !exists || !runtimeID.MatchString(id) || !runtimeID.MatchString(b.Binding) || b.Revision < 1 || b.DelegationID != "" && uuid.Validate(b.DelegationID) != nil ||
 			!slices.Contains(peers, b.Origin) || routes[b.Origin].server != nil || len(s.Tools) == 0 {
@@ -232,16 +238,31 @@ func (p *Protected) Close() {
 }
 
 func (p *Protected) Ready(ctx context.Context) bool {
-	if p.routes == nil {
-		return false
-	}
+	// A paused enrolled Runtime must not remove other users' endpoints.
+	// Keep the existing all-routes requirement for legacy bindings.
+	available := false
 	for _, b := range p.routes {
-		for tool, settings := range b.server.Tools {
-			check := protected.Route{Gateway: b.Gateway, GatewayRoute: b.GatewayRoute, DelegationID: b.DelegationID, Runtime: b.runtime, Origin: b.Origin, Binding: b.Binding, Revision: b.Revision, Connection: b.Route,
-				Account: b.server.Account, Action: b.Route + "." + tool, Permission: settings.Permission}
-			if _, status := p.post(ctx, "ready", check); status != http.StatusNoContent {
+		if available && b.enrolled() {
+			continue
+		}
+		if p.routeReady(ctx, b) {
+			available = true
+		} else if !b.enrolled() {
+			return false
+		}
+	}
+	return available
+}
+
+func (p *Protected) routeReady(ctx context.Context, b originRoute) bool {
+	for tool, settings := range b.server.Tools {
+		check := b.checkRoute(tool, settings)
+		if b.enrolled() {
+			if generation, _ := p.captureGeneration(ctx, check); generation < 1 {
 				return false
 			}
+		} else if _, status := p.post(ctx, "ready", check); status != http.StatusNoContent {
+			return false
 		}
 	}
 	return true
@@ -251,26 +272,37 @@ func (p *Protected) Ready(ctx context.Context) bool {
 // exchange verifies the actual service connection and rejects redirects.
 func (p *Protected) post(ctx context.Context, op string, body any) (protected.Reply, int) {
 	var out protected.Reply
+	res := p.postRaw(ctx, op, body)
+	if res.status == http.StatusOK && json.Unmarshal(res.body, &out) != nil {
+		p.failed(op, "response")
+		return protected.Reply{}, http.StatusServiceUnavailable
+	}
+	return out, res.status
+}
+
+func (p *Protected) postRaw(ctx context.Context, op string, body any) apiResponse {
+	unavailable := apiResponse{status: http.StatusServiceUnavailable}
 	if !p.verifier.Ready() {
 		p.failed(op, "identity")
-		return out, http.StatusServiceUnavailable
+		return unavailable
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		p.failed(op, "request")
-		return out, http.StatusServiceUnavailable
+		return unavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.serviceURL+"/v2/"+op, bytes.NewReader(raw))
 	if err != nil {
 		p.failed(op, "request")
-		return out, http.StatusServiceUnavailable
+		return unavailable
 	}
+	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	res, err := p.exchange(req, op)
 	if err != nil {
-		return out, http.StatusServiceUnavailable
+		return unavailable
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 65537))
@@ -280,15 +312,11 @@ func (p *Protected) post(ctx context.Context, op string, body any) (protected.Re
 		} else {
 			p.failed(op, "response")
 		}
-		return out, http.StatusServiceUnavailable
-	}
-	if res.StatusCode == http.StatusOK && json.Unmarshal(data, &out) != nil {
-		p.failed(op, "response")
-		return protected.Reply{}, http.StatusServiceUnavailable
+		return unavailable
 	}
 	if !p.verifier.VerifyServer(res.TLS, p.audience) {
 		p.failed(op, "identity")
-		return protected.Reply{}, http.StatusServiceUnavailable
+		return unavailable
 	}
-	return out, res.StatusCode
+	return apiResponse{body: data, status: res.StatusCode}
 }

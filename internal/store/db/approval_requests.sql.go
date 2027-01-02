@@ -62,7 +62,7 @@ UPDATE approval_requests
 SET state = 'expired'
 WHERE integration = $1 AND runtime_id = $2
   AND state = 'pending' AND expires_at <= $3
-RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session
+RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source
 `
 
 type ExpireDuePendingParams struct {
@@ -109,6 +109,7 @@ func (q *Queries) ExpireDuePending(ctx context.Context, arg ExpireDuePendingPara
 			&i.SuggestedShape,
 			&i.CancelReason,
 			&i.OriginatingSession,
+			&i.PermissionSource,
 		); err != nil {
 			return nil, err
 		}
@@ -124,7 +125,7 @@ const expireRequest = `-- name: ExpireRequest :one
 UPDATE approval_requests
 SET state = 'expired'
 WHERE id = $1 AND state = 'pending' AND expires_at <= $2
-RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session
+RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source
 `
 
 type ExpireRequestParams struct {
@@ -164,12 +165,13 @@ func (q *Queries) ExpireRequest(ctx context.Context, arg ExpireRequestParams) (A
 		&i.SuggestedShape,
 		&i.CancelReason,
 		&i.OriginatingSession,
+		&i.PermissionSource,
 	)
 	return i, err
 }
 
 const findDenied = `-- name: FindDenied :one
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source FROM approval_requests
 WHERE integration = $1 AND runtime_id = $2
   AND digest_version = $3 AND digest = $4
   AND originating_session IS NOT DISTINCT FROM $5::uuid
@@ -228,12 +230,13 @@ func (q *Queries) FindDenied(ctx context.Context, arg FindDeniedParams) (Approva
 		&i.SuggestedShape,
 		&i.CancelReason,
 		&i.OriginatingSession,
+		&i.PermissionSource,
 	)
 	return i, err
 }
 
 const findPending = `-- name: FindPending :one
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source FROM approval_requests
 WHERE integration = $1 AND runtime_id = $2
   AND digest_version = $3 AND digest = $4
   AND originating_session IS NOT DISTINCT FROM $5::uuid
@@ -286,12 +289,13 @@ func (q *Queries) FindPending(ctx context.Context, arg FindPendingParams) (Appro
 		&i.SuggestedShape,
 		&i.CancelReason,
 		&i.OriginatingSession,
+		&i.PermissionSource,
 	)
 	return i, err
 }
 
 const getApprovalRequest = `-- name: GetApprovalRequest :one
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source FROM approval_requests
 WHERE id = $1 AND integration = $2
 `
 
@@ -332,6 +336,7 @@ func (q *Queries) GetApprovalRequest(ctx context.Context, arg GetApprovalRequest
 		&i.SuggestedShape,
 		&i.CancelReason,
 		&i.OriginatingSession,
+		&i.PermissionSource,
 	)
 	return i, err
 }
@@ -342,15 +347,15 @@ INSERT INTO approval_requests (
     connection_id, connection_label, account_id, account_verified,
     action_id, action_title, action_description, declared_permission, declared_scopes, suggested_shape,
     effective_permission, resource, digest_version, digest, preview,
-    requirement_count, state, created_at, expires_at, policy_version
+    requirement_count, state, created_at, expires_at, policy_version, permission_source
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10,
     $11, $12, $13, $14, $15, $16,
     $17, $18, $19, $20, $21,
-    $22, 'pending', $23, $24, $25
+    $22, 'pending', $23, $24, $25, $26
 )
-RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session
+RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source
 `
 
 type InsertApprovalRequestParams struct {
@@ -379,6 +384,7 @@ type InsertApprovalRequestParams struct {
 	CreatedAt           time.Time
 	ExpiresAt           time.Time
 	PolicyVersion       *int64
+	PermissionSource    *string
 }
 
 func (q *Queries) InsertApprovalRequest(ctx context.Context, arg InsertApprovalRequestParams) (ApprovalRequest, error) {
@@ -408,6 +414,7 @@ func (q *Queries) InsertApprovalRequest(ctx context.Context, arg InsertApprovalR
 		arg.CreatedAt,
 		arg.ExpiresAt,
 		arg.PolicyVersion,
+		arg.PermissionSource,
 	)
 	var i ApprovalRequest
 	err := row.Scan(
@@ -439,6 +446,7 @@ func (q *Queries) InsertApprovalRequest(ctx context.Context, arg InsertApprovalR
 		&i.SuggestedShape,
 		&i.CancelReason,
 		&i.OriginatingSession,
+		&i.PermissionSource,
 	)
 	return i, err
 }
@@ -474,7 +482,7 @@ func (q *Queries) KeptRequests(ctx context.Context, arg KeptRequestsParams) ([]u
 }
 
 const listTenantPending = `-- name: ListTenantPending :many
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source FROM approval_requests
 WHERE tenant = $1 AND state = 'pending' AND expires_at > $2
 ORDER BY expires_at
 `
@@ -522,6 +530,7 @@ func (q *Queries) ListTenantPending(ctx context.Context, arg ListTenantPendingPa
 			&i.SuggestedShape,
 			&i.CancelReason,
 			&i.OriginatingSession,
+			&i.PermissionSource,
 		); err != nil {
 			return nil, err
 		}
@@ -534,7 +543,7 @@ func (q *Queries) ListTenantPending(ctx context.Context, arg ListTenantPendingPa
 }
 
 const lockPendingRequests = `-- name: LockPendingRequests :many
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source FROM approval_requests
 WHERE id = ANY($1::uuid[]) AND state = 'pending'
 ORDER BY id
 FOR UPDATE
@@ -580,6 +589,7 @@ func (q *Queries) LockPendingRequests(ctx context.Context, ids []uuid.UUID) ([]A
 			&i.SuggestedShape,
 			&i.CancelReason,
 			&i.OriginatingSession,
+			&i.PermissionSource,
 		); err != nil {
 			return nil, err
 		}
@@ -609,7 +619,7 @@ func (q *Queries) LockRuntime(ctx context.Context, arg LockRuntimeParams) error 
 }
 
 const pendingOnConnection = `-- name: PendingOnConnection :many
-SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session FROM approval_requests
+SELECT id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source FROM approval_requests
 WHERE integration = $1 AND connection_id = $2
   AND state = 'pending' AND expires_at > $3
 `
@@ -660,6 +670,7 @@ func (q *Queries) PendingOnConnection(ctx context.Context, arg PendingOnConnecti
 			&i.SuggestedShape,
 			&i.CancelReason,
 			&i.OriginatingSession,
+			&i.PermissionSource,
 		); err != nil {
 			return nil, err
 		}

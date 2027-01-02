@@ -20,9 +20,18 @@ const pruneBatch = 500
 // with everything it holds, its preview included. A request whose Grant has an Outcome no one has settled
 // is kept, because it is where the Outcome is settled. Replicas prune
 // different rows at once, each skipping what another has locked. It returns
-// how many requests went.
+// how many requests went. Final Policy-backed calls age out separately.
 func (s *Service) Prune(ctx context.Context) (int64, error) {
 	now := s.clock.Now()
+	for {
+		n, err := db.New(s.pool).PruneFinalPolicyAuthorizations(ctx, db.PruneFinalPolicyAuthorizationsParams{Before: now.Add(-RowRetention), Max: pruneBatch})
+		if err != nil {
+			return 0, err
+		}
+		if n < pruneBatch {
+			break
+		}
+	}
 	var total int64
 	for {
 		var n int64

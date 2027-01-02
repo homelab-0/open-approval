@@ -20,7 +20,7 @@
   <a href="#contributing">Contribute</a>
 </p>
 
-Open Approval is a **self-hosted service** for deciding which tools AI agents can use and who can approve each call. Let an assistant look up contacts for an hour and require a fresh approval for every edit. Review requests in the web inbox or through a [linked Discord account](demo/README.md#discord).
+Open Approval is a **self-hosted service** for deciding which tools AI agents can use and who can approve each call. Allow routine lookups, ask for approval on changes and block sensitive exports. Review requests in the web inbox or through a [linked Discord account](demo/README.md#discord).
 
 ![An agent calls the MCP Gate. The Gate checks with Open Approval, which applies Policy and collects any required reviews. Only an authorized call reaches the MCP server.](docs/approval-flow.svg)
 
@@ -59,10 +59,10 @@ Run `docker compose down` in the same directory to stop and keep the database. T
 The **MCP Gate** sits between your agent and a Model Context Protocol (MCP) server. A backend that controls tool execution can also call the [v1 Integration API](api/openapi.yaml) directly.
 
 1. **Request.** Each agent backend has a registered identity called a **Runtime**. Open Approval checks its request against your [Policy](docs/adr/0002-declarative-most-restrictive-policy.md). If no rule matches, the request is denied.
-2. **Review.** Policy determines who can review the action and how many approvals it needs. Reviewers see which Runtime asked and whom it represents.
-3. **Execute.** Approval creates a **Grant** for one exact call (including its arguments) or for repeated use over a limited time. Before forwarding a call, the Gate checks that the Grant and current Policy allow it.
+2. **Review.** By default, Policy names the Reviewers. They see the Runtime and whom it represents. An [explicit rule on an enrolled Runtime](examples/policy-dispatch/README.md) can allow a specific action without interrupting a person.
+3. **Execute.** Approval creates a **Grant** for one exact call (including its arguments) or for repeated use over a limited time. The service checks each call against current Policy and records the Grant or exact rules that authorized it.
 
-In **Activity**, follow the [Audit Trail](docs/identity-evidence.md#trace-the-result) to see who approved a write and what the Gate reported after execution.
+In **Activity**, follow the [Audit Trail](docs/identity-evidence.md#trace-the-result) to see what authorized a write and what the Gate reported after execution.
 
 > [!IMPORTANT]
 > An agent with a direct path to the same tool can bypass review. [Restrict the protected server and its credentials to the Gate](docs/deployment.md#protect-the-trust-boundaries).
@@ -78,7 +78,7 @@ The demo uses one token per Runtime. To verify the calling workload, configure [
 | [Unattended automation](docs/protected-operations.md#configure-the-service) | A registered workload runs without a user assignment. Policy names its Reviewers. |
 | [Shared Open Connector](docs/shared-gateway.md) | The Runtime independently confirms the exact call. A [Session Authority](docs/interactive-sessions.md) verifies the originating chat session. |
 
-**Personal consent allows an agent to request access.** Each action still follows the review rules. You can [narrow access, withdraw consent or revoke a Grant](docs/identity-evidence.md#choose-what-to-stop).
+**Personal consent allows an agent to request access.** Direct personal actions also require separate consent for the exact scope. You can [narrow access, withdraw consent or revoke a Grant](docs/identity-evidence.md#choose-what-to-stop).
 
 ## Deploy on Kubernetes
 
@@ -89,6 +89,8 @@ Start with a [published release](https://github.com/homelab-0/open-approval/rele
 3. [Verify the deployed route](docs/deployment.md#verify-the-deployed-route) with separate identities before routing real calls.
 
 **Before upgrading**, read [upgrade and recovery](docs/upgrade-recovery.md). Once you register a protected Integration, it requires API v2 and workload identity even after a Helm rollback. If you’re changing sign-in providers, follow [Identity Recovery](docs/identity-recovery.md).
+
+**Upgrading to v0.4.0?** Reviewed access remains the default. [Activating Policy dispatch](docs/upgrade-recovery.md#activate-policy-dispatch) for the first Runtime permanently changes the minimum compatible service for the entire database. Rehearse the upgrade and recovery in isolation first.
 
 <a id="release-targets"></a>
 

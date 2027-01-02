@@ -214,7 +214,7 @@ func TestDedicated(t *testing.T) {
 	}
 	fixture(t, "revoked", ref[1])
 	step("revoked", effects{})
-	if counts != (effects{1, 1, 1}) {
+	if counts != (effects{requests: 1, consumed: 1, calls: 1}) {
 		t.Fatal("unexpected totals")
 	}
 	fmt.Fprintf(&report, "PASS dedicated SPIRE %s requests=1 consumed=1 calls=1\n", os.Getenv("OA_SPIRE_VERSION"))

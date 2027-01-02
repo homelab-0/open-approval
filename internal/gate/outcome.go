@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"time"
@@ -39,6 +40,24 @@ func (g *Gate) dispatch(w http.ResponseWriter, r *http.Request, server *mcpServe
 		return gen.Executed
 	}
 	return gen.Unknown
+}
+
+// sendProvider buffers the single matching reply until the Gate has
+// checked result access. Never forward provider headers or SSE progress.
+func sendProvider(client *http.Client, req *http.Request, id json.RawMessage, success func([]byte) bool) (json.RawMessage, gen.ReportedOutcome) {
+	res, err := client.Do(req) //nolint:gosec // fixed operator-supplied provider endpoint
+	if err != nil {
+		if neverSent(err) {
+			return nil, gen.NotExecuted
+		}
+		return nil, gen.Unknown
+	}
+	defer res.Body.Close() //nolint:errcheck // a response body
+	body, err := readReply(res, id, io.Discard)
+	if err != nil || res.StatusCode != http.StatusOK || !success(body) {
+		return nil, gen.Unknown
+	}
+	return body, gen.Executed
 }
 
 // neverSent reports a request that failed before a connection to the server existed.

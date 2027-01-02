@@ -2,7 +2,6 @@ package policy
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
 	"slices"
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/homelab-0/open-approval/internal/audit"
@@ -19,8 +19,15 @@ import (
 // CurrentRegistration holds the shared lock until the caller commits. A
 // stale replica cannot act between a revision check and a lifecycle change.
 func (t *Tenant) CurrentRegistration(ctx context.Context, q *db.Queries) (bool, error) {
-	rev, err := q.ShareRuntimeSet(ctx, t.Slug)
-	return rev == t.RuntimeRevision, err
+	return q.CurrentRegistration(ctx, db.CurrentRegistrationParams{Tenant: t.Slug, Revision: t.RuntimeRevision, Version: t.version.Number})
+}
+
+// LockRegistration serializes containment with every reader of the current
+// registration, including a reader that is about to claim or recover work.
+func (t *Tenant) LockRegistration(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var current bool
+	err := tx.QueryRow(ctx, "SELECT revision=$2 AND (operation_policy IS NULL OR operation_policy=$3) FROM runtime_sets WHERE tenant=$1 FOR UPDATE", t.Slug, t.RuntimeRevision, t.version.Number).Scan(&current)
+	return current, err
 }
 
 type binding struct {
@@ -258,8 +265,17 @@ func endAccess(ctx context.Context, tx pgx.Tx, tenant, i, id string, actor audit
 	if err != nil {
 		return nil, err
 	}
-	changes, err := endWork(ctx, tx, base, false, nil)
+	changes, err := endAuthority(ctx, tx, base, false, nil)
 	return append(events, changes...), err
+}
+
+// End personal authority along with work that leaves the assignment.
+// Pause calls endWork directly so that it preserves valid agreements.
+func endAuthority(ctx context.Context, tx pgx.Tx, base audit.Event, expire bool, keep *db.StandingDelegation) ([]audit.Event, error) {
+	if err := endDirectScope(ctx, tx, base, keep); err != nil {
+		return nil, err
+	}
+	return endWork(ctx, tx, base, expire, keep)
 }
 
 // keep is the reduced Scope, or nil when the whole assignment ends.
@@ -279,11 +295,10 @@ func endWork(ctx context.Context, tx pgx.Tx, base audit.Event, expire bool, keep
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE authorizations SET replay_blocked=true WHERE integration=$1 AND runtime_id=$2 AND NOT replay_blocked
-    AND NOT(action_id=ANY($3) AND permission=ANY($4))`, i, id, actions, levels); err != nil {
+	events, err := blockWork(ctx, tx, base, actions, levels, nil)
+	if err != nil {
 		return nil, err
 	}
-	var events []audit.Event
 	for _, r := range requests {
 		e := base
 		e.Type = audit.ApprovalRequestCancelled
@@ -307,6 +322,18 @@ func endWork(ctx context.Context, tx pgx.Tx, base audit.Event, expire bool, keep
 		events = append(events, e)
 	}
 	return events, nil
+}
+
+// Preserve the report window and settlement history of dispatched writes.
+func blockWork(ctx context.Context, tx pgx.Tx, base audit.Event, actions, levels []string, consent *uuid.UUID) ([]audit.Event, error) {
+	closed, err := db.New(tx).BlockRuntimeWork(ctx, db.BlockRuntimeWorkParams{
+		Integration: base.Integration, RuntimeID: base.Requester, Now: base.OccurredAt,
+		KeepActions: actions, KeepLevels: levels, ConsentID: consent,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return audit.CancelledDispatches(closed, base), nil
 }
 
 func appendLifecycle(ctx context.Context, tx pgx.Tx, events []audit.Event) error {

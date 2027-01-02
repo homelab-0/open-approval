@@ -78,3 +78,4 @@
   {{else}}<span class="badge b-neutral">Automation</span>{{end}}
   {{else}}<span class="badge b-pending">Credential only</span>{{end}}
 {{end}}
+{{define "authority"}}{{if eq . "policy"}}Allowed by Policy{{else if eq . "grant"}}Allowed by Grant{{else}}Source unavailable{{end}}{{end}}

@@ -240,18 +240,30 @@ def rotate():
 
 def effects():
     # Replacing either pod invalidates deltas, even if a fresh counter is zero.
-    pods = json.loads(kube("get", "pod/crm", "pod/postgres", "-o", "json"))["items"]
+    activation = os.environ.get("OA_SUITE") == "activation"
+    sources = ["crm", "postgres"] + (["catalog"] if activation else [])
+    pods = json.loads(kube("get", *["pod/" + p for p in sources], "-o", "json"))["items"]
     ids = {}
     for pod in pods:
         if pod["status"]["containerStatuses"][0]["restartCount"] != 0:
             raise RuntimeError("observation source restarted")
         ids[pod["metadata"]["name"]] = pod["metadata"]["uid"]
     saved = work / "observation-pods"
-    if set(ids) != {"crm", "postgres"} or (saved.exists() and json.loads(saved.read_text()) != ids):
+    if set(ids) != set(sources) or (saved.exists() and json.loads(saved.read_text()) != ids):
         raise RuntimeError("observation source changed")
     saved.write_text(json.dumps(ids))
 
     # Read the committed rows and audit events in one database snapshot.
+    if activation:
+        row = sql(Path(__file__).with_name("activation_effects.sql").read_text())
+        mismatch, requests, spent, decisions, issued, direct, reviewed, claimed, writes, total = map(int, row.split("|"))
+        if mismatch or direct + reviewed != total:
+            raise RuntimeError("activation evidence does not match committed state")
+        protected, credential = (int(kube("exec", pod, "--", "stat", "-c", "%s", "/tmp/calls"))
+                                 for pod in ("crm", "catalog"))
+        return [requests, spent, protected + credential, decisions, issued, direct, reviewed, claimed, writes, credential]
+
+    # The compatibility fixtures issue only one-time Grants.
     row = sql("""
         SELECT (SELECT count(*) FROM approval_requests),
                (SELECT count(*) FROM grants WHERE consumed_at IS NOT NULL),
@@ -265,7 +277,7 @@ def effects():
     if (requests, consumed, allowed) != (created, spent, authorized):
         raise RuntimeError("committed state and audit counts differ")
     if allowed != consumed:
-        raise RuntimeError("unexpected authorization without a one-time consumption")
+        raise RuntimeError("unexpected authorization without consumption")
     calls = int(kube("exec", "crm", "--", "stat", "-c", "%s", "/tmp/calls"))
     return [requests, consumed, calls]
 

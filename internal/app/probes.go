@@ -8,9 +8,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
-// probeTimeout bounds the readiness check's database ping.
+// probeTimeout bounds the database and compatibility check.
 const probeTimeout = 2 * time.Second
 
 // live answers a liveness probe: the process serves.
@@ -28,11 +29,14 @@ func operations(metrics http.Handler, pool *pgxpool.Pool, policies *policy.Live)
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
 		defer cancel()
+		supported, err := db.New(pool).AuthorizationContractSupported(ctx)
 		switch {
 		case policies.Current() == nil:
 			http.Error(w, "no valid Policy", http.StatusServiceUnavailable)
-		case pool.Ping(ctx) != nil:
+		case err != nil:
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		case !supported:
+			http.Error(w, "incompatible authorization contract", http.StatusServiceUnavailable)
 		default:
 			_, _ = w.Write([]byte("ok\n"))
 		}

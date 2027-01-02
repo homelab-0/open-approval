@@ -75,7 +75,11 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	log := logging.New(opts.Logs, cfg.LogLevel)
 
 	// Policy is validated before anything touches the database.
-	initial, err := policy.Load(cfg.PolicyDir, cfg.OIDC.Issuer)
+	load := policy.Load
+	if cfg.PolicyDispatch {
+		load = policy.LoadDispatch
+	}
+	initial, err := load(cfg.PolicyDir, cfg.OIDC.Issuer)
 	if err != nil {
 		log.Error("policy rejected", "error", err.Error())
 		return nil, fmt.Errorf("policy: %w", err)
@@ -95,6 +99,10 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	poolCfg.ConnConfig.RuntimeParams["open_approval.delegations"] = "1"
 	poolCfg.ConnConfig.RuntimeParams["open_approval.interactive"] = "1"
 	poolCfg.ConnConfig.RuntimeParams["open_approval.shared"] = "1"
+	poolCfg.ConnConfig.RuntimeParams["open_approval.authorization_contract"] = "1"
+	if cfg.PolicyDispatch {
+		poolCfg.ConnConfig.RuntimeParams["open_approval.authorization_contract"] = "2"
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
@@ -113,6 +121,25 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 			s.close()
 		}
 	}()
+	supported, err := db.New(pool).AuthorizationContractSupported(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("check authorization contract: %w", err)
+	}
+	if !supported {
+		return nil, fmt.Errorf("database requires a newer authorization contract")
+	}
+	if cfg.PolicyDispatch {
+		var fenced bool
+		if err := pool.QueryRow(ctx, `SELECT row_security_active('runtime_sets') AND row_security_active('authorizations')
+ AND row_security_active('sessions') AND row_security_active('idempotency_keys')
+ AND NOT has_table_privilege(current_user,'authorization_minimum','INSERT')
+ AND NOT has_table_privilege(current_user,'runtime_controls','INSERT')`).Scan(&fenced); err != nil {
+			return nil, err
+		}
+		if !fenced {
+			return nil, fmt.Errorf("policy dispatch requires a separate restricted service login")
+		}
+	}
 
 	jobs, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
 	s.stopJobs = stopJobs
@@ -129,9 +156,10 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 			}
 		}
 	}
-	svc := approval.New(pool, opts.Clock, approval.Options{Sessions: s.sessions, MaxPendingPerRuntime: cfg.MaxPendingPerRuntime, ClaimWindow: cfg.ClaimWindow})
+	svc := approval.New(pool, opts.Clock, approval.Options{ProtectedOperations: cfg.PolicyDispatch, Sessions: s.sessions, MaxPendingPerRuntime: cfg.MaxPendingPerRuntime, ClaimWindow: cfg.ClaimWindow})
 	policies, err := policy.NewLive(ctx, initial, policy.LiveOptions{
-		ClientID: cfg.OIDC.ClientID, SessionIdle: cfg.Sessions.IdleTimeout,
+		PolicyDispatch: cfg.PolicyDispatch,
+		ClientID:       cfg.OIDC.ClientID, SessionIdle: cfg.Sessions.IdleTimeout,
 		Dir: cfg.PolicyDir, DeploymentIssuer: cfg.OIDC.Issuer, Pool: pool, Clock: opts.Clock, Log: log,
 		Loaded: func(ctx context.Context, t *policy.Tenant) error {
 			if err := svc.Recheck(ctx, t); err != nil {
@@ -154,6 +182,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	// Anchors are logged whatever OA_LOG_LEVEL hides: audit verify --anchors
 	// needs every one. Every replica anchors; a repeated anchor is harmless.
 	anchorLog := logging.New(opts.Logs, min(cfg.LogLevel, slog.LevelInfo))
+	copying := cfg.Audit.Stdout && opts.Stdout != nil
 	s.jobs.Go(func() {
 		every(jobs, cfg.Audit.AnchorInterval, func() {
 			if err := audit.LogAnchors(jobs, db.New(pool), anchorLog); err != nil && jobs.Err() == nil {
@@ -163,7 +192,6 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	})
 	s.jobs.Go(func() {
 		every(jobs, cfg.Audit.RetentionInterval, func() {
-			copying := cfg.Audit.Stdout && opts.Stdout != nil
 			if _, err := audit.Prune(jobs, pool, opts.Clock.Now(), cfg.Audit.Retention, copying); err != nil && jobs.Err() == nil {
 				log.Error("audit retention prune failed", "error", err.Error())
 			}
@@ -189,16 +217,18 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 			})
 		}
 	}
-	if cfg.Audit.Stdout && opts.Stdout != nil {
+	if copying {
 		s.jobs.Go(func() { audit.CopyToStdout(jobs, pool, opts.Stdout, auditStdoutPoll, log) })
 	}
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	metrics := httpx.NewMetrics(reg)
+	httpx.RegisterEvidence(reg, pool, opts.Clock, copying)
 
 	apiDeps := api.Deps{
-		Service: svc, Policies: policies, Pool: pool,
+		CredentialOperations: cfg.PolicyDispatch,
+		Service:              svc, Policies: policies, Pool: pool,
 		Clock: opts.Clock, PublicURL: cfg.PublicURL, Log: log,
 	}
 	apiHandler, err := api.NewHandler(apiDeps)
@@ -207,7 +237,8 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	}
 
 	inboxHandler, err := inbox.NewHandler(inbox.Deps{
-		Policies: policies, Service: svc, Pool: pool, Clock: opts.Clock,
+		AuditStdout: copying,
+		Policies:    policies, Service: svc, Pool: pool, Clock: opts.Clock,
 		PublicURL: cfg.PublicURL, OIDC: cfg.OIDC, Sessions: cfg.Sessions, Log: log,
 		Channels: chans, Linking: linking.New(pool, opts.Clock, cfg.PublicURL, map[string]bool{discord.Name: cfg.Discord.RequireMFA}),
 	})

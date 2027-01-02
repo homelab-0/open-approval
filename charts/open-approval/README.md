@@ -12,6 +12,8 @@ Run `scripts/check-chart.sh` with kubeconform installed to check the templates. 
 
 ## Prerequisites
 
+The chart defaults to reviewed calls. To prepare an upgrade from v0.3.1, follow [Policy dispatch activation and recovery](../../docs/upgrade-recovery.md#activate-policy-dispatch). Setting `policyDispatch: true` prepares the service. Only an operator can activate a Runtime. The first activation sets a permanent database minimum. Keep the setting enabled on all service replicas from then on, even after removing direct rules.
+
 Use PostgreSQL 15 or later. The owner and service roles must connect to the same database and schema. The owner can apply migrations and grant the service role access. The [migration hook](https://helm.sh/docs/topics/charts_hooks/) runs before installation and upgrade. Provision both Secrets beforehand. Only the Job mounts the owner URL.
 
 Create a namespace and supply the three credential files from your secret manager. Keep credentials out of Helm values. The service needs an HTTPS inbox URL and an OIDC client with a redirect URI ending in `/auth/callback`. Set the issuer to the exact URL advertised by the provider.
@@ -174,6 +176,7 @@ Use a unique name and labels that select only the intended provider pods. This r
 | policy.existingConfigMap | string | `""` | ConfigMap containing Tenant Policy files. Defaults to open-approval-policy when no source is set. |
 | policy.existingSecret | string | `""` | Dedicated Secret containing Tenant Policy files. |
 | policy.inline | string | `""` | Tenant Policy YAML stored in the release and a ConfigMap. Keep credentials out. |
+| policyDispatch | bool | `false` | Prepare the service for explicit, one-way Runtime activation. Keep enabled after the first activation. |
 | publicUrl | string | `"https://approval.example.invalid"` | HTTPS origin of the approval inbox. |
 | replicaCount | int | `1` | Service replicas. More than one enables a PodDisruptionBudget. |
 | serviceMonitor.enabled | bool | `false` | Create a metrics Service and Prometheus Operator ServiceMonitor. |

@@ -152,6 +152,7 @@ var titles = map[string]string{
 	"approval_pending":     "Approval pending",
 	"approval_denied":      "Approval denied",
 	"outcome_unsettled":    "Outcome unsettled",
+	"result_unavailable":   "Result unavailable",
 	"no_matching_rule":     "No matching rule",
 	"denied_by_rule":       "Denied by rule",
 	"no_eligible_reviewer": "No eligible reviewer",

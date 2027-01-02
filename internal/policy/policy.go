@@ -65,6 +65,7 @@ type Tenant struct {
 	integrations    map[string]*Integration
 	runtimes        map[string]map[string]*Runtime
 	rules           []rule
+	exactRules      []previewRule // dispatch-capable deployments and offline previews
 	floors          []floor
 	hashes          map[string][]string // integration id -> token hashes
 	version         Version
@@ -225,6 +226,7 @@ func (r Requirement) WordsFor(representedUser string, label func(string) string)
 // Invocation is what a rule may select of an Invocation: who asks, for whom,
 // through which connection, for which action, at which effective Permission.
 type Invocation struct {
+	Source          DeclarationSource
 	Integration     string
 	Runtime         string
 	RepresentedUser string // empty when the Runtime acts for no one
@@ -312,12 +314,21 @@ type Bound struct {
 	ReusableLifetime time.Duration
 }
 
+// AllowsGrant checks the same limits when offering a Grant and when using
+// one issued for a different action or under an earlier Policy. A lease's
+// ceiling may be higher than the current Invocation's Permission.
+func (b Bound) AllowsGrant(shape Shape, reusable bool, ceiling Permission) bool {
+	return shape.Rank() >= 0 && shape.Rank() <= b.MaxShape.Rank() &&
+		(!reusable || b.AllowReusable && shape != ShapeExact) &&
+		(shape != ShapeLease || ceiling.known() && ceiling.Rank() <= b.MaxCeiling.Rank())
+}
+
 // Admission is whether the Policy lets an Invocation be requested at all.
 type Admission int
 
 // Admissions.
 const (
-	// Allowed means some allow rule matches and no deny rule does.
+	// Allowed means a request can be reviewed. At least one Requirement applies.
 	Allowed Admission = iota
 	// NoMatchingRule means no allow rule matches.
 	NoMatchingRule
@@ -326,6 +337,13 @@ const (
 	// NoEligibleReviewer means the Review Requirements can't all be met, each
 	// by a distinct eligible Person.
 	NoEligibleReviewer
+	// Direct still requires live authority checks and a dispatch claim.
+	Direct
+	// OutsideRegistration means the candidate call is ineligible before
+	// evaluating rules, including any review_unlisted fallback.
+	OutsideRegistration
+	// ReviewObsolete means a pending review requires a fresh Invocation.
+	ReviewObsolete
 )
 
 // Evaluation is the combined result of every rule matching an Invocation.
@@ -480,9 +498,22 @@ func (t *Tenant) Runtime(integration, id string) (*Runtime, bool) {
 // Decisions, which no rule allows by default, need every matching rule to
 // allow them.
 func (t *Tenant) Evaluate(inv Invocation) Evaluation {
+	return t.EvaluateRules(inv).Evaluation
+}
+
+// EvaluateRules keeps named review evidence on compatibility requests
+// even when the Runtime has not enrolled in Policy dispatch.
+func (t *Tenant) EvaluateRules(inv Invocation) RuleResult {
+	if t.exactRules != nil {
+		return t.matchExact(inv)
+	}
+	return RuleResult{Permission: inv.Permission, Evaluation: t.evaluate(inv, t.rules)}
+}
+
+func (t *Tenant) evaluate(inv Invocation, rules []rule) Evaluation {
 	ev := Evaluation{Admission: NoMatchingRule}
 	b := Bound{AllowReusable: true, ChannelDecisions: true}
-	for _, r := range t.rules {
+	for _, r := range rules {
 		if !r.match.matches(inv) {
 			continue
 		}
@@ -555,7 +586,7 @@ func actionMatches(pattern, action string) bool {
 }
 
 // The YAML document. Unknown keys are rejected.
-type document struct {
+type document[R any] struct {
 	Delegation      *delegationDoc                   `yaml:"delegation" json:",omitempty"`
 	RoleSource      string                           `yaml:"role_source"`
 	RuntimeRevision int64                            `yaml:"runtime_revision"`
@@ -566,7 +597,7 @@ type document struct {
 	Integrations    map[string]integrationDoc        `yaml:"integrations"`
 	Runtimes        map[string]map[string]runtimeDoc `yaml:"runtimes"`
 	Floors          map[string]string                `yaml:"floors"`
-	Rules           []ruleDoc                        `yaml:"rules"`
+	Rules           []R                              `yaml:"rules"`
 }
 
 type personDoc struct {
@@ -644,6 +675,16 @@ var (
 // deployment trusts. The whole Set is rejected if any document is invalid;
 // every problem is reported.
 func Load(dir, deploymentIssuer string) (*Set, error) {
+	return load(dir, deploymentIssuer, false)
+}
+
+// LoadDispatch understands both rule grammars. Installing an extended rule
+// still requires enrollment under the registration lock in Live.
+func LoadDispatch(dir, deploymentIssuer string) (*Set, error) {
+	return load(dir, deploymentIssuer, true)
+}
+
+func load(dir, deploymentIssuer string, dispatch bool) (*Set, error) {
 	files, err := policyFiles(dir)
 	if err != nil {
 		return nil, err
@@ -651,7 +692,7 @@ func Load(dir, deploymentIssuer string) (*Set, error) {
 	var tenants []*Tenant
 	var errs []error
 	for _, f := range files {
-		t, ferrs := loadFile(f)
+		t, ferrs := loadFile(f, dispatch)
 		errs = append(errs, ferrs...)
 		if t != nil && len(ferrs) == 0 {
 			tenants = append(tenants, t)
@@ -786,28 +827,51 @@ func tokenKey(h string) (key [sha256.Size]byte) {
 }
 
 // loadFile reads and validates one Tenant's Policy file.
-func loadFile(path string) (*Tenant, []error) {
+func loadFile(path string, dispatch bool) (*Tenant, []error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // files come from the operator's Policy directory
 	if err != nil {
 		return nil, []error{fmt.Errorf("%s: %w", filepath.Base(path), err)}
 	}
-	return parse(path, raw)
+	return parsePolicy(path, raw, dispatch)
+}
+
+func parsePolicy(path string, raw []byte, dispatch bool) (*Tenant, []error) {
+	if !dispatch {
+		return parse(path, raw)
+	}
+	t, err := compileExact(path, raw)
+	if err != nil {
+		return nil, []error{fmt.Errorf("%s: %w", filepath.Base(path), err)}
+	}
+	return t, nil
 }
 
 // parse validates one Tenant's Policy document, read from path.
 func parse(path string, raw []byte) (*Tenant, []error) {
+	t, rules, errs := parseDocument[ruleDoc](path, raw)
+	for i, r := range rules {
+		parsed, problems := t.parseRule(i, r)
+		errs = append(errs, problems...)
+		t.rules = append(t.rules, parsed)
+	}
+	return t, errs
+}
+
+// Keep the live rule grammar separate from the offline preview. Both validate
+// the same enrollment, registration, Permission floors and document structure.
+func parseDocument[R any](path string, raw []byte) (*Tenant, []R, []error) {
 	name := filepath.Base(path)
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("%s: "+format, append([]any{name}, args...)...)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
-	var doc document
+	var doc document[R]
 	if err := dec.Decode(&doc); err != nil {
-		return nil, []error{fail("%s", withoutValues(err))}
+		return nil, nil, []error{fail("%s", withoutValues(err))}
 	}
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
-		return nil, []error{fail("a Policy file must hold exactly one YAML document")}
+		return nil, nil, []error{fail("a Policy file must hold exactly one YAML document")}
 	}
 
 	var errs []error
@@ -977,76 +1041,81 @@ func parse(path string, raw []byte) (*Tenant, []error) {
 		t.floors = append(t.floors, f)
 	}
 
-	for i, r := range doc.Rules {
-		m, merrs := t.parseMatch(r.Match)
-		for _, err := range merrs {
-			errs = append(errs, fail("rules[%d].match.%v", i, err))
-		}
-		switch r.Effect {
-		case "", "allow":
-		case "deny":
-			settings := r
-			settings.Match, settings.Effect = matchDoc{}, ""
-			if !reflect.DeepEqual(settings, ruleDoc{}) {
-				errs = append(errs, fail("rules[%d]: a deny rule takes only match", i))
-			}
-			t.rules = append(t.rules, rule{match: m, deny: true})
-			continue
-		default:
-			errs = append(errs, fail("rules[%d].effect: invalid effect %q (allow or deny)", i, r.Effect))
-		}
-		if len(r.Requirements) == 0 {
-			errs = append(errs, fail("rules[%d]: requirements are required; every Grant needs a human Decision", i))
-		}
-		var reqs []Requirement
-		for j, req := range r.Requirements {
-			if len(req) == 0 {
-				errs = append(errs, fail("rules[%d].requirements[%d]: must name at least one eligible Reviewer", i, j))
-			}
-			var parsed Requirement
-			for _, written := range req {
-				e := parseEntry(written)
-				if err := t.checkEntry(e); err != nil {
-					errs = append(errs, fail("rules[%d].requirements[%d]: %v", i, j, err))
-				}
-				parsed = append(parsed, e)
-			}
-			reqs = append(reqs, parsed)
-		}
-		l := limits{
-			maxShape: Shape(r.MaxShape), maxCeiling: Permission(r.MaxCeiling), allowReusable: r.AllowReusable,
-			channelDecisions: r.ChannelDecisions,
-		}
-		if r.MaxShape != "" && l.maxShape.Rank() < 0 {
-			errs = append(errs, fail("rules[%d].max_shape: invalid shape %q (exact, named or lease)", i, r.MaxShape))
-		}
-		if r.MaxCeiling != "" && !l.maxCeiling.known() {
-			errs = append(errs, fail("rules[%d].max_ceiling: invalid Permission %q (read, write or destructive)", i, r.MaxCeiling))
-		}
-		for _, lt := range []struct {
-			key, value string
-			max        time.Duration
-			into       *time.Duration
-		}{
-			{"pending_lifetime", r.PendingLifetime, MaxPendingLifetime, &l.pending},
-			{"one_time_lifetime", r.OneTimeLifetime, MaxOneTimeLifetime, &l.oneTime},
-			{"reusable_lifetime", r.ReusableLifetime, MaxReusableLifetime, &l.reusable},
-		} {
-			if lt.value == "" {
-				continue
-			}
-			d, err := parseLifetime(lt.value)
-			switch {
-			case err != nil:
-				errs = append(errs, fail("rules[%d].%s: %v", i, lt.key, err))
-			case d > lt.max:
-				errs = append(errs, fail("rules[%d].%s: %s is above the hard maximum of %s", i, lt.key, lt.value, formatLifetime(lt.max)))
-			}
-			*lt.into = d
-		}
-		t.rules = append(t.rules, rule{match: m, requirements: reqs, limits: l})
+	return t, doc.Rules, errs
+}
+
+func (t *Tenant) parseRule(i int, r ruleDoc) (rule, []error) {
+	name := filepath.Base(t.version.Source)
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("%s: "+format, append([]any{name}, args...)...)
 	}
-	return t, errs
+	var errs []error
+	m, merrs := t.parseMatch(r.Match)
+	for _, err := range merrs {
+		errs = append(errs, fail("rules[%d].match.%v", i, err))
+	}
+	switch r.Effect {
+	case "", "allow":
+	case "deny":
+		settings := r
+		settings.Match, settings.Effect = matchDoc{}, ""
+		if !reflect.DeepEqual(settings, ruleDoc{}) {
+			errs = append(errs, fail("rules[%d]: a deny rule takes only match", i))
+		}
+		return rule{match: m, deny: true}, errs
+	default:
+		errs = append(errs, fail("rules[%d].effect: invalid effect %q (allow or deny)", i, r.Effect))
+	}
+	if len(r.Requirements) == 0 {
+		errs = append(errs, fail("rules[%d]: requirements are required; every Grant needs a human Decision", i))
+	}
+	var reqs []Requirement
+	for j, req := range r.Requirements {
+		if len(req) == 0 {
+			errs = append(errs, fail("rules[%d].requirements[%d]: must name at least one eligible Reviewer", i, j))
+		}
+		var parsed Requirement
+		for _, written := range req {
+			e := parseEntry(written)
+			if err := t.checkEntry(e); err != nil {
+				errs = append(errs, fail("rules[%d].requirements[%d]: %v", i, j, err))
+			}
+			parsed = append(parsed, e)
+		}
+		reqs = append(reqs, parsed)
+	}
+	l := limits{
+		maxShape: Shape(r.MaxShape), maxCeiling: Permission(r.MaxCeiling), allowReusable: r.AllowReusable,
+		channelDecisions: r.ChannelDecisions,
+	}
+	if r.MaxShape != "" && l.maxShape.Rank() < 0 {
+		errs = append(errs, fail("rules[%d].max_shape: invalid shape %q (exact, named or lease)", i, r.MaxShape))
+	}
+	if r.MaxCeiling != "" && !l.maxCeiling.known() {
+		errs = append(errs, fail("rules[%d].max_ceiling: invalid Permission %q (read, write or destructive)", i, r.MaxCeiling))
+	}
+	for _, lt := range []struct {
+		key, value string
+		max        time.Duration
+		into       *time.Duration
+	}{
+		{"pending_lifetime", r.PendingLifetime, MaxPendingLifetime, &l.pending},
+		{"one_time_lifetime", r.OneTimeLifetime, MaxOneTimeLifetime, &l.oneTime},
+		{"reusable_lifetime", r.ReusableLifetime, MaxReusableLifetime, &l.reusable},
+	} {
+		if lt.value == "" {
+			continue
+		}
+		d, err := parseLifetime(lt.value)
+		switch {
+		case err != nil:
+			errs = append(errs, fail("rules[%d].%s: %v", i, lt.key, err))
+		case d > lt.max:
+			errs = append(errs, fail("rules[%d].%s: %s is above the hard maximum of %s", i, lt.key, lt.value, formatLifetime(lt.max)))
+		}
+		*lt.into = d
+	}
+	return rule{match: m, requirements: reqs, limits: l}, errs
 }
 
 // checkEntry validates one Review Requirement entry: a handle must name a

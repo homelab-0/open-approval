@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/homelab-0/open-approval/internal/callinput"
 )
 
 // message is the part of a JSON-RPC message the gate reads.
@@ -37,6 +39,10 @@ const (
 // `tools/call`, and refuses everything else.
 func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, server *mcpServer, body []byte, runtime runtimeToken) {
 	trimmed := bytes.TrimSpace(body)
+	if runtime.enrolled && callinput.CheckOperation(trimmed) != nil {
+		writeError(w, nil, invalidParams, "Invalid or reserved input.")
+		return
+	}
 	if len(trimmed) > 0 && trimmed[0] == '[' {
 		writeError(w, nil, invalidRequest, "the gate doesn't accept batches")
 		return
@@ -56,6 +62,8 @@ func (g *Gate) handleMessage(w http.ResponseWriter, r *http.Request, server *mcp
 		writeError(w, msg.ID, invalidRequest, "the gate takes only JSON-RPC 2.0 requests and notifications")
 	case msg.Method == "tools/call" && request:
 		g.handleToolCall(w, r, msg, server, body, runtime)
+	case runtime.enrolled && msg.Method == "tools/list" && request:
+		g.credentialTools(w, r, server, body, msg.ID)
 	case passThrough[msg.Method] && request:
 		g.forward(w, r, server, body, msg.ID)
 	case strings.HasPrefix(msg.Method, "notifications/") && !request:
@@ -86,6 +94,10 @@ func (g *Gate) handleToolCall(w http.ResponseWriter, r *http.Request, msg messag
 		args = json.RawMessage(`{}`)
 	}
 	c := toolCall{runtime: runtime.id, server: server, tool: params.Name, arguments: args}
+	if runtime.enrolled {
+		g.credentialCall(w, r, msg, c, runtime)
+		return
+	}
 	inv, err := g.invocation(r.Context(), c)
 	if err != nil {
 		g.log.Warn("call refused", "runtime", runtime.id, "server", server.name, "tool", params.Name, "reason", err.Error())

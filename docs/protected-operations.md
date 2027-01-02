@@ -1,12 +1,12 @@
 # Run a dedicated Runtime through the protected MCP Gate
 
-The protected MCP Gate supports one dedicated workload per Runtime and one fixed provider connection per binding. A named Reviewer must still approve the action. **Automation represents nobody.** A personal Runtime requires administrative authorization and the enrolled Person’s [Standing Delegation](https://github.com/homelab-0/open-approval/issues/86#issuecomment-8164782732). The [interactive service API](interactive-sessions.md) requires a separate Session Authority. To enable interactive access, configure a [separate shared route](shared-gateway.md) with independent confirmation.
+The protected MCP Gate supports one dedicated workload per Runtime and one fixed provider connection per binding. By default, a named Reviewer approves the action. **Automation represents nobody.** A personal Runtime requires administrative authorization and the enrolled Person’s [Standing Delegation](https://github.com/homelab-0/open-approval/issues/86#issuecomment-8164782732). The [interactive service API](interactive-sessions.md) requires a separate Session Authority. To enable interactive access, configure a [separate shared route](shared-gateway.md) with independent confirmation.
 
 Use a disposable environment and synthetic data. The [Kubernetes acceptance proof](dedicated-proof.md) and signed release checks are separate.
 
 ## Before activation
 
-1. Use separate migration and service logins. The service needs a non-owner role subject to [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html). Apply migrations through 00021 and upgrade the service replicas and Gates. Protected rows require a service binary that declares support for both v2 and consent. Keep credential traffic on separate Integrations.
+1. Use separate migration and service logins. The service needs a non-owner role subject to [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html). Apply migrations through 00028 and upgrade the service replicas and Gates. Protected rows require a service binary that declares support for both v2 and consent. Keep credential traffic on separate Integrations.
 2. Verify [both SPIFFE connections](workload-identity.md) and the real image and ServiceAccount selectors. Keep the provider credential only on the protected Gate. Restrict provider access to that Gate. Block equivalent paths through credential Gates, alternate tools and direct provider access. Check additive network policies.
 3. Drain older replicas and withdraw their access before activating protected Policy. Settle existing writes first. Keep the old Gate identity reachable for any outstanding protected Outcome reports.
 4. Review the new Policy and take a database backup. **Loading a protected Integration permanently raises its minimum to v2 and workload trust.** Use a new Integration ID for an isolated trial. Merely enabling the SPIFFE listeners does not activate a route.
@@ -103,6 +103,12 @@ servers:
 For a personal assignment, add `delegation_id` alongside `assignment_revision` in `bindings.report`. For example, `delegation_id: 99a71402-f806-4c83-ac3e-b667eccd9425` illustrates the format. Use the actual active ID from **Agents**. Omit the field for automation. The ID is a reference, never a bearer credential. Update it and restart the Gate after renewal. Configure only tools within the accepted Scope. Readiness fails if even one configured tool lacks authority.
 
 Mount the provider credential file next to the configuration. Use a protected connection to the provider. Give each tool an explicit Permission. The dedicated Gate rejects preview mappings and serves local discovery for the configured tools. Its downstream transport uses stateless MCP. It does not forward origin session headers, progress streams or arbitrary tool metadata. Replace the example URL and selectors with an isolated test provider. The [chart instructions](../charts/open-approval/README.md#activate-dedicated-automation) describe the matching Secret and network policies.
+
+## Enroll a dedicated Runtime for direct actions
+
+The reviewed route below works without enrollment. To allow exact actions without a Decision, follow the [activation and recovery procedure](upgrade-recovery.md#activate-policy-dispatch). Only after enrollment, set `authorization_contract: policy-dispatch-v1` on the matching Gate binding. Declare each tool's Permission in the Gate and use the [enrolled contract](../api/protected-v2.md#enrolled-operations).
+
+An exact direct rule still requires a verified workload and current registration. A personal Runtime also needs its Standing Delegation and separate consent for the action and provider account. Confirm these in [Agents](runtime-registration.md#direct-access-and-pause). Direct calls skip the review steps below. The Gate still needs a fresh Authorization and one successful dispatch claim. The same UUID and result handling rules apply.
 
 ## Follow one request
 

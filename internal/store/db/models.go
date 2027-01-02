@@ -39,6 +39,7 @@ type ApprovalRequest struct {
 	SuggestedShape      *string
 	CancelReason        *string
 	OriginatingSession  *uuid.UUID
+	PermissionSource    *string
 }
 
 type AuditEvent struct {
@@ -59,24 +60,72 @@ type AuditExportCursor struct {
 }
 
 type Authorization struct {
-	ID             uuid.UUID
-	Tenant         string
-	Integration    string
-	RuntimeID      string
-	GrantID        uuid.UUID
-	ActionID       string
-	Permission     string
-	DigestVersion  int32
-	Digest         string
-	AuthorizedAt   time.Time
-	OutcomeDueBy   *time.Time
-	Outcome        *string
-	OutcomeAt      *time.Time
-	SettledOutcome *string
-	SettledAt      *time.Time
-	SettledByKind  *string
-	SettledBy      *string
-	ReplayBlocked  bool
+	ID                 uuid.UUID
+	Tenant             string
+	Integration        string
+	RuntimeID          string
+	GrantID            *uuid.UUID
+	ActionID           string
+	Permission         string
+	DigestVersion      int32
+	Digest             string
+	AuthorizedAt       time.Time
+	OutcomeDueBy       *time.Time
+	Outcome            *string
+	OutcomeAt          *time.Time
+	SettledOutcome     *string
+	SettledAt          *time.Time
+	SettledByKind      *string
+	SettledBy          *string
+	ReplayBlocked      bool
+	Source             string
+	PolicyVersion      *int64
+	RuntimeRevision    *int64
+	MatchedRuleIds     []string
+	PolicyRuleIds      []string
+	OperationKeyHash   *string
+	Principal          *string
+	RepresentedUser    *string
+	PersonID           *uuid.UUID
+	CredentialID       *string
+	BindingID          *string
+	AssignmentRevision *int64
+	Origin             *string
+	GateID             *string
+	Gateway            *string
+	GatewayRoute       *string
+	DelegationID       *uuid.UUID
+	OriginatingSession *uuid.UUID
+	DirectConsentID    *uuid.UUID
+	ConnectionID       *string
+	ConnectionLabel    *string
+	AccountID          *string
+	AccountVerified    *bool
+	Resource           *string
+	DeclaredPermission *string
+	PermissionSource   *string
+	AuthorityHash      *string
+	DispatchBy         *time.Time
+	DispatchedAt       *time.Time
+	ClaimantHash       *string
+	RuntimeGeneration  *int64
+}
+
+type AuthorizationMinimum struct {
+	Minimum     int16
+	ActivatedAt time.Time
+}
+
+type AuthorizationOperation struct {
+	Tenant           string
+	Integration      string
+	RuntimeID        string
+	OperationKeyHash string
+	AuthorityHash    string
+	DigestVersion    int32
+	Digest           string
+	Source           string
+	AuthorizationID  uuid.UUID
 }
 
 type ChannelCursor struct {
@@ -137,6 +186,27 @@ type Decision struct {
 	Ceiling           *string
 	LifetimeSeconds   *int64
 	LinkedAccountID   *uuid.UUID
+}
+
+type DirectConsent struct {
+	ID               uuid.UUID
+	Tenant           string
+	Integration      string
+	RuntimeID        string
+	RuntimeRevision  int64
+	PolicyVersion    int64
+	PersonID         uuid.UUID
+	DelegationID     *uuid.UUID
+	SessionAuthority *string
+	SessionBinding   *string
+	ConnectionID     string
+	AccountID        string
+	Resource         *string
+	ActionID         string
+	Permission       string
+	AcceptedAt       time.Time
+	ExpiresAt        time.Time
+	WithdrawnAt      *time.Time
 }
 
 type Grant struct {
@@ -312,6 +382,13 @@ type ReplacedWorkload struct {
 	BindingID          *string
 }
 
+type ReviewOperation struct {
+	Integration      string
+	OperationKeyHash string
+	Signature        string
+	RequestID        uuid.UUID
+}
+
 type RoleAssertion struct {
 	PersonID   uuid.UUID
 	IssuedAt   time.Time
@@ -334,6 +411,16 @@ type RuntimeBinding struct {
 	Suspended   bool
 }
 
+type RuntimeControl struct {
+	Integration     string
+	RuntimeID       string
+	Contract        int16
+	Generation      int64
+	ConsentRevision int64
+	Paused          bool
+	Disabled        bool
+}
+
 type RuntimeCredential struct {
 	CredentialID string
 	Integration  string
@@ -344,9 +431,10 @@ type RuntimeCredential struct {
 }
 
 type RuntimeSet struct {
-	Tenant      string
-	Revision    int64
-	Fingerprint string
+	Tenant          string
+	Revision        int64
+	Fingerprint     string
+	OperationPolicy *int64
 }
 
 type Session struct {

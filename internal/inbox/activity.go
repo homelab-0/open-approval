@@ -41,8 +41,13 @@ func (s *server) activityPage(w http.ResponseWriter, r *http.Request, v *viewer)
 		s.unavailable(w, err)
 		return
 	}
+	in, err := s.Service.Inbox(r.Context(), v.tenant, v.person.Handle)
+	if err != nil {
+		s.unavailable(w, err)
+		return
+	}
 	page := activityView{
-		shellPage: shellPage{Title: "Activity", Nav: "activity", Viewer: v.view(), NeedsCount: s.needsCount(r, v)},
+		shellPage: shellPage{Title: "Activity", Nav: "activity", Viewer: v.view(), NeedsCount: len(in.NeedsYou)},
 		Admin:     admin, Filter: f,
 	}
 	if len(entries) > activityPageSize {
@@ -55,6 +60,18 @@ func (s *server) activityPage(w http.ResponseWriter, r *http.Request, v *viewer)
 		s.unavailable(w, err)
 		return
 	}
+	// Link only to currently unresolved writes the viewer can settle.
+	// An old timeout in the immutable trail doesn't imply either.
+	open := make(map[uuid.UUID]bool, len(in.Unknown))
+	for _, u := range in.Unknown {
+		open[u.AuthorizationID] = true
+	}
+	for i, e := range page.Events {
+		if e.AuthorizationID != nil && open[*e.AuthorizationID] && (e.Type == audit.OutcomeReported || e.Type == audit.OutcomeTimedOut || e.Type == audit.AuthorizationAllowed) {
+			page.Events[i].Unsettled = true
+			delete(open, *e.AuthorizationID)
+		}
+	}
 	if admin {
 		// A filter for someone Policy no longer names still shows, and
 		// survives the next one.
@@ -65,6 +82,14 @@ func (s *server) activityPage(w http.ResponseWriter, r *http.Request, v *viewer)
 		export.Set("from", f.From)
 		export.Set("to", f.To)
 		page.Export = "/activity/export?" + export.Encode()
+		if s.AuditStdout {
+			lag, err := audit.ExportLag(r.Context(), s.Pool, []string{v.tenant.Slug})
+			if err != nil {
+				s.Log.Warn("could not read audit export backlog", "error", err.Error())
+			} else {
+				page.ExportLag = &lag
+			}
+		}
 	}
 	s.render(w, "activity", page)
 }
@@ -100,11 +125,13 @@ type activityRow struct {
 	audit.Entry
 	// Request is the id of the event's request while it is still stored:
 	// requests are pruned long before their events.
-	Request string
+	Request   string
+	Unsettled bool
 }
 
 // The event type remains visible for matching an exported record.
 var activityLabels = map[audit.EventType]string{
+	audit.RuntimeActivated:         "Policy dispatch activated",
 	audit.AssignmentAuthorized:     "Assignment authorized",
 	audit.AssignmentReviewed:       "Registration reviewed",
 	audit.DelegationAccepted:       "Consent accepted",
@@ -112,6 +139,10 @@ var activityLabels = map[audit.EventType]string{
 	audit.DelegationRevoked:        "Consent revoked",
 	audit.DelegationNarrowed:       "Consent narrowed",
 	audit.DelegationExpired:        "Consent expired",
+	audit.DirectConsentAccepted:    "Direct consent accepted",
+	audit.DirectConsentWithdrawn:   "Direct consent withdrawn",
+	audit.RuntimeChanged:           "Runtime changed",
+	audit.RuntimeKillSwitch:        "Runtime kill switch",
 	audit.OriginatingSessionEnded:  "Chat session ended",
 	audit.ApprovalRequestCreated:   "Request opened",
 	audit.ApprovalRequestApproved:  "Request approved",
@@ -125,9 +156,39 @@ var activityLabels = map[audit.EventType]string{
 	audit.GrantExpired:             "Grant expired",
 	audit.AuthorizationAllowed:     "Authorization allowed",
 	audit.AuthorizationDenied:      "Authorization denied",
+	audit.ApprovalRequestRefused:   "Request refused",
+	audit.DecisionRefused:          "Decision refused",
+	audit.DispatchClaimed:          "Dispatch claimed",
+	audit.DispatchExpired:          "Dispatch expired",
+	audit.DispatchCancelled:        "Dispatch cancelled before execution",
+	audit.OutcomeReported:          "Outcome reported",
+	audit.OutcomeTimedOut:          "Outcome unknown",
+	audit.OutcomeSettled:           "Outcome settled",
 }
 
-func (r activityRow) Label() string { return activityLabels[r.Type] }
+func (r activityRow) Label() string {
+	if r.Type == audit.OutcomeReported && r.Data["outcome"] == "unknown" {
+		return "Outcome unknown"
+	}
+	if r.Type == audit.AuthorizationAllowed && r.Data["source"] != "" {
+		return ""
+	}
+	return activityLabels[r.Type]
+}
+
+func (r activityRow) Authority() string {
+	if r.AuthorizationID == nil {
+		return ""
+	}
+	// Older reviewed events carry only the Grant ID.
+	if r.GrantID != nil {
+		return "grant"
+	}
+	if r.Data["source"] == "policy" {
+		return "policy"
+	}
+	return ""
+}
 
 func (s *server) activityRows(r *http.Request, v *viewer, admin bool, entries []audit.Entry) ([]activityRow, error) {
 	var ids []uuid.UUID
@@ -216,12 +277,13 @@ func (s *server) parseFilter(w http.ResponseWriter, r *http.Request) (activityFi
 // activityView is the Activity page.
 type activityView struct {
 	shellPage
-	Admin    bool
-	Filter   activityFilter
-	Events   []activityRow
-	Older    string
-	Export   string
-	Types    []audit.EventType
-	People   []string
-	Runtimes []string
+	ExportLag *int64
+	Admin     bool
+	Filter    activityFilter
+	Events    []activityRow
+	Older     string
+	Export    string
+	Types     []audit.EventType
+	People    []string
+	Runtimes  []string
 }

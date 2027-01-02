@@ -139,6 +139,28 @@ workload:
       podLabels: {app: research}
 `
 
+func TestChartPolicyDispatch(t *testing.T) {
+	for _, input := range []string{"", "policyDispatch: true\n"} {
+		seen := 0
+		for key, item := range chart(t, chartValues+"gate: {enabled: true}\n"+input) {
+			for _, c := range item.Spec.Template.Spec.Containers {
+				for _, env := range c.Env {
+					if env.Name != "OA_POLICY_DISPATCH" {
+						continue
+					}
+					if key != "Deployment/oa-approval" || env.Value != "true" || input == "" {
+						t.Fatalf("unexpected dispatch setting on %s", key)
+					}
+					seen++
+				}
+			}
+		}
+		if input != "" && seen != 1 {
+			t.Fatalf("expected only the service to be prepared, got %d settings", seen)
+		}
+	}
+}
+
 func TestChartPodDNS(t *testing.T) {
 	const values = chartValues + "gate: {enabled: true}\n"
 	for key, item := range chart(t, values) {

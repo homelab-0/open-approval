@@ -285,6 +285,22 @@ export OA_DATABASE_URL_FILE="$PWD/service-url"
 
 Expect exit 0 on success. Investigate exit 1, including the first broken link or missing anchors. The external comparison can detect removal of anchored tail events. A local chain check alone cannot establish that the newest events are still present.
 
+### Monitor authorization evidence
+
+In v0.4.0, **Activity** distinguishes **Allowed by Grant** from **Allowed by Policy**. A direct call creates no review request or approval notification. An unknown write still needs attention. Open the Outcome from the inbox or Activity and check the provider using the recorded Runtime, action, account, time and digest. Settlement records what happened without calling the provider again.
+
+The service exposes these gauges on its metrics listener at `/metrics`. Each replica reads the same database. Use the maximum across healthy replicas for one deployment instead of summing copies. The five-minute counts use overlapping windows. Do not sum consecutive scrapes.
+
+| Gauge | Meaning |
+| --- | --- |
+| `open_approval_authorizations_last_5m` | Committed Authorizations by `source`, either `policy` or `grant`. |
+| `open_approval_refusals_last_5m` | Audited refusals by `stage`, one of `authorization`, `request` or `decision`. Pending reviews are excluded. |
+| `open_approval_unsettled_writes` | Writes reported unknown or past their reporting deadline without a result, by `source`. Investigate before retrying. |
+| `open_approval_audit_export_lag_events` | Retained events awaiting the optional stdout copy across all chains. Only present with stdout export enabled. Tenant admins see their own backlog in Activity. |
+| `open_approval_evidence_scrape_success` | `1` when all enabled readings succeeded. Investigate `0` before interpreting missing data. |
+
+Metric labels exclude Tenant, Runtime, Person, account, action and call inputs. Use the access-controlled [Agents page](runtime-registration.md#inspect-and-control-a-runtime) and Activity to investigate individual calls.
+
 ## Configuration reference
 
 The [Helm values reference](../charts/open-approval/README.md#values) lists the chart's supported overrides. The following are process settings. Extra process variables are not arbitrary chart values. Use the `_FILE` suffix to read a secret from a file. Setting both fails. Durations use positive Go duration strings such as `10s` or `8h`.
@@ -293,6 +309,7 @@ The [Helm values reference](../charts/open-approval/README.md#values) lists the 
 | --- | --- |
 | `OA_DATABASE_URL`, `OA_MIGRATION_DATABASE_URL` | Service and owner connection secrets. See [database setup](#prepare-the-database). |
 | `OA_AUTO_MIGRATE` | True for standalone service startup. The chart sets false. |
+| `OA_POLICY_DISPATCH` | False by default. Set true to prepare the service for [explicit activation](upgrade-recovery.md#activate-policy-dispatch). Required on every service sharing an activated database. |
 | `OA_PUBLIC_URL`, `OA_INSECURE_DEV` | Required inbox origin. Keep development HTTP disabled (default false). |
 | `OA_OIDC_ISSUER`, `OA_OIDC_CLIENT_ID`, `OA_OIDC_CLIENT_SECRET` | Required issuer, client ID and secret. One issuer per deployment. |
 | `OA_POLICY_DIR`, `OA_POLICY_RELOAD_INTERVAL` | `/etc/open-approval/policy`, `10s`. |

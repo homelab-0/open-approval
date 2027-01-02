@@ -64,8 +64,7 @@ func (t *Tenant) ExpireDelegations(ctx context.Context, pool *pgxpool.Pool, now 
 		return err
 	}
 	return store.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		var current bool
-		if err := tx.QueryRow(ctx, "SELECT revision=$2 FROM runtime_sets WHERE tenant=$1 FOR UPDATE", t.Slug, t.RuntimeRevision).Scan(&current); err != nil || !current {
+		if current, err := t.LockRegistration(ctx, tx); err != nil || !current {
 			return err
 		}
 		rows, err := tx.Query(ctx, "SELECT d.*"+due+" ORDER BY d.id", t.Slug, now)

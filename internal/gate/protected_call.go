@@ -15,13 +15,20 @@ import (
 	"github.com/homelab-0/open-approval/internal/protected"
 )
 
+func (b originRoute) checkInput(raw []byte) error {
+	if b.enrolled() {
+		return callinput.CheckOperation(raw)
+	}
+	return callinput.Check(raw)
+}
+
 // Protected calls use stateless MCP. A UUID JSON-RPC id identifies a
 // delivery across Gate replicas. The same id always retries the same operation.
 func (p *Protected) handle(w http.ResponseWriter, r *http.Request, b originRoute) {
 	w.Header().Set("Cache-Control", "no-store")
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 	var m message
-	if err != nil || callinput.Check(raw) != nil || json.Unmarshal(raw, &m) != nil || m.JSONRPC != "2.0" || unambiguousKeys(raw, "jsonrpc", "id", "method", "params") != nil {
+	if err != nil || b.checkInput(raw) != nil || json.Unmarshal(raw, &m) != nil || m.JSONRPC != "2.0" || unambiguousKeys(raw, "jsonrpc", "id", "method", "params") != nil {
 		writeError(w, nil, invalidRequest, "invalid protected MCP request")
 		return
 	}
@@ -73,8 +80,31 @@ func (p *Protected) execute(w http.ResponseWriter, r *http.Request, b originRout
 		}
 		call.Evidence = proof.evidence(b, p.audience, inv)
 	}
-	current := func() bool {
-		return p.current(r, b) && (proof == nil || proof.valid(p.verifier) && call.Evidence.Fresh(time.Now()))
+	params.Arguments = args
+	m.Params, err = json.Marshal(params)
+	if err != nil {
+		writeRefusal(w, m.ID, notPermitted)
+		return
+	}
+	payload, err := json.Marshal(m)
+	if err != nil {
+		writeRefusal(w, m.ID, notPermitted)
+		return
+	}
+	d := delivery{gate: p, request: r, route: b, proof: proof, key: id, call: &call}
+	if b.enrolled() {
+		if proof != nil {
+			d.generation = proof.generation
+		} else {
+			var rf refusal
+			d.generation, rf = p.captureGeneration(r.Context(), b.checkRoute(params.Name, tool))
+			if d.generation == 0 {
+				writeRefusal(w, m.ID, rf)
+				return
+			}
+		}
+		d.executeOperation(w, m.ID, payload)
+		return
 	}
 	present := func(op string) (protected.Reply, int) {
 		// After dispatch, losing local proof prevents a final observation.
@@ -83,24 +113,14 @@ func (p *Protected) execute(w http.ResponseWriter, r *http.Request, b originRout
 		if op == "result" {
 			unverified = http.StatusServiceUnavailable
 		}
-		peer, err := p.verifier.VerifyPeer(r.TLS)
-		if err != nil || peer.ID != b.Origin || !current() {
+		if !d.refresh() {
 			return protected.Reply{}, unverified
-		}
-		if proof == nil {
-			now := time.Now().UTC()
-			expires := now.Add(30 * time.Second)
-			if peer.ValidUntil.Before(expires) {
-				expires = peer.ValidUntil
-			}
-			call.Evidence = protected.Evidence{DelegationID: b.DelegationID, Attempt: uuid.New(), Origin: peer.ID, Route: b.Route, Binding: b.Binding, Revision: b.Revision, Audience: p.audience,
-				Verified: now, Expires: expires, Digest: protected.Hash(inv)}
 		}
 		reply, status := p.post(r.Context(), op, call)
 		if status == http.StatusForbidden {
 			return protected.Reply{}, status
 		}
-		if !current() || !call.Evidence.Fresh(time.Now()) {
+		if !d.current() || !call.Evidence.Fresh(time.Now()) {
 			return protected.Reply{}, unverified
 		}
 		return reply, status
@@ -128,22 +148,11 @@ func (p *Protected) execute(w http.ResponseWriter, r *http.Request, b originRout
 		return
 	}
 	call.AuthorizationID = auth.AuthorizationID
-	params.Arguments = args
-	m.Params, err = json.Marshal(params)
-	if err != nil {
-		writeRefusal(w, m.ID, notPermitted)
-		return
-	}
-	payload, err := json.Marshal(m)
-	if err != nil {
-		writeRefusal(w, m.ID, notPermitted)
-		return
-	}
 	if owner, status := present("dispatch"); status != http.StatusOK || owner.AuthorizationID != auth.AuthorizationID {
 		writeRefusal(w, m.ID, notPermitted)
 		return
 	}
-	response, outcome := p.sendOnce(r, b, payload, m.ID, current)
+	response, outcome := p.sendOnce(r, b, payload, m.ID, d.current)
 	if auth.OutcomeDueBy != nil {
 		report := protected.Outcome{AuthorizationID: auth.AuthorizationID, Outcome: string(outcome)}
 		// A failed settlement leaves a durable claim for unknown Outcome handling.
@@ -169,9 +178,42 @@ func (p *Protected) execute(w http.ResponseWriter, r *http.Request, b originRout
 	writeJSON(w, json.RawMessage(response))
 }
 
-func (p *Protected) current(r *http.Request, b originRoute) bool {
-	peer, err := p.verifier.VerifyPeer(r.TLS)
-	return err == nil && peer.ID == b.Origin
+// A delivery retains the original TLS connection and any one-use
+// gateway confirmation. A dedicated call makes a fresh observation
+// at each step. A shared call must keep the same confirmed evidence.
+type delivery struct {
+	gate       *Protected
+	request    *http.Request
+	route      originRoute
+	proof      *confirmed
+	key        uuid.UUID
+	call       *protected.Call
+	generation int64
+	claimant   uuid.UUID
+}
+
+func (d *delivery) current() bool {
+	peer, err := d.gate.verifier.VerifyPeer(d.request.TLS)
+	return err == nil && peer.ID == d.route.Origin && (d.proof == nil || d.proof.valid(d.gate.verifier) && d.call.Evidence.Fresh(time.Now()))
+}
+
+func (d *delivery) refresh() bool {
+	if d.proof != nil {
+		return d.current()
+	}
+	peer, err := d.gate.verifier.VerifyPeer(d.request.TLS)
+	b := d.route
+	if err != nil || peer.ID != b.Origin {
+		return false
+	}
+	now := time.Now().UTC()
+	expires := now.Add(30 * time.Second)
+	if peer.ValidUntil.Before(expires) {
+		expires = peer.ValidUntil
+	}
+	d.call.Evidence = protected.Evidence{DelegationID: b.DelegationID, Attempt: uuid.New(), Origin: peer.ID, Route: b.Route, Binding: b.Binding, Revision: b.Revision,
+		Audience: d.gate.audience, Verified: now, Expires: expires, Digest: protected.Hash(d.call.Invocation)}
+	return d.call.Evidence.Fresh(now)
 }
 
 func (p *Protected) sendOnce(r *http.Request, b originRoute, payload, id json.RawMessage, current func() bool) ([]byte, gen.ReportedOutcome) {
@@ -179,19 +221,12 @@ func (p *Protected) sendOnce(r *http.Request, b originRoute, payload, id json.Ra
 	if err != nil || !current() {
 		return nil, gen.NotExecuted
 	}
-	res, err := p.provider.Do(req) //nolint:gosec // fixed operator-supplied route
-	if err != nil {
-		if neverSent(err) {
-			return nil, gen.NotExecuted
-		}
-		return nil, gen.Unknown
+	req.GetBody = nil
+	success := succeeded
+	if b.enrolled() {
+		success = toolSucceeded
 	}
-	defer res.Body.Close()
-	reply, err := readReply(res, id, io.Discard)
-	if err != nil || res.StatusCode != http.StatusOK || !succeeded(reply) {
-		return nil, gen.Unknown
-	}
-	return reply, gen.Executed
+	return sendProvider(p.provider, req, id, success)
 }
 
 // Discovery is local to the allowed route. It never opens a provider
@@ -202,7 +237,11 @@ func (p *Protected) discovery(w http.ResponseWriter, r *http.Request, b originRo
 	if b.Gateway != "" {
 		want = b.Gateway
 	}
-	if err != nil || peer.ID != want || !p.Ready(r.Context()) {
+	if err != nil || peer.ID != want || !p.routeReady(r.Context(), b) {
+		http.Error(w, "protected route unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if peer, err = p.verifier.VerifyPeer(r.TLS); err != nil || peer.ID != want {
 		http.Error(w, "protected route unavailable", http.StatusServiceUnavailable)
 		return
 	}

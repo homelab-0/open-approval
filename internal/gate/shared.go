@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/homelab-0/open-approval/internal/callinput"
 	"github.com/homelab-0/open-approval/internal/protected"
 	"github.com/homelab-0/open-approval/internal/workload"
 )
@@ -21,6 +20,7 @@ import (
 // Keep only the sanitized call, never a credential or session from the gateway.
 type offer struct {
 	route             originRoute
+	generation        int64
 	peer              *tls.ConnectionState
 	ref               uuid.UUID
 	params            callParams
@@ -69,7 +69,7 @@ func (p *Protected) offer(w http.ResponseWriter, r *http.Request, b originRoute)
 	w.Header().Set("Cache-Control", "no-store")
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 	var m message
-	if err != nil || callinput.Check(raw) != nil || json.Unmarshal(raw, &m) != nil || m.JSONRPC != "2.0" || unambiguousKeys(raw, "jsonrpc", "id", "method", "params") != nil || r.Header.Get("Mcp-Session-Id") != "" || r.Header.Get("Last-Event-Id") != "" {
+	if err != nil || b.checkInput(raw) != nil || json.Unmarshal(raw, &m) != nil || m.JSONRPC != "2.0" || unambiguousKeys(raw, "jsonrpc", "id", "method", "params") != nil || r.Header.Get("Mcp-Session-Id") != "" || r.Header.Get("Last-Event-Id") != "" {
 		rejectShared(w)
 		return
 	}
@@ -105,7 +105,18 @@ func (p *Protected) offer(w http.ResponseWriter, r *http.Request, b originRoute)
 	if peer.ValidUntil.Before(end) {
 		end = peer.ValidUntil
 	}
-	nonce := p.challenges.add(&offer{route: b, peer: r.TLS, ref: ref, params: params, observed: now, expires: end})
+	o := &offer{route: b, peer: r.TLS, ref: ref, params: params, observed: now, expires: end}
+	// Pin the generation before the gateway sees the challenge. Looking
+	// it up at confirmation would revive a challenge after pause/resume.
+	if b.enrolled() {
+		o.generation, _ = p.captureGeneration(r.Context(), b.checkRoute(params.Name, b.server.Tools[params.Name]))
+		fresh, err := p.verifier.VerifyPeer(r.TLS)
+		if o.generation < 1 || err != nil || fresh.ID != b.Gateway || !time.Now().Before(end) {
+			rejectShared(w)
+			return
+		}
+	}
+	nonce := p.challenges.add(o)
 	if nonce == uuid.Nil {
 		rejectShared(w)
 		return

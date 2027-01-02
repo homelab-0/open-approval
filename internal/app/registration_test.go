@@ -42,6 +42,7 @@ func TestRotation_PreservesAccessOnlyForCurrentCredentials(t *testing.T) {
 	oa := oatest.Start(t, household)
 	gw := oa.Integration(gatewayToken)
 	approvedInvocation(t, oa, gw, "one")
+	waiting := pendingRef(t, authorize(gw, "alice-assistant", "two", "before-rotation"))
 	stale := oa.Replica()
 	old := oatest.Hash("alice-assistant")
 	next := oatest.Hash("v2")
@@ -56,12 +57,20 @@ func TestRotation_PreservesAccessOnlyForCurrentCredentials(t *testing.T) {
 	gw = oa.Integration(gatewayToken)
 	refusedWith(t, authorize(stale.Integration(gatewayToken), "alice-assistant", "one", "stale"), "runtime_disabled")
 	allowed(t, withCredential(gw, "v2", "one", "use"))
-	pendingRef(t, authorize(gw, "alice-assistant", "two", "overlap"))
+	for _, res := range []*oatest.Response{
+		authorize(gw, "alice-assistant", "two", "overlap"),
+		withCredential(gw, "v2", "two", "current"),
+	} {
+		if again := pendingRef(t, res); again.Id != waiting.Id {
+			t.Fatal("credential rotation replaced the pending request")
+		}
+	}
 	oa.Clock.Advance(time.Hour)
 	refusedWith(t, authorize(gw, "alice-assistant", "two", "expired"), "runtime_disabled")
 	oa = oa.Restart(revision(strings.Replace(household, old, next, 1), 3))
 	gw = oa.Integration(gatewayToken)
 	refusedWith(t, authorize(gw, "alice-assistant", "two", "retired"), "runtime_disabled")
+	oa.CheckReviews(oatest.ReviewCounts{Requests: 2, Decisions: 1, Grants: 1, Consumed: 1, Authorizations: 1})
 }
 
 func TestRuntimeRevision_RejectsRollbackAndRetiredIDs(t *testing.T) {

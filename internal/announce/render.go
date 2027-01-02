@@ -94,8 +94,16 @@ func decisionMessage(a approval.Announcement, verdict approval.Verdict, publicUR
 // whose Outcome is unknown, and a link to where it is settled.
 func outcomeMessage(o approval.OutcomePage, publicURL *url.URL) channel.Message {
 	var b strings.Builder
-	fmt.Fprintf(&b, "**No one knows whether this ran: %s**\n", o.Title)
-	fmt.Fprintf(&b, "%s ran %s on %s at %s.\n", o.RuntimeID, o.ActionID, o.ConnectionLabel, o.AuthorizedAt.UTC().Format(whenLayout))
+	if o.Unsettled {
+		fmt.Fprintf(&b, "**No one knows whether this ran · %s**\n", o.ActionID)
+	} else {
+		fmt.Fprintf(&b, "**Outcome settled · %s**\n", o.ActionID)
+	}
+	source := "Grant"
+	if o.Source == "policy" {
+		source = "Policy"
+	}
+	fmt.Fprintf(&b, "Allowed by %s · %s requested %s on %s at %s.\n", source, o.RuntimeID, o.ActionID, o.ConnectionLabel, o.AuthorizedAt.UTC().Format(whenLayout))
 	fmt.Fprintf(&b, "Permission: %s\n", o.Permission)
 	switch {
 	case o.Unsettled:

@@ -1,7 +1,7 @@
 // Package gate is the MCP Gate (ADR-0005): it sits in front of privileged MCP
-// servers and lets a tool call through to one only once open-approval
-// authorizes it. Every other message passes through untouched, so the gate
-// needs no MCP library and changes nothing the client or the server sends.
+// servers and lets a tool call through only once Open Approval authorizes
+// it. Enrolled credential Runtimes also require a single dispatch claim
+// and a final access check before the Gate releases the response.
 package gate
 
 import (
@@ -23,6 +23,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/homelab-0/open-approval/internal/clock"
+	"github.com/homelab-0/open-approval/internal/credential"
 	"github.com/homelab-0/open-approval/internal/token"
 )
 
@@ -64,6 +65,13 @@ type Tool struct {
 type Runtime struct {
 	// TokenSHA256 holds the hex SHA-256 of the Runtime's gate token; two at once allow rotation.
 	TokenSHA256 []string
+	// AuthorizationContract is empty for v1. Only explicit enrollment
+	// selects the single-claim credential contract for this Runtime.
+	AuthorizationContract string
+}
+
+func (rt Runtime) validContract() bool {
+	return rt.AuthorizationContract == "" || rt.AuthorizationContract == string(credential.PolicyDispatch)
 }
 
 // Options are the gate's dependencies.
@@ -97,6 +105,7 @@ type Gate struct {
 }
 
 type runtimeToken struct {
+	enrolled   bool
 	credential string
 	id         string
 	hash       []byte
@@ -119,7 +128,12 @@ const (
 
 // New returns a gate for cfg.
 func New(cfg Config, opts Options) (*Gate, error) {
+	runtimes, err := runtimeTokens(cfg.Runtimes)
+	if err != nil {
+		return nil, err
+	}
 	g := &Gate{
+		runtimes: runtimes,
 		service: &service{
 			url:   cfg.Service.URL,
 			token: cfg.Service.Token,
@@ -167,16 +181,30 @@ func New(cfg Config, opts Options) (*Gate, error) {
 	for name, server := range cfg.Servers {
 		g.servers[name] = &mcpServer{name: name, Server: server}
 	}
-	for id, rt := range cfg.Runtimes {
+	return g, nil
+}
+
+func runtimeTokens(runtimes map[string]Runtime) ([]runtimeToken, error) {
+	var tokens []runtimeToken
+	seen := make(map[string]bool)
+	for id, rt := range runtimes {
+		if !rt.validContract() {
+			return nil, fmt.Errorf("runtime %s: unsupported authorization contract", id)
+		}
 		for _, h := range rt.TokenSHA256 {
 			hash, err := hex.DecodeString(h)
 			if err != nil || len(hash) != sha256.Size {
 				return nil, fmt.Errorf("runtime %s: token_sha256 must be 64 hex characters", id)
 			}
-			g.runtimes = append(g.runtimes, runtimeToken{id: id, hash: hash, credential: token.CredentialID(hex.EncodeToString(hash))})
+			canonical := hex.EncodeToString(hash)
+			if seen[canonical] {
+				return nil, errors.New("each Gate token must select exactly one Runtime")
+			}
+			seen[canonical] = true
+			tokens = append(tokens, runtimeToken{id: id, hash: hash, credential: token.CredentialID(canonical), enrolled: rt.AuthorizationContract != ""})
 		}
 	}
-	return g, nil
+	return tokens, nil
 }
 
 // Shutdown waits for Outcome reports still being sent until ctx ends, then
@@ -236,7 +264,7 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // runtime is the Runtime whose gate token made the request.
 func (g *Gate) runtime(r *http.Request) (runtimeToken, bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || token == "" {
+	if !ok || token == "" || len(r.Header.Values("Authorization")) != 1 {
 		return runtimeToken{}, false
 	}
 	sum := sha256.Sum256([]byte(token))

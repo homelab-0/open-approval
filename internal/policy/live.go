@@ -53,6 +53,7 @@ type Live struct {
 
 // LiveOptions are what Live needs to reload the Policy directory.
 type LiveOptions struct {
+	PolicyDispatch   bool
 	ClientID         string
 	SessionIdle      time.Duration
 	Dir              string
@@ -170,7 +171,7 @@ func (l *Live) reload(ctx context.Context) {
 			keep(f)
 			continue
 		}
-		t, errs := parse(f, raw)
+		t, errs := parsePolicy(f, raw, l.opts.PolicyDispatch)
 		if len(errs) == 0 && p != nil && t.Slug != p.Slug {
 			errs = []error{fmt.Errorf("%s: tenant %q can't become %q while running; restart to rename it", filepath.Base(f), p.Slug, t.Slug)}
 		}
@@ -253,6 +254,22 @@ func (l *Live) recordAll(ctx context.Context, tenants []*Tenant) (*Tenant, error
 		for _, t := range ordered {
 			if err := l.record(ctx, tx, t); err != nil {
 				failed = t
+				return err
+			}
+			var prepared *int64
+			if t.exactRules != nil {
+				if l.opts.PolicyDispatch {
+					if err := t.checkEnrollment(ctx, tx); err != nil {
+						failed = t
+						return err
+					}
+				}
+				prepared = &t.version.Number
+			}
+			// A reviewed-only startup before activation cancels preparation.
+			// After activation row security fences that writer entirely.
+			if _, err := tx.Exec(ctx, `UPDATE runtime_sets SET operation_policy=$2
+ WHERE tenant=$1 AND operation_policy IS DISTINCT FROM $2::bigint`, t.Slug, prepared); err != nil {
 				return err
 			}
 			if err := t.reconcilePeople(ctx, tx, l.opts.DeploymentIssuer); err != nil {

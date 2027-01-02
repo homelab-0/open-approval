@@ -191,6 +191,17 @@ func (c *crm) Methods() []string {
 	return slices.Clone(c.methods)
 }
 
+// Count every provider attempt, including calls that never changed a contact.
+func (c *crm) toolCalls() int {
+	n := 0
+	for _, method := range c.Methods() {
+		if method == "tools/call" {
+			n++
+		}
+	}
+	return n
+}
+
 func (c *crm) Changes() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -319,8 +330,7 @@ func TestGate_HoldsAToolCallUntilItIsApproved(t *testing.T) {
 	}
 }
 
-// approve has the Person sign in and approve the request behind a pending call.
-func approve(t *testing.T, oa *oatest.Instance, subject string, pending *mcp.CallToolResult) {
+func decisionForm(t *testing.T, oa *oatest.Instance, subject string, pending *mcp.CallToolResult) *oatest.Form {
 	t.Helper()
 	code, fields, text := refusal(t, pending)
 	url, _ := fields["url"].(string)
@@ -334,8 +344,55 @@ func approve(t *testing.T, oa *oatest.Instance, subject string, pending *mcp.Cal
 	if form == nil {
 		t.Fatalf("%s has no decision form on %s (%d):\n%s", subject, page.URL, page.Status, page.Body)
 	}
+	return form
+}
+
+// approve has the Person sign in and approve the request behind a pending call.
+func approve(t *testing.T, oa *oatest.Instance, subject string, pending *mcp.CallToolResult) {
+	t.Helper()
+	form := decisionForm(t, oa, subject, pending)
 	if done := form.Set("verdict", "approve").Submit(); done.Status != http.StatusOK {
 		t.Fatalf("approving: %d\n%s", done.Status, done.Body)
+	}
+}
+
+func TestGate_ServiceLeaseCoversASiblingRead(t *testing.T) {
+	oa := oatest.Start(t, household)
+	crm := startCRM(t)
+	tools := map[string]gate.Tool{"contacts.update": {Permission: "write"}, "contacts.list": {Permission: "read"}}
+	alice := connect(t, startGate(t, oa.APIURL, crm.URL, tools), "fakecrm", aliceToken)
+	update := map[string]any{"id": "c-1", "email": "dana@example.org"}
+	form := decisionForm(t, oa, "alice-subject", call(t, alice, "contacts.update", update))
+	page := form.Set("verdict", "approve").Set("shape", "lease").Set("ceiling", "write").Submit()
+	if page.Text("state") != "Approved" || crm.toolCalls() != 0 {
+		t.Fatal("expected a lease with no provider execution yet")
+	}
+	if res := call(t, alice, "contacts.update", update); res.IsError {
+		t.Fatalf("approved update failed: %+v", res.Content)
+	}
+	if res := call(t, alice, "contacts.list", nil); res.IsError {
+		t.Fatalf("sibling read under the lease failed: %+v", res.Content)
+	}
+	oa.CheckReviews(oatest.ReviewCounts{Requests: 1, Decisions: 1, Grants: 1, Authorizations: 2})
+	if n := crm.toolCalls(); n != 2 || !slices.Equal(crm.Changes(), []string{"c-1 email=dana@example.org"}) {
+		t.Fatalf("provider saw %d calls, changes %v", n, crm.Changes())
+	}
+}
+
+func TestGate_LiveDenialKeepsRepeatedCallsOffTheProvider(t *testing.T) {
+	oa := oatest.Start(t, household)
+	crm := startCRM(t)
+	alice := connect(t, startGate(t, oa.APIURL, crm.URL), "fakecrm", aliceToken)
+	form := decisionForm(t, oa, "alice-subject", call(t, alice, "contacts.list", nil))
+	if page := form.Set("verdict", "deny").Submit(); page.Text("state") != "Denied" {
+		t.Fatalf("denial returned %d with state %q", page.Status, page.Text("state"))
+	}
+	if code, _, text := refusal(t, call(t, alice, "contacts.list", nil)); code != "approval_denied" {
+		t.Fatalf("repeated read: %s %s", code, text)
+	}
+	oa.CheckReviews(oatest.ReviewCounts{Requests: 1, Decisions: 1})
+	if n := crm.toolCalls(); n != 0 {
+		t.Fatalf("provider saw %d calls after denial", n)
 	}
 }
 
@@ -347,7 +404,13 @@ func TestGate_LetsTheIdenticalCallThroughOnceApproved_ForThatRuntimeOnly(t *test
 	bob := connect(t, gateURL, "fakecrm", bobToken)
 	update := map[string]any{"id": "c-1", "email": "dana@example.com"}
 
-	approve(t, oa, "alice-subject", call(t, alice, "contacts.update", update))
+	request := call(t, alice, "contacts.update", update)
+	oa.CheckReviews(oatest.ReviewCounts{Requests: 1})
+	approve(t, oa, "alice-subject", request)
+	oa.CheckReviews(oatest.ReviewCounts{Requests: 1, Decisions: 1, Grants: 1})
+	if n := crm.toolCalls(); n != 0 {
+		t.Fatalf("provider saw %d calls before resubmission", n)
+	}
 	done := call(t, alice, "contacts.update", update)
 
 	if done.IsError {
@@ -368,6 +431,10 @@ func TestGate_LetsTheIdenticalCallThroughOnceApproved_ForThatRuntimeOnly(t *test
 	}
 	if got := crm.Changes(); len(got) != 1 {
 		t.Fatalf("changes = %v", got)
+	}
+	oa.CheckReviews(oatest.ReviewCounts{Requests: 2, Decisions: 1, Grants: 1, Consumed: 1, Authorizations: 1})
+	if n := crm.toolCalls(); n != 1 {
+		t.Fatalf("provider saw %d calls, want only Alice's approved update", n)
 	}
 }
 
@@ -412,6 +479,13 @@ func TestGate_ReportsHowEachApprovedWriteEnded(t *testing.T) {
 	// A tool that reports an error may still have written part of it.
 	if got := outcomes(oa); !slices.Equal(got, []string{"executed", "unknown"}) {
 		t.Fatalf("outcomes = %v", got)
+	}
+	if code, _, text := refusal(t, call(t, alice, "contacts.update", failed)); code != "outcome_unsettled" {
+		t.Fatalf("repeated uncertain write: %s %s", code, text)
+	}
+	oa.CheckReviews(oatest.ReviewCounts{Requests: 2, Decisions: 2, Grants: 2, Consumed: 2, Authorizations: 2})
+	if n := crm.toolCalls(); n != 2 {
+		t.Fatalf("provider saw %d calls, want one successful and one uncertain write", n)
 	}
 }
 

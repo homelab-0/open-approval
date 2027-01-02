@@ -4,7 +4,9 @@ Only the authenticated MCP Gate uses this API, on the dedicated service listener
 
 Use POST with a single JSON object, no query string, credentials, proxy headers or trailers. The maximum body size is 1 MiB. [The typed protocol](../internal/protected/protocol.go) defines the wire fields. Unknown or duplicate fields, arrays, nulls and unrecognized evidence fail closed. [v1](openapi.yaml) stays on the separate compatibility listener.
 
-## Operations
+The [reviewed contract](#reviewed-operations) remains the default. The [enrolled contract](#enrolled-operations) adds explicit support for Policy authority and a single-use dispatch claim. Both use the same protected listener and peer checks.
+
+## Reviewed operations
 
 | Endpoint | Required input | Success |
 | --- | --- | --- |
@@ -18,6 +20,27 @@ Use POST with a single JSON object, no query string, credentials, proxy headers 
 | `/v2/outcomes` | Only `authorization_id` and `outcome` | 204 for a write report from the original authenticated Gate. Accept `executed`, `not-executed` or `unknown`. A later definitive report can settle an unknown Outcome after retirement. |
 
 Successful Call responses use HTTP 200 and contain either `request_id`, `state` and `url`, or `authorization_id` and an optional `outcome_due_by` for writes. A 403 refusal, 409 operation conflict or 503 unavailability conveys no permission or request link. Never dispatch on a timeout, an error, a status response or a recovered Authorization alone.
+
+## Enrolled operations
+
+**Available in v0.4.0.** The service leaves this contract off by default. [Prepare the service and enroll each Runtime](../docs/upgrade-recovery.md#activate-policy-dispatch). A Gate binding with `authorization_contract: policy-dispatch-v1` requires an enrolled Runtime. Every operation carries `capability: policy-dispatch-v1`. A missing or unknown capability cannot grant access to enrolled work. Never switch to the reviewed or bearer API on failure.
+
+Use the [enrolled request types](../internal/protected/operation.go) with the existing Call evidence. A nonzero canonical UUID identifies one logical delivery across Gate replicas. The service selects the authority. An operation key already used under the previous contract remains reserved.
+
+| Endpoint | Enrolled behavior |
+| --- | --- |
+| `/v2/attempts` | Submit the configured Route and capability. Check the echoed capability, route hash and positive Runtime generation. Capture that generation before issuing a shared challenge. This check grants no permission. |
+| `/v2/authorizations` | Send a Call with the captured `generation`. HTTP 202 returns a review. HTTP 200 returns an Authorization ID, key, digest, effective Permission, Policy version, dispatch deadline and exactly one source. Verify a Grant ID for `grant` or a nonempty list of rule IDs for `policy`. |
+| `/v2/status` | Observe a review with the original key, generation and request ID. The shared gateway cannot make status calls. An approved review still requires a fresh delivery of the intended Invocation. |
+| `/v2/dispatch` | Present the authorized Call, generation, Authorization ID and a fresh Gate-generated `claimant_id`. Check the returned IDs and deadline before one provider send. A write acknowledgement starts the reporting clock. |
+| `/v2/outcomes` | The original Gate reports the Authorization ID, claimant ID, capability and Outcome. The same evidence can be reported again after a lost acknowledgement or Runtime retirement. |
+| `/v2/result` | Present the same claim. Check access again before returning any buffered response to the original caller. No provider output goes to the service. |
+
+The [reply schemas](credential-v2.yaml) for Authorization, Review, Dispatch and Release are shared across transports. Protected requests always use SPIFFE evidence. The Gate rejects provider approval fields and strips `oa_ref` from shared calls. Every personal direct action needs current, scoped consent in addition to its Delegation.
+
+A dedicated Gate takes a fresh workload observation for each operation. A shared Gate reuses the exact confirmed evidence for admission, dispatch and result checks. The service checks the Originating Session independently at each step. A pause invalidates outstanding challenges even after resume. An independent enrolled route can keep serving its user.
+
+Recover a lost Authorization reply with the same key and fresh proof. Shared recovery requires a new challenge and confirmation. A lost dispatch reply never permits another send. If execution is uncertain or result access is lost, `result_unavailable` directs the caller to check the provider. An unsettled identical change remains blocked under a new key.
 
 ## Call and evidence
 

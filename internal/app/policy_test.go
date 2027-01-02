@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/net/html"
 
+	"github.com/homelab-0/open-approval/internal/policy"
 	"github.com/homelab-0/open-approval/internal/store/db"
 	"github.com/homelab-0/open-approval/internal/testsupport/oatest"
 	"github.com/homelab-0/open-approval/internal/testsupport/pgtest"
@@ -147,6 +148,39 @@ func TestPolicy_AnEditIsPickedUpWithoutARestart(t *testing.T) {
 	if ev := eventsOfType(oa.AuditEvents(), "policy.loaded"); len(ev) != 2 || ev[1]["policy_version"] != float64(2) {
 		t.Errorf("policy.loaded = %v", ev)
 	}
+}
+
+func TestPolicy_PreviewRulesCannotReplaceTheReviewedPolicy(t *testing.T) {
+	oa := oatest.Start(t, household, reloading())
+	admin := oa.Browser(t)
+	admin.SignIn("alice-subject")
+	for _, rules := range []string{
+		`  - id: update-contact
+    match: {integration: gateway, runtime: alice-assistant, connection: conn-household-crm, action: fakecrm.contacts.update, permission: write}
+    approval: none
+`,
+		`  - id: new-tools
+    match: {integration: gateway, runtime: alice-assistant, connection: conn-household-crm}
+    approval: review_unlisted
+    requirements: [[represented_user]]
+`,
+	} {
+		candidate := replaceRules(rules)
+		if _, err := policy.CompilePreview([]byte(candidate), "https://issuer.example.org"); err != nil {
+			t.Fatal(err)
+		}
+		writePolicy(t, oa, "tenant.yaml", candidate)
+		if _, err := policy.Load(oa.PolicyDir, "https://issuer.example.org"); err == nil {
+			t.Fatal("startup accepted a preview rule")
+		}
+		waitFor(t, func() bool {
+			return rejectionOf(eventsOfType(oa.AuditEvents(), "policy.rejected"), sha256Hex(candidate)) != nil
+		})
+		if page := admin.Get("/policy"); page.Text("version") != "1" || page.Text("hash") != sha256Hex(household) {
+			t.Fatal("preview replaced the active Policy")
+		}
+	}
+	pendingRef(t, authorize(oa.Integration(gatewayToken), "alice-assistant", "dana-phone", "review-still-required"))
 }
 
 func TestPolicy_AnInvalidEditKeepsTheLastGoodVersion(t *testing.T) {
@@ -535,6 +569,9 @@ func withIntegration(doc, id, token string) string {
 // newest first.
 func rollBackTo(t *testing.T, oa *oatest.Instance, version int) {
 	t.Helper()
+	// Stop the current writer and its sweep jobs before removing tables
+	// from underneath them. The fixture restarts on the migrated schema.
+	oa.Stop()
 	migrations, err := filepath.Glob("../store/migrations/*.sql")
 	if err != nil {
 		t.Fatal(err)

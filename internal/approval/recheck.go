@@ -106,16 +106,21 @@ func invalidity(tenant *policy.Tenant, row db.ApprovalRequest) string {
 	}
 	if perm := tenant.EffectivePermission(row.Integration, row.ActionID, declared); perm.Rank() > Permission(row.EffectivePermission).Rank() {
 		return "The action's effective Permission rose to " + string(perm) + "."
+	} else if row.PermissionSource != nil && string(perm) != row.EffectivePermission {
+		return "The effective Permission changed. Submit a fresh operation."
 	}
 	switch tenant.Evaluate(policyInvocation(row)).Admission {
-	case policy.NoMatchingRule:
-		return reasonNoRule
+	case policy.Direct:
+		return "Policy no longer requires review. Submit a fresh operation."
+	case policy.Allowed:
+		return ""
 	case policy.DeniedByRule:
 		return reasonDenied
 	case policy.NoEligibleReviewer:
 		return reasonNoReviewer
+	default:
+		return reasonNoRule
 	}
-	return ""
 }
 
 // cancel cancels a pending request for the reason, unless it was settled
@@ -159,7 +164,7 @@ func (s *Service) recheck(ctx context.Context, q *db.Queries, tenant *policy.Ten
 	if !current {
 		return errors.New("stale Runtime registration")
 	}
-	row, err := q.LockTenantRequest(ctx, db.LockTenantRequestParams{ID: id, Tenant: tenant.Slug})
+	row, err := lockForDecision(ctx, q, tenant.Slug, id)
 	if err != nil {
 		return err
 	}

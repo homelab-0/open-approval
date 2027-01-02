@@ -51,7 +51,7 @@ jobs:
   dedicated:
     name: SPIRE, shared Runtimes and Helm recovery in Kubernetes
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,6 +66,7 @@ jobs:
           e2e/kubernetes/verify local dedicated
           e2e/kubernetes/verify local shared
           e2e/kubernetes/verify local recovery
+          e2e/kubernetes/verify local activation
 
   lint:
     runs-on: ubuntu-latest
@@ -92,6 +93,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Build the reviewed control from the pinned v0.3.1 commit.
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -99,6 +102,10 @@ jobs:
         run: go test -race ./...
       - name: Concurrency tests, repeated
         run: go test -race -count=20 -run 'Concurrent' ./...
+      - name: Check effects and exercise the capacity harness
+        run: |
+          go test -race -tags capacity -count=1 ./e2e/capacity
+          e2e/capacity/run smoke "$RUNNER_TEMP/capacity-smoke"
 
   e2e:
     runs-on: ubuntu-latest

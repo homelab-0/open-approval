@@ -4,6 +4,23 @@ A Person signs in through OIDC. Tenant Policy maps the verified subject to a Per
 
 Give each assistant a separate token and Runtime ID, even if two assistants represent the same Person. A backend that selects another person's valid token can act as that Runtime. Restrict the Integration credential to the Gate and test the backend's selection independently.
 
+For SPIFFE deployments, see [protected operations](protected-operations.md).
+
+## Inspect and control a Runtime
+
+Open **Agents** and search by Runtime, Person or SPIFFE ID. Tenant admins see all current registrations. A Represented User sees their own. A Reviewer can review an eligible request without gaining control of the Runtime. Check the Integration and Runtime IDs together. A credential identifies a registration. For a workload, compare the expected SPIFFE IDs, binding, connection and assignment revision with the intended deployment.
+
+The card shows review rules, direct actions, pending requests, active Grants and the last recorded Authorization. Follow **View Activity** to correlate the Authorization ID with its dispatch and Outcome. A successful Authorization alone cannot establish whether a provider made a change.
+
+### Direct access and pause
+
+These controls apply only to Runtimes enrolled in the new authorization contract. Loading a Policy does not enroll a Runtime. Existing routes keep their review flow. See the [example Policy](../examples/policy-dispatch/README.md) for direct reads, reviewed changes, explicit denials and one-time fallback.
+
+- **Allow direct actions** requires a recent sign-in by the Represented User. Confirm the exact connection, account, action, Permission and duration. For credential access, the Represented User supplies the provider account ID. A workload uses the assigned account and requires an accepted Delegation. Its consent ends no later than the earlier of delegation expiry and the registration review deadline.
+- **Withdraw consent** removes one direct permission. A valid Delegation can still allow the Runtime to request review. Automation represents nobody and has no personal consent form.
+- **Pause Runtime** works even with zero Grants. It cancels pending requests, revokes Grants and blocks new calls for this Runtime. It preserves otherwise valid consent. Check the provider for calls already dispatched. Only an admin can resume, and resuming requires fresh calls.
+- **Disable Runtime** also ends consent. Re-enabling requires an admin and does not restore consent.
+
 ## Fresh installation
 
 For a complete example, see [Enroll people and register Runtimes](deployment.md#enroll-people-and-register-runtimes). Add these fields to the Tenant Policy. Replace both placeholders with distinct credential IDs. Define the Integration, people and approval rules in the same file. An automation Runtime omits `person` and needs a rule with eligible Reviewers.
@@ -79,7 +96,7 @@ Disable blocks the whole Runtime across restarts and Policy updates. Revoke perm
 open-approval runtime resume household mcp-gate alice-assistant "$CURRENT_REVISION"
 ```
 
-Resume leaves Policy disablement and earlier revocations intact. The inbox Kill Switch revokes active Grants while keeping registration enabled.
+Operator resume leaves Policy disablement, inbox pauses and earlier revocations intact. The inbox Kill Switch revokes active Grants on existing routes. For enrolled Runtimes it also [pauses the Runtime](#direct-access-and-pause).
 
 ### Example incident
 

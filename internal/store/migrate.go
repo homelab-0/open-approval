@@ -79,6 +79,16 @@ func grantService(ctx context.Context, db *sql.DB, serviceURL string) error {
 		fmt.Sprintf("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %s TO %s", in, role),
 		fmt.Sprintf("REVOKE INSERT, UPDATE, DELETE ON %s.goose_db_version FROM %s", in, role),
 		fmt.Sprintf("REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON %s.audit_events FROM %s", in, role),
+		fmt.Sprintf("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON %[1]s.authorization_minimum, %[1]s.authorization_operations FROM %[2]s", in, role),
+		fmt.Sprintf("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON %s.runtime_controls FROM %s", in, role),
+		fmt.Sprintf("GRANT UPDATE (paused, disabled, generation, consent_revision) ON %s.runtime_controls TO %s", in, role),
+		fmt.Sprintf("REVOKE UPDATE, DELETE, TRUNCATE ON %s.direct_consents FROM %s", in, role),
+		fmt.Sprintf("REVOKE UPDATE, DELETE, TRUNCATE ON %s.review_operations FROM %s", in, role),
+		fmt.Sprintf("GRANT UPDATE (withdrawn_at) ON %s.direct_consents TO %s", in, role),
+		// The service can complete a claim and close replay, never rewrite
+		// the original authorization evidence.
+		fmt.Sprintf("REVOKE UPDATE, TRUNCATE ON %s.authorizations FROM %s", in, role),
+		fmt.Sprintf("GRANT UPDATE (dispatched_at, claimant_hash, outcome_due_by, replay_blocked, outcome, outcome_at, settled_outcome, settled_at, settled_by_kind, settled_by) ON %s.authorizations TO %s", in, role),
 		// Activation is permanent, including across service rollbacks.
 		fmt.Sprintf("REVOKE UPDATE, DELETE ON %[1]s.protected_integrations, %[1]s.interactive_runtimes, %[1]s.shared_runtimes FROM %[2]s", in, role),
 		// Ordinary reconciliation can enroll and remove members. Authorizing

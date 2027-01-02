@@ -23,6 +23,13 @@ func OperateRuntime(ctx context.Context, conn *pgx.Conn, args []string) error {
 		if err != nil {
 			return err
 		}
+		if action == "activate" {
+			// Serialize the first database-wide transition with admissions
+			// holding registration locks, including on other Tenants.
+			if _, err := tx.Exec(ctx, "LOCK TABLE runtime_sets IN EXCLUSIVE MODE"); err != nil {
+				return err
+			}
+		}
 		var revision int64
 		if err := tx.QueryRow(ctx, "SELECT revision FROM runtime_sets WHERE tenant=$1 FOR UPDATE", tenant).Scan(&revision); err != nil {
 			return err
@@ -48,6 +55,8 @@ func OperateRuntime(ctx context.Context, conn *pgx.Conn, args []string) error {
 			return err
 		}
 		switch {
+		case action == "activate" && len(args) == 5 && args[4] == event.Data["revision"]:
+			return activate(ctx, tx, event)
 		case action == "resume" && len(args) == 5 && args[4] == event.Data["revision"]:
 			if _, err := tx.Exec(ctx, "UPDATE runtime_bindings SET suspended=false WHERE integration=$1 AND runtime_id=$2", i, id); err != nil {
 				return err

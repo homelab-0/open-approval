@@ -1,0 +1,33 @@
+# Synthetic, post-enrollment example. Replace both credential verifiers.
+tenant: example
+runtime_revision: 2
+people:
+  jo: {subject: jo-subject}
+admins: [jo]
+integrations:
+  tools:
+    token_sha256: ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+runtimes:
+  tools:
+    case-assistant:
+      type: automation
+      credential_ids: ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+rules:
+  - id: read-contact
+    match: {integration: tools, runtime: case-assistant, connection: fakecrm, action: fakecrm.contacts.read, permission: read}
+    approval: none
+  - id: edit-contact
+    match:
+      integration: tools
+      runtime: case-assistant
+      connection: fakecrm
+      action: [fakecrm.contacts.note, fakecrm.contacts.update]
+      permission: write
+    requirements: [[jo]]
+  - id: block-export
+    match: {integration: tools, runtime: case-assistant, connection: fakecrm, action: fakecrm.contacts.export}
+    effect: deny
+  - id: review-other
+    match: {integration: tools, runtime: case-assistant, connection: fakecrm}
+    approval: review_unlisted
+    requirements: [[jo]]

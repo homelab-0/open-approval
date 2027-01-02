@@ -164,6 +164,26 @@ func (o origin) linkedAccount() *uuid.UUID {
 	return &o.channel.LinkedAccountID
 }
 
+// Serialize a new denial with dispatch before taking the request row lock.
+func lockForDecision(ctx context.Context, q *db.Queries, tenant string, id uuid.UUID) (db.ApprovalRequest, error) {
+	row, err := q.GetTenantRequest(ctx, db.GetTenantRequestParams{ID: id, Tenant: tenant})
+	if err != nil {
+		return row, err
+	}
+	// Requests can predate their Runtime's enrollment and have no recorded
+	// declaration source. Serialize their Decisions with new dispatches too.
+	enrolled, err := q.RequiresOperations(ctx, db.RequiresOperationsParams{Integration: row.Integration, RuntimeID: row.RuntimeID})
+	if err != nil {
+		return row, err
+	}
+	if enrolled {
+		if err := q.LockRuntime(ctx, db.LockRuntimeParams{Integration: row.Integration, RuntimeID: row.RuntimeID}); err != nil {
+			return row, err
+		}
+	}
+	return q.LockTenantRequest(ctx, db.LockTenantRequestParams{ID: id, Tenant: tenant})
+}
+
 func (s *Service) decide(ctx context.Context, tenant *policy.Tenant, reviewer string, id uuid.UUID, verdict Verdict, choice Choice, from origin) error {
 	var refusal error
 	err := s.inTx(ctx, func(q *db.Queries) error {
@@ -194,7 +214,7 @@ func (s *Service) decide(ctx context.Context, tenant *policy.Tenant, reviewer st
 					la.Channel == c.Provenance.Via && la.PlatformUserID == c.Provenance.PlatformUserID
 			}
 		}
-		row, err := q.LockTenantRequest(ctx, db.LockTenantRequestParams{ID: id, Tenant: tenant.Slug})
+		row, err := lockForDecision(ctx, q, tenant.Slug, id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

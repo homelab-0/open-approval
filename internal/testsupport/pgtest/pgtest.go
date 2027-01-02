@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -31,6 +32,28 @@ import (
 
 // ServiceRole is the database role the service connects as.
 const ServiceRole = "oa_service"
+
+// ContractPool models a compatible writer in an isolated database. It
+// cannot enroll a Runtime or activate the database minimum.
+func ContractPool(t testing.TB, url string) *pgxpool.Pool {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"api_version": "2", "delegations": "1", "interactive": "1",
+		"shared": "1", "authorization_contract": "2",
+	} {
+		cfg.ConnConfig.RuntimeParams["open_approval."+key] = value
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
 
 const (
 	image       = "postgres:17-alpine"

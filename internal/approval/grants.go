@@ -127,6 +127,10 @@ func offers(b policy.Bound, perm Permission, suggested Shape) []Offer {
 				}
 			}
 		}
+		// The Invocation's Permission is the lowest possible lease ceiling.
+		if b.AllowsGrant(o.Shape, o.Reusable, perm) {
+			continue
+		}
 		switch {
 		case o.Shape.Rank() > b.MaxShape.Rank() && b.MaxShape == ShapeExact:
 			o.Reason = "The Policy allows only this exact call."
@@ -134,7 +138,7 @@ func offers(b policy.Bound, perm Permission, suggested Shape) []Offer {
 			o.Reason = "The Policy allows at most this action, not a lease."
 		case o.Reusable && !b.AllowReusable:
 			o.Reason = "The Policy allows only one-time Grants."
-		case o.Shape == ShapeLease && len(o.Ceilings) == 0:
+		default:
 			o.Reason = "The Policy caps a lease at " + string(b.MaxCeiling) + ", below this call's " + string(perm) + "."
 		}
 	}

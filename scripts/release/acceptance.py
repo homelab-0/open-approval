@@ -9,7 +9,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parents[1] / "e2e/kubernetes"
 EXPECTED = json.loads((HERE / "effects.json").read_text())
-ORDER = ["dedicated-1.16.1", "dedicated-1.17.0", "shared", "recovery", "compatibility"]
+ORDER = ["dedicated-1.16.1", "dedicated-1.17.0", "shared", "recovery", "activation", "compatibility"]
 MATRIX = [(phase, arch) for phase in ("candidate", "public") for arch in ("amd64", "arm64")]
 REPO = "homelab-0/open-approval"
 HEX = "[0-9a-f]{64}"
@@ -119,8 +119,13 @@ def suite(name, cluster, kubelet, cases):
             "native_image": "pass", "cases": cases}
 
 
-def case(name, requests, consumed, calls):
-    return dict(name=name, requests=requests, consumed=consumed, calls=calls, result="pass")
+ACTIVATION_COUNTS = ("decisions", "issued", "policy_authorizations", "grant_authorizations",
+                     "dispatch_claims", "executed_writes", "credential_calls")
+
+
+def case(name, requests, consumed, calls, *evidence):
+    extra = dict(zip(ACTIVATION_COUNTS, evidence, strict=True)) if evidence else {}
+    return dict(name=name, requests=requests, consumed=consumed, calls=calls, result="pass", **extra)
 
 
 def validate_suites(observations):
@@ -152,7 +157,8 @@ def observations(work):
         source = work / name
         cluster, version = json.loads((source / "running").read_text())
         rows = [json.loads(line) for line in (source / "effects.jsonl").read_text().splitlines()]
-        require(all(isinstance(row, list) and len(row) == 4 for row in rows))
+        width = 4 + (len(ACTIVATION_COUNTS) if name == "activation" else 0)
+        require(all(isinstance(row, list) and len(row) == width for row in rows))
         cases = [case(*row) for row in rows]
         suites.append(suite(name, cluster, version, cases))
     return validate_suites(suites)
@@ -177,6 +183,7 @@ def dependencies():
     for filename, names in {
         "cluster.py": ["dex", "open-connector", "python", "postgres"],
         "recovery.py": ["previous_image", "previous_chart"],
+        "activation.py": ["activation_image", "activation_chart"],
         "verify": ["kind_node"],
         "dedicated/spire.yaml": ["server-1.16.1", "init", "agent-1.16.1", "csi", "registrar"],
         "dedicated/spire-1.17.0.yaml": ["server-1.17.0", "agent-1.17.0"],
@@ -184,14 +191,18 @@ def dependencies():
         ids = re.findall("@(" + DIGEST + ")", (FIXTURES / filename).read_text())
         pins.update(zip(names, ids, strict=True))
     chart, = re.findall("^sha=(" + HEX + ")$", (FIXTURES / "dedicated/install").read_text(), re.M)
+    packages = {}
+    for version, source in (("0.2.0", "recovery.py"), ("0.3.1", "activation.py")):
+        packages[version], = re.findall('^package = "(' + HEX + ')"$', (FIXTURES / source).read_text(), re.M)
     return {"kind": "v0.32.0", "spire_chart": "0.31.2", "spire_chart_sha256": chart,
-            "spire": ["1.16.1", "1.17.0"], "upgrade_from": "0.2.0", "fixture_images": pins}
+            "spire": ["1.16.1", "1.17.0"], "upgrade_from": list(packages),
+            "upgrade_chart_sha256": packages, "fixture_images": pins}
 
 
 def assemble(proofs):
     require(len({s["cluster"] for p in proofs for s in p["suites"]}) == len(proofs)*len(ORDER))
-    return dict(schema=1, target=target(), result="pass", dependencies=dependencies(), proofs=proofs,
-                counts="Deltas per case. Recovery calls count protected dispatches. Each recovery compatibility case also checks one separate provider call.",
+    return dict(schema=2, target=target(), result="pass", dependencies=dependencies(), proofs=proofs,
+                counts="Deltas per case. Activation counts both providers and distinguishes Policy from Grant authority. Recovery counts protected dispatches and independently checks the credential provider.",
                 reproduce=["Use docs/releases.md at the recorded source commit on each native Linux architecture.",
                            "scripts/release/test-images.sh dist/candidate candidate",
                            "scripts/release/reproduce.sh v{version} {run} {attempt}".format(**target())])

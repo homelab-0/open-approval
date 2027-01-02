@@ -77,10 +77,10 @@ func lossyDNS(t *testing.T, kind dnsmessage.Type, drop func() bool) gate.Protect
 	}}
 }
 
-func testIdentity(t *testing.T, ca *spiffetest.CA, id, peer string) *workload.SPIFFE {
+func testIdentity(t *testing.T, ca *spiffetest.CA, id string, peers ...string) *workload.SPIFFE {
 	t.Helper()
 	socket := spiffetest.Start(t, ca.Issue(t, id, time.Now().Add(time.Hour)))
-	v, err := workload.NewSPIFFE(t.Context(), workload.Config{Socket: socket.Endpoint, ID: id, Peers: []string{peer}}, clock.Real{})
+	v, err := workload.NewSPIFFE(t.Context(), workload.Config{Socket: socket.Endpoint, ID: id, Peers: peers}, clock.Real{})
 	if err != nil {
 		t.Fatal(err)
 	}

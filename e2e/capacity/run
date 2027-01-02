@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Compare the reviewed release with this working tree. No kubeconfig or DSN.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+ref=99738796ca64d21daed70c7eb25f019910369941 # v0.3.1
+case "${1:-}" in
+    smoke) seconds=6; rates=(10) ;;
+    measure) seconds=600; rates=(1 10) ;;
+    *) echo "usage: $0 smoke|measure NEW_OUTPUT_DIR" >&2; exit 2 ;;
+esac
+mkdir -p -- "$(dirname "${2:?supply a new output directory}")"
+mkdir -- "$2"
+out=$(cd "$2" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/old"
+git archive "$ref" | tar -x -C "$tmp/old"
+mkdir "$tmp/old/e2e/capacity"
+cp e2e/capacity/*_test.go "$tmp/old/e2e/capacity/"
+(cd "$tmp/old" && go test -c -tags capacity,control -o "$tmp/control" ./e2e/capacity)
+go test -c -tags capacity -o "$tmp/candidate" ./e2e/capacity
+pids=()
+for rate in "${rates[@]}"; do
+    for scenario in control direct mixed; do
+        testbin=candidate
+        if [[ $scenario == control ]]; then testbin=control; fi
+        name=$scenario-$rate
+        echo "Starting $name ($seconds seconds)"
+        GOMAXPROCS=2 GOMEMLIMIT=768MiB CAPACITY_SECONDS=$seconds CAPACITY_RATE=$rate \
+            CAPACITY_CASE=$scenario CAPACITY_OUTPUT="$tmp/$name.json" \
+            "$tmp/$testbin" -test.run '^TestCapacity$' -test.timeout=18m -test.v >"$tmp/$name.log" 2>&1 &
+        pids+=("$!")
+    done
+done
+result=0
+for pid in "${pids[@]}"; do wait "$pid" || result=1; done
+if ((result)); then
+    for log in "$tmp/"*.log; do
+        if ! grep -q '^PASS$' "$log"; then echo "Failed ${log##*/}" >&2; tail -14 "$log" >&2; fi
+    done
+    exit 1
+fi
+for rate in "${rates[@]}"; do
+    for scenario in control direct mixed; do
+        cp "$tmp/$scenario-$rate.json" "$out/"
+    done
+done
+echo "Verified reports in $out"
