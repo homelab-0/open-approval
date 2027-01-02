@@ -19,7 +19,7 @@ Software that dispatches agents' tool calls to providers, such as Open Connector
 _Avoid_: Gateway (alone), proxy, the approval gateway
 
 **MCP Gate**:
-open-approval's own **Integration** in front of privileged MCP servers: it lets a tool call through to a server only once an **Authorization** covers it, and knows each **Runtime** by its gate token.
+Open Approval's **Integration** in front of privileged MCP servers. It identifies the **Runtime** and forwards a tool call only when an **Authorization** covers it.
 _Avoid_: Proxy, relay, wrapper, approval gateway
 
 **Person**:
@@ -39,11 +39,59 @@ One agent backend identity within an **Integration**, independent of its display
 _Avoid_: Agent, bot, session
 
 **Runtime Registration**:
-The association of a **Runtime** with an **Integration**, its accepted credentials and, for a personal **Runtime**, a **Represented User**. A retired registration’s ID remains reserved even if a new **Runtime** takes the same display name.
+The record binding a **Runtime** to an **Integration**, the evidence accepted for that **Runtime** and any **Represented User**. A retired registration’s ID remains reserved even if a new **Runtime** takes the same display name.
 _Avoid_: Enrollment, login
 
+**Assignment Revision**:
+The version of a particular **Runtime**’s assignment to a **Represented User**. Routine credential renewal preserves it, while reassignment creates a new revision even if a former assignment is restored.
+_Avoid_: Policy version, credential version
+
+**Trust Level**:
+The minimum evidence **Policy** requires to admit an **Invocation** or use a **Grant**. A **Runtime** cannot lower this requirement.
+_Avoid_: Risk score, permission level
+
+**Workload Identity**:
+The verified identity of the software presenting a call. A shared **Tool Gateway** has its own identity even when it serves many **Runtimes**.
+_Avoid_: Runtime ID, human identity
+
+**Workload Binding**:
+An administrator-authorized association between an exact **Workload Identity** and one dedicated **Runtime** within a **Tenant** and **Integration**. Equivalent replicas can share this authority across credential renewals.
+_Avoid_: Certificate, Delegation
+
+**Delegation Request**:
+A proposal for a specific **Person** to let a particular **Runtime** request actions within a stated **Scope**, mode and duration. The proposed **Represented User** can accept or decline it.
+_Avoid_: Approval Request, Enrollment Request
+
+**Pairing**:
+The process of confirming a personal **Runtime** assignment through administrative authorization and the intended **Represented User**’s consent.
+_Avoid_: Sign-in, tool approval
+
+**Delegation**:
+Authority a **Represented User** gives a particular personal **Runtime** to request actions within an administratively permitted **Scope**. It cannot pass to another **Runtime** and confers no **Grant**, **Reviewer** rights or **Direct Consent**.
+_Avoid_: Approval, assignment of a role
+
+**Direct Consent**:
+Under the [proposed direct access model](docs/adr/0017-direct-consent.md), a **Represented User**’s separate, time-limited agreement that a particular personal **Runtime** may execute specified actions at stated **Permission** levels without review where **Policy** allows.
+_Avoid_: Blanket approval, **Grant**, pairing
+
+**Originating Session**:
+The authenticated session in which a **Person** uses a **Runtime** to initiate an **Invocation**. Two sessions of the same **Person** using the same **Runtime** remain distinct.
+_Avoid_: Inbox session, tool connection, conversation
+
+**Session Authority**:
+The trusted component that identifies the **Person** in an **Originating Session** and establishes whether that session is still active, independently of tool connection selection.
+_Avoid_: Connection selector, identity provider
+
+**Interactive Delegation**:
+A **Delegation** tied to one **Originating Session** and a particular **Runtime**. It ends with that session.
+_Avoid_: Login, session alone
+
+**Standing Delegation**:
+A separately accepted, time-limited **Delegation** allowing a personal **Runtime** to request actions even while its **Represented User** is offline. Renewal requires fresh consent.
+_Avoid_: Reusable Grant, automation Runtime
+
 **Requester**:
-The **Runtime** that raised an **Approval Request**.
+The **Runtime** that raised an **Approval Request**, even when a shared **Tool Gateway** forwarded the call.
 _Avoid_: Caller, initiator
 
 **Represented User**:
@@ -57,7 +105,7 @@ _Avoid_: Approver, steward, admin
 ### Permission lifecycle
 
 **Scope**:
-What an **Approval Request** or **Grant** covers: a fixed **Tenant**, **Integration**, **Runtime** and provider connection, plus an action and resource that a **Grant** may widen to a pattern, and a ceiling **Permission**.
+The boundary on what a **Runtime** may request or perform within one **Tenant**, **Integration**, provider connection and account. It specifies the actions, resources where applicable and **Permission** limits, which may be broader for a **Grant** than for the original **Invocation**.
 _Avoid_: Permission set, access
 
 **Permission**:
@@ -67,6 +115,10 @@ _Avoid_: Operation type, risk level, access level
 **Invocation**:
 The one concrete call an **Integration** is about to dispatch: its **Runtime**, provider connection, action, resource, effective **Permission** and a digest of its input.
 _Avoid_: Call, request, execution
+
+**Attempt**:
+One presentation of an **Invocation** with evidence of the **Runtime**’s authority. After a **Decision**, the same **Invocation** can return in a fresh **Attempt**.
+_Avoid_: Approval Request, Authorization
 
 **Approval Request**:
 An **Integration**'s ask, for one **Requester** and one **Scope**, that awaits an approving **Decision** for each of its **Review Requirements**, or one denial.
@@ -89,7 +141,7 @@ A **Grant** additionally bound to the input digest of exactly one **Invocation**
 _Avoid_: Pinned grant, argument-bound approval
 
 **Kill Switch**:
-A **Runtime**'s "Revoke all": it revokes every active **Grant** of that **Runtime** at once. Its **Represented User** can use it on their own **Runtimes**; an admin on any.
+The control a **Runtime**’s **Represented User** or a **Tenant** admin can use to revoke all its active **Grants**. Under the [proposed pause](docs/adr/0018-runtime-pause.md), an opted-in **Runtime** also stays paused until an admin resumes it, even if it held no **Grants**.
 _Avoid_: Panic button, emergency stop
 
 **Emergency Disable**:
@@ -97,11 +149,15 @@ An operator’s immediate suspension of a **Runtime** that also cancels its pend
 _Avoid_: Kill Switch, retirement
 
 **Authorization**:
-An **Integration**'s check, immediately before dispatch, that a valid **Grant** covers the action; it consumes a one-time **Grant**.
+An **Integration**’s confirmation immediately before dispatch that the **Runtime** still has authority for one exact **Invocation**. Reviewed access requires a covering **Grant** and consumes it on success if it is one-time.
 _Avoid_: Execution check, verify, redeem
 
+**Policy-backed Authorization**:
+The [proposed form of **Authorization**](docs/adr/0016-policy-backed-authorization.md) for an **Invocation** explicitly allowed by **Policy** without an **Approval Request**, **Decision** or **Grant**.
+_Avoid_: Automatic approval, automatic **Grant**
+
 **Outcome**:
-What an **Integration** reports happened after an **Authorization** for a write or destructive **Invocation**: executed, not executed, or unknown. With no report in time it is unknown. While an unknown **Outcome** is unsettled, the same **Invocation** from the same **Runtime** is refused; a late definitive report, or the **Represented User**, an eligible **Reviewer** or an admin, settles it.
+The execution state of a write or destructive **Invocation** tied to its **Authorization**, either executed, not executed or unknown. Missing evidence after possible dispatch leaves the **Outcome** unknown and blocks an identical **Invocation** by that **Runtime** until a definitive report or settlement by an eligible **Represented User**, **Reviewer** or admin.
 _Avoid_: Result, status, disposition
 
 ### Policy

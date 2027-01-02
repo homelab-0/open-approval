@@ -129,13 +129,24 @@ func (s *service) post(ctx context.Context, path, key string, body any) (apiResp
 	req.Header.Set("Authorization", "Bearer "+s.token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, application/problem+json")
-	req.Header.Set("Idempotency-Key", key)
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	} else {
+		// The enrolled protocol carries its operation key in the body.
+		// Never let the HTTP transport replay a dispatch claim.
+		req.GetBody = nil
+	}
 	res, err := s.http.Do(req)
 	if err != nil {
 		return apiResponse{}, err
 	}
 	defer res.Body.Close() //nolint:errcheck // a response body
-	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	reader := io.LimitReader(res.Body, 1<<20)
+	if key == "" {
+		// A truncated operation reply must never validate as a permit.
+		reader = &limitedReader{r: res.Body, left: 1 << 20}
+	}
+	data, err := io.ReadAll(reader)
 	if err != nil {
 		if res.StatusCode >= 400 && res.StatusCode < 500 {
 			// A 4xx is an answer even if its body is cut off, and isn't retried.

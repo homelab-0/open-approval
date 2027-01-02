@@ -60,7 +60,12 @@ func (p credentialProbe) send(t *testing.T, path, key, body string) (int, string
 
 func (p credentialProbe) read(t *testing.T) string {
 	t.Helper()
-	status, body := p.send(t, "/fakecrm/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"contacts.read","arguments":{"id":"42"}}}`)
+	return p.deliver(t, "")
+}
+
+func (p credentialProbe) deliver(t *testing.T, key string) string {
+	t.Helper()
+	status, body := p.send(t, "/fakecrm/mcp", key, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"contacts.read","arguments":{"id":"42"}}}`)
 	if status != 200 {
 		t.Fatalf("credential Gate status %d", status)
 	}
@@ -342,13 +347,18 @@ func (p credentialProbe) compatible(t *testing.T, sam browser, before int) {
 		t.Fatal("missing compatibility label")
 	}
 	sam.decide(path, "approve", 200)
-	if !strings.Contains(p.read(t), "synthetic-contact-42") || recovery(t, "catalog") != strconv.Itoa(before+1) {
+	if !strings.Contains(p.read(t), "synthetic-catalog-contact-42") || recovery(t, "catalog") != strconv.Itoa(before+1) {
 		t.Fatal("compatibility access failed")
 	}
 	grant(t, sam, path, "consumed")
 }
 
 func pair(t *testing.T, sam, alice browser, scope string) string {
+	t.Helper()
+	return recovery(t, "routes", delegate(t, sam, alice, scope), scope)
+}
+
+func delegate(t *testing.T, sam, alice browser, scope string) string {
 	t.Helper()
 	form := url.Values{"action": {"fakecrm.contacts.read"}, "ceiling": {"read"}, "days": {"30"}}
 	if scope == "both" {
@@ -364,5 +374,5 @@ func pair(t *testing.T, sam, alice browser, scope string) string {
 	if !strings.Contains(active, `id="active-tools-alice-personal">`+ref[1]+"<") {
 		t.Fatal("missing fresh consent")
 	}
-	return recovery(t, "routes", ref[1], scope)
+	return ref[1]
 }

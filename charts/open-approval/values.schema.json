@@ -47,6 +47,7 @@
     "serviceMonitor"
   ],
   "properties": {
+    "policyDispatch": {"type": "boolean"},
     "image": {
       "type": "object",
       "additionalProperties": false,

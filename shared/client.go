@@ -57,7 +57,7 @@ func Prepare(s sa.Session, i sa.Intent, args json.RawMessage) (*Pending, error) 
 	}
 	if i.Operation != "authorizations" || i.Reference != uuid.Nil || i.AuthorizationID != uuid.Nil ||
 		i.RequestID != uuid.Nil || x.Resource != nil || !strings.HasPrefix(x.Action, x.Connection+".") ||
-		len(args) > 1<<20 || callinput.Check(args) != nil {
+		len(args) > 1<<20 || callinput.CheckOperation(args) != nil {
 		return nil, ErrRefused
 	}
 	var input map[string]json.RawMessage

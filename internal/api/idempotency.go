@@ -54,7 +54,9 @@ const (
 func (s *server) idempotent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			next.ServeHTTP(w, r)
+			if s.permitsLegacy(w, r, nil) {
+				next.ServeHTTP(w, r)
+			}
 			return
 		}
 		key := r.Header.Get("Idempotency-Key")
@@ -68,6 +70,9 @@ func (s *server) idempotent(next http.Handler) http.Handler {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !s.permitsLegacy(w, r, body) {
+			return
+		}
 		hash := requestHash(r, body)
 		integ := integrationFrom(r.Context()).ID
 		ctx := r.Context()

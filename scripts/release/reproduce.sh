@@ -24,6 +24,7 @@ cosign verify-blob acceptance.json --bundle acceptance.json.sigstore.json \
   --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
 
 VERIFIER_SHA=$(sha256sum verifier.tar | cut -d' ' -f1)
+jq -e '.schema == 2' acceptance.json >/dev/null
 BUILD_ATTEMPT=$(jq -er .target.build_attempt acceptance.json)
 export VERIFIER_SHA BUILD_ATTEMPT
 for field in digest chart_digest chart_sha amd64 arm64 config_amd64 config_arm64 sbom_amd64 sbom_arm64 checksums_sha; do

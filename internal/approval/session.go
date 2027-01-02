@@ -197,10 +197,16 @@ func (s *Service) endSession(ctx context.Context, ended *endedSession) error {
 		if err != nil {
 			return err
 		}
-		if err := q.BlockSessionReplay(ctx, id); err != nil {
+		closed, err := q.BlockSessionReplay(ctx, db.BlockSessionReplayParams{SessionID: id, Now: now})
+		if err != nil {
 			return err
 		}
 		actor := audit.Actor{Kind: audit.ActorSystem, ID: "session-authority"}
+		for _, ev := range audit.CancelledDispatches(closed, audit.Event{Actor: actor, OccurredAt: now, Reason: "Originating Session ended"}) {
+			if err := audit.Append(ctx, q, ev); err != nil {
+				return err
+			}
+		}
 		record := func(ev audit.Event) error {
 			ev.Reason = "Originating Session ended"
 			ev.Data = map[string]string{"session_ref": protected.Hash(id)}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-usage() { echo "usage: verify local|candidate|public [dedicated [1.16.1|1.17.0]|shared|recovery|compatibility]" >&2; exit 2; }
+usage() { echo "usage: verify local|candidate|public [dedicated [1.16.1|1.17.0]|shared|recovery|activation|compatibility]" >&2; exit 2; }
 [[ $# -ge 1 && $# -le 3 ]] || usage
 case "$1" in local|candidate|public) ;; *) usage;; esac
 if (( $# == 1 )); then
@@ -16,9 +16,11 @@ if (( $# == 1 )); then
   "$0" "$1" dedicated
   "$0" "$1" shared
   "$0" "$1" recovery
+  "$0" "$1" activation
   exec "$0" "$1" compatibility
 fi
-case "$2" in dedicated|shared|recovery|compatibility) suite="$2";; *) usage;; esac
+case "$2" in dedicated|shared|recovery|activation|compatibility) suite="$2";; *) usage;; esac
+export OA_SUITE="$suite"
 if [[ $suite == dedicated && $# == 2 ]]; then
   reports=$(mktemp -d)
   trap 'rm -r -- "$reports"' EXIT
@@ -56,7 +58,7 @@ else
   [[ $(go env GOHOSTARCH) == "$ARCH" && $(go env GOARCH) == "$ARCH" ]]
   [[ $OA_PLATFORM =~ ^sha256:[a-f0-9]{64}$ && $OA_CONFIG =~ ^sha256:[a-f0-9]{64}$ ]]
   [[ $(sha256sum "$OA_CHART" | cut -d' ' -f1) == "$CHART_SHA" ]]
-  export OA_PLATFORM OA_CONFIG OA_SUITE="$suite"
+  export OA_PLATFORM OA_CONFIG
   : "${OA_RESULTS:?}"
 fi
 OA_CHART="$(realpath "$OA_CHART")"
@@ -123,9 +125,15 @@ elif [[ $MODE == candidate ]]; then
       --all-platforms --base-name "${OA_IMAGE%@*}" - >/dev/null
   docker exec "$cluster-control-plane" ctr -n k8s.io images tag "${OA_IMAGE%@*}:verified" "$OA_IMAGE"
 fi
-if [[ $suite == dedicated || $suite == recovery ]]; then
+if [[ $suite == dedicated || $suite == recovery || $suite == activation ]]; then
   dedicated/install
   import_local "example.org/fixture:$cluster" "$work/client.tar" >"$work/client-ref"
+  if [[ $suite == activation ]]; then
+    go test -mod=readonly -tags dedicated -count=1 -timeout 18m -v -run '^TestActivation$' . | tee "$work/tests"
+    grep -q '^--- PASS: TestActivation ' "$work/tests"
+    record
+    exit 0
+  fi
   if [[ $suite == recovery ]]; then
     go test -mod=readonly -tags dedicated -count=1 -timeout 15m -v -run '^TestRecovery$' . | tee "$work/tests"
     grep -q '^--- PASS: TestRecovery ' "$work/tests"

@@ -60,7 +60,7 @@ func (t *Tenant) assignmentActor(ctx context.Context, tx pgx.Tx, actor string, w
 	var current bool
 	var err error
 	if write {
-		err = tx.QueryRow(ctx, "SELECT revision=$2 FROM runtime_sets WHERE tenant=$1 FOR UPDATE", t.Slug, t.RuntimeRevision).Scan(&current)
+		current, err = t.LockRegistration(ctx, tx)
 	} else {
 		current, err = t.CurrentRegistration(ctx, q)
 	}
@@ -119,14 +119,8 @@ func (t *Tenant) ChangeAssignment(ctx context.Context, pool *pgxpool.Pool, clk c
 		now := clk.Now()
 		// The request could have waited behind a registration change. Keep
 		// logout, recovery and role revocation ordered with the signed-in act.
-		var session bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM sessions WHERE token_hash=$1 AND person_id=$2
- AND role_epoch=$3 AND expires_at>$4 AND last_seen_at>$5 FOR SHARE)`,
-			ch.SessionHash, person, t.RoleEpoch, now, now.Add(-ch.IdleTimeout)).Scan(&session); err != nil {
+		if err := t.checkSession(ctx, tx, person, ch.SessionHash, now, ch.IdleTimeout, false); err != nil {
 			return err
-		}
-		if !session {
-			return ErrAssignment
 		}
 		if a.Generation != ch.Generation || !a.Enabled || a.Suspended || a.Disabled != (ch.Operation == "enable") ||
 			(a.Active != nil && (!now.Before(*a.Active.ExpiresAt) || !now.Before(a.ReviewDue))) {
@@ -255,7 +249,7 @@ func (t *Tenant) applyAssignment(ctx context.Context, tx pgx.Tx, a Agent, ch Ass
 		d.Actions, d.Ceiling = ch.Actions, string(ch.Ceiling)
 		base.Reason = delegationName(d) + " narrowed."
 		base.Type = audit.DelegationNarrowed
-		changes, err := endWork(ctx, tx, base, false, d)
+		changes, err := endAuthority(ctx, tx, base, false, d)
 		if err != nil {
 			return err
 		}
@@ -332,7 +326,7 @@ func closeDelegation(ctx context.Context, tx pgx.Tx, base audit.Event, d *db.Sta
 		base.Reason = delegationName(d) + " " + state + "."
 	}
 	if d.State == "active" {
-		changes, err := endWork(ctx, tx, base, state == "expired", nil)
+		changes, err := endAuthority(ctx, tx, base, state == "expired", nil)
 		if err != nil {
 			return err
 		}

@@ -272,7 +272,7 @@ code { background: var(--surface-2); border: 1px solid var(--border); padding: 1
 .agent fieldset { flex-basis: 100%; margin: 0; min-width: 0; padding: 0; border: 0; }
 .agent legend, .agent .scope > label { color: var(--text-2); font-size: 13px; }
 .agent legend { margin-bottom: 6px; }
-.agent select, .agent input[type=number] {
+.agent select, .agent input[type=number], .agent input[type=text] {
   display: block; margin-top: 4px; padding: 7px 10px; font: inherit; color: var(--text);
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
 }

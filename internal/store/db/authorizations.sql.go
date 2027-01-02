@@ -12,6 +12,114 @@ import (
 	"github.com/google/uuid"
 )
 
+const authorizationContractSupported = `-- name: AuthorizationContractSupported :one
+SELECT authorization_contract_supported()::boolean
+`
+
+func (q *Queries) AuthorizationContractSupported(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, authorizationContractSupported)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const authorizationHistory = `-- name: AuthorizationHistory :one
+SELECT id, tenant, integration, runtime_id, grant_id, action_id, permission, digest_version, digest, authorized_at, outcome_due_by, outcome, outcome_at, settled_outcome, settled_at, settled_by_kind, settled_by, replay_blocked, source, policy_version, runtime_revision, matched_rule_ids, policy_rule_ids, operation_key_hash, principal, represented_user, person_id, credential_id, binding_id, assignment_revision, origin, gate_id, gateway, gateway_route, delegation_id, originating_session, direct_consent_id, connection_id, connection_label, account_id, account_verified, resource, declared_permission, permission_source, authority_hash, dispatch_by, dispatched_at, claimant_hash, runtime_generation FROM authorizations WHERE tenant = $1 AND id = $2
+`
+
+type AuthorizationHistoryParams struct {
+	Tenant string
+	ID     uuid.UUID
+}
+
+// The source and historical Scope survive registration changes. This lookup
+// does not depend on a Grant or on the current owner of the Runtime.
+func (q *Queries) AuthorizationHistory(ctx context.Context, arg AuthorizationHistoryParams) (Authorization, error) {
+	row := q.db.QueryRow(ctx, authorizationHistory, arg.Tenant, arg.ID)
+	var i Authorization
+	err := row.Scan(
+		&i.ID,
+		&i.Tenant,
+		&i.Integration,
+		&i.RuntimeID,
+		&i.GrantID,
+		&i.ActionID,
+		&i.Permission,
+		&i.DigestVersion,
+		&i.Digest,
+		&i.AuthorizedAt,
+		&i.OutcomeDueBy,
+		&i.Outcome,
+		&i.OutcomeAt,
+		&i.SettledOutcome,
+		&i.SettledAt,
+		&i.SettledByKind,
+		&i.SettledBy,
+		&i.ReplayBlocked,
+		&i.Source,
+		&i.PolicyVersion,
+		&i.RuntimeRevision,
+		&i.MatchedRuleIds,
+		&i.PolicyRuleIds,
+		&i.OperationKeyHash,
+		&i.Principal,
+		&i.RepresentedUser,
+		&i.PersonID,
+		&i.CredentialID,
+		&i.BindingID,
+		&i.AssignmentRevision,
+		&i.Origin,
+		&i.GateID,
+		&i.Gateway,
+		&i.GatewayRoute,
+		&i.DelegationID,
+		&i.OriginatingSession,
+		&i.DirectConsentID,
+		&i.ConnectionID,
+		&i.ConnectionLabel,
+		&i.AccountID,
+		&i.AccountVerified,
+		&i.Resource,
+		&i.DeclaredPermission,
+		&i.PermissionSource,
+		&i.AuthorityHash,
+		&i.DispatchBy,
+		&i.DispatchedAt,
+		&i.ClaimantHash,
+		&i.RuntimeGeneration,
+	)
+	return i, err
+}
+
+const authorizationOperation = `-- name: AuthorizationOperation :one
+SELECT tenant, integration, runtime_id, operation_key_hash, authority_hash, digest_version, digest, source, authorization_id FROM authorization_operations
+WHERE tenant = $1 AND integration = $2 AND operation_key_hash = $3
+`
+
+type AuthorizationOperationParams struct {
+	Tenant           string
+	Integration      string
+	OperationKeyHash string
+}
+
+// A lookup can still return an operation when its detailed history is gone.
+func (q *Queries) AuthorizationOperation(ctx context.Context, arg AuthorizationOperationParams) (AuthorizationOperation, error) {
+	row := q.db.QueryRow(ctx, authorizationOperation, arg.Tenant, arg.Integration, arg.OperationKeyHash)
+	var i AuthorizationOperation
+	err := row.Scan(
+		&i.Tenant,
+		&i.Integration,
+		&i.RuntimeID,
+		&i.OperationKeyHash,
+		&i.AuthorityHash,
+		&i.DigestVersion,
+		&i.Digest,
+		&i.Source,
+		&i.AuthorizationID,
+	)
+	return i, err
+}
+
 const consumeGrant = `-- name: ConsumeGrant :one
 UPDATE grants
 SET state = 'consumed', consumed_at = $1::timestamptz
@@ -174,11 +282,8 @@ func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
 }
 
 const getTenantClaim = `-- name: GetTenantClaim :one
-SELECT a.id, a.tenant, a.integration, a.runtime_id, a.grant_id, a.action_id, a.permission, a.digest_version, a.digest, a.authorized_at, a.outcome_due_by, a.outcome, a.outcome_at, a.settled_outcome, a.settled_at, a.settled_by_kind, a.settled_by, a.replay_blocked, g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, g.runtime_revision, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason, r.originating_session
-FROM authorizations a
-JOIN grants g ON g.id = a.grant_id
-JOIN approval_requests r ON r.id = g.approval_request_id
-WHERE a.id = $1 AND a.tenant = $2 AND a.outcome_due_by IS NOT NULL
+SELECT id, tenant, integration, runtime_id, grant_id, action_id, permission, digest_version, digest, authorized_at, outcome_due_by, outcome, outcome_at, settled_outcome, settled_at, settled_by_kind, settled_by, replay_blocked, source, policy_version, runtime_revision, matched_rule_ids, policy_rule_ids, operation_key_hash, principal, represented_user, person_id, credential_id, binding_id, assignment_revision, origin, gate_id, gateway, gateway_route, delegation_id, originating_session, direct_consent_id, connection_id, connection_label, account_id, account_verified, resource, declared_permission, permission_source, authority_hash, dispatch_by, dispatched_at, claimant_hash, runtime_generation FROM authorizations
+WHERE id = $1 AND tenant = $2 AND outcome_due_by IS NOT NULL
 `
 
 type GetTenantClaimParams struct {
@@ -186,130 +291,8 @@ type GetTenantClaimParams struct {
 	Tenant string
 }
 
-type GetTenantClaimRow struct {
-	Authorization   Authorization
-	Grant           Grant
-	ApprovalRequest ApprovalRequest
-}
-
-// One of the Tenant's claims, with its Grant and the request that issued it.
-func (q *Queries) GetTenantClaim(ctx context.Context, arg GetTenantClaimParams) (GetTenantClaimRow, error) {
+func (q *Queries) GetTenantClaim(ctx context.Context, arg GetTenantClaimParams) (Authorization, error) {
 	row := q.db.QueryRow(ctx, getTenantClaim, arg.ID, arg.Tenant)
-	var i GetTenantClaimRow
-	err := row.Scan(
-		&i.Authorization.ID,
-		&i.Authorization.Tenant,
-		&i.Authorization.Integration,
-		&i.Authorization.RuntimeID,
-		&i.Authorization.GrantID,
-		&i.Authorization.ActionID,
-		&i.Authorization.Permission,
-		&i.Authorization.DigestVersion,
-		&i.Authorization.Digest,
-		&i.Authorization.AuthorizedAt,
-		&i.Authorization.OutcomeDueBy,
-		&i.Authorization.Outcome,
-		&i.Authorization.OutcomeAt,
-		&i.Authorization.SettledOutcome,
-		&i.Authorization.SettledAt,
-		&i.Authorization.SettledByKind,
-		&i.Authorization.SettledBy,
-		&i.Authorization.ReplayBlocked,
-		&i.Grant.ID,
-		&i.Grant.Tenant,
-		&i.Grant.Integration,
-		&i.Grant.RuntimeID,
-		&i.Grant.RepresentedUser,
-		&i.Grant.ApprovalRequestID,
-		&i.Grant.Shape,
-		&i.Grant.ConnectionID,
-		&i.Grant.AccountID,
-		&i.Grant.ActionPattern,
-		&i.Grant.Resource,
-		&i.Grant.Ceiling,
-		&i.Grant.DigestVersion,
-		&i.Grant.Digest,
-		&i.Grant.OneTime,
-		&i.Grant.State,
-		&i.Grant.IssuedAt,
-		&i.Grant.ExpiresAt,
-		&i.Grant.ConsumedAt,
-		&i.Grant.PolicyVersion,
-		&i.Grant.ConnectionLabel,
-		&i.Grant.AccountVerified,
-		&i.Grant.RevokedAt,
-		&i.Grant.RuntimeRevision,
-		&i.ApprovalRequest.ID,
-		&i.ApprovalRequest.Tenant,
-		&i.ApprovalRequest.Integration,
-		&i.ApprovalRequest.RuntimeID,
-		&i.ApprovalRequest.RepresentedUser,
-		&i.ApprovalRequest.ConnectionID,
-		&i.ApprovalRequest.ConnectionLabel,
-		&i.ApprovalRequest.AccountID,
-		&i.ApprovalRequest.AccountVerified,
-		&i.ApprovalRequest.ActionID,
-		&i.ApprovalRequest.ActionTitle,
-		&i.ApprovalRequest.ActionDescription,
-		&i.ApprovalRequest.DeclaredPermission,
-		&i.ApprovalRequest.DeclaredScopes,
-		&i.ApprovalRequest.EffectivePermission,
-		&i.ApprovalRequest.Resource,
-		&i.ApprovalRequest.DigestVersion,
-		&i.ApprovalRequest.Digest,
-		&i.ApprovalRequest.Preview,
-		&i.ApprovalRequest.RequirementCount,
-		&i.ApprovalRequest.State,
-		&i.ApprovalRequest.CreatedAt,
-		&i.ApprovalRequest.ExpiresAt,
-		&i.ApprovalRequest.DecidedAt,
-		&i.ApprovalRequest.PolicyVersion,
-		&i.ApprovalRequest.SuggestedShape,
-		&i.ApprovalRequest.CancelReason,
-		&i.ApprovalRequest.OriginatingSession,
-	)
-	return i, err
-}
-
-const insertAuthorization = `-- name: InsertAuthorization :one
-INSERT INTO authorizations (
-    id, tenant, integration, runtime_id, grant_id, action_id, permission,
-    digest_version, digest, authorized_at, outcome_due_by
-) VALUES (
-    $1, $2, $3, $4, $5, $6, $7,
-    $8, $9, $10, $11
-)
-RETURNING id, tenant, integration, runtime_id, grant_id, action_id, permission, digest_version, digest, authorized_at, outcome_due_by, outcome, outcome_at, settled_outcome, settled_at, settled_by_kind, settled_by, replay_blocked
-`
-
-type InsertAuthorizationParams struct {
-	ID            uuid.UUID
-	Tenant        string
-	Integration   string
-	RuntimeID     string
-	GrantID       uuid.UUID
-	ActionID      string
-	Permission    string
-	DigestVersion int32
-	Digest        string
-	AuthorizedAt  time.Time
-	OutcomeDueBy  *time.Time
-}
-
-func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizationParams) (Authorization, error) {
-	row := q.db.QueryRow(ctx, insertAuthorization,
-		arg.ID,
-		arg.Tenant,
-		arg.Integration,
-		arg.RuntimeID,
-		arg.GrantID,
-		arg.ActionID,
-		arg.Permission,
-		arg.DigestVersion,
-		arg.Digest,
-		arg.AuthorizedAt,
-		arg.OutcomeDueBy,
-	)
 	var i Authorization
 	err := row.Scan(
 		&i.ID,
@@ -330,8 +313,152 @@ func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizati
 		&i.SettledByKind,
 		&i.SettledBy,
 		&i.ReplayBlocked,
+		&i.Source,
+		&i.PolicyVersion,
+		&i.RuntimeRevision,
+		&i.MatchedRuleIds,
+		&i.PolicyRuleIds,
+		&i.OperationKeyHash,
+		&i.Principal,
+		&i.RepresentedUser,
+		&i.PersonID,
+		&i.CredentialID,
+		&i.BindingID,
+		&i.AssignmentRevision,
+		&i.Origin,
+		&i.GateID,
+		&i.Gateway,
+		&i.GatewayRoute,
+		&i.DelegationID,
+		&i.OriginatingSession,
+		&i.DirectConsentID,
+		&i.ConnectionID,
+		&i.ConnectionLabel,
+		&i.AccountID,
+		&i.AccountVerified,
+		&i.Resource,
+		&i.DeclaredPermission,
+		&i.PermissionSource,
+		&i.AuthorityHash,
+		&i.DispatchBy,
+		&i.DispatchedAt,
+		&i.ClaimantHash,
+		&i.RuntimeGeneration,
 	)
 	return i, err
+}
+
+const insertAuthorization = `-- name: InsertAuthorization :exec
+INSERT INTO authorizations (
+    id, tenant, integration, runtime_id, grant_id, action_id, permission,
+    digest_version, digest, authorized_at, outcome_due_by,
+    source, policy_version, runtime_revision, runtime_generation, matched_rule_ids, policy_rule_ids,
+    principal, represented_user, person_id, credential_id,
+    binding_id, assignment_revision, origin, gate_id, gateway, gateway_route,
+    delegation_id, originating_session, direct_consent_id,
+    connection_id, connection_label, account_id, account_verified, resource,
+    declared_permission, permission_source, authority_hash, operation_key_hash, dispatch_by
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7,
+    $8, $9, $10, $11,
+    $12, $13::bigint, $14::bigint, $15, $16, $17,
+    CASE WHEN $18::text = '' THEN 'automation' ELSE 'personal' END,
+    NULLIF($18::text, ''),
+    (SELECT p.person_id FROM people p WHERE p.tenant = $2 AND p.handle = $18::text),
+    NULLIF($19::text,''),
+    NULLIF($20::text,''), $21, NULLIF($22::text,''), NULLIF($23::text,''),
+    NULLIF($24::text,''), NULLIF($25::text,''),
+    NULLIF($26::text,'')::uuid, $27, $28,
+    $29::text, $30::text, $31::text, $32::boolean, $33,
+    $34, $35::text, $36, $37, $38
+)
+`
+
+type InsertAuthorizationParams struct {
+	ID                 uuid.UUID
+	Tenant             string
+	Integration        string
+	RuntimeID          string
+	GrantID            *uuid.UUID
+	ActionID           string
+	Permission         string
+	DigestVersion      int32
+	Digest             string
+	AuthorizedAt       time.Time
+	OutcomeDueBy       *time.Time
+	Source             string
+	PolicyVersion      int64
+	RuntimeRevision    int64
+	RuntimeGeneration  *int64
+	MatchedRuleIds     []string
+	PolicyRuleIds      []string
+	RepresentedUser    string
+	CredentialID       string
+	BindingID          string
+	AssignmentRevision *int64
+	Origin             string
+	GateID             string
+	Gateway            string
+	GatewayRoute       string
+	DelegationID       string
+	OriginatingSession *uuid.UUID
+	DirectConsentID    *uuid.UUID
+	ConnectionID       string
+	ConnectionLabel    string
+	AccountID          string
+	AccountVerified    bool
+	Resource           *string
+	DeclaredPermission *string
+	PermissionSource   string
+	AuthorityHash      *string
+	OperationKeyHash   *string
+	DispatchBy         *time.Time
+}
+
+// Snapshot the admitted Invocation. A covering lease may have been issued
+// for a different action and under a different Policy version.
+func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizationParams) error {
+	_, err := q.db.Exec(ctx, insertAuthorization,
+		arg.ID,
+		arg.Tenant,
+		arg.Integration,
+		arg.RuntimeID,
+		arg.GrantID,
+		arg.ActionID,
+		arg.Permission,
+		arg.DigestVersion,
+		arg.Digest,
+		arg.AuthorizedAt,
+		arg.OutcomeDueBy,
+		arg.Source,
+		arg.PolicyVersion,
+		arg.RuntimeRevision,
+		arg.RuntimeGeneration,
+		arg.MatchedRuleIds,
+		arg.PolicyRuleIds,
+		arg.RepresentedUser,
+		arg.CredentialID,
+		arg.BindingID,
+		arg.AssignmentRevision,
+		arg.Origin,
+		arg.GateID,
+		arg.Gateway,
+		arg.GatewayRoute,
+		arg.DelegationID,
+		arg.OriginatingSession,
+		arg.DirectConsentID,
+		arg.ConnectionID,
+		arg.ConnectionLabel,
+		arg.AccountID,
+		arg.AccountVerified,
+		arg.Resource,
+		arg.DeclaredPermission,
+		arg.PermissionSource,
+		arg.AuthorityHash,
+		arg.OperationKeyHash,
+		arg.DispatchBy,
+	)
+	return err
 }
 
 const listActiveGrantsDecidedFrom = `-- name: ListActiveGrantsDecidedFrom :many
@@ -378,7 +505,9 @@ func (q *Queries) ListActiveGrantsDecidedFrom(ctx context.Context, arg ListActiv
 }
 
 const listTenantActiveGrants = `-- name: ListTenantActiveGrants :many
-SELECT g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, g.runtime_revision, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason, r.originating_session
+SELECT g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, g.runtime_revision, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason, r.originating_session, r.permission_source, EXISTS (
+    SELECT FROM runtime_controls c WHERE c.integration=g.integration AND c.runtime_id=g.runtime_id
+) AS enrolled
 FROM grants g JOIN approval_requests r ON r.id = g.approval_request_id
 WHERE g.tenant = $1 AND g.state = 'active' AND g.expires_at > $2
 ORDER BY g.integration, g.runtime_id, g.expires_at, g.id
@@ -392,6 +521,7 @@ type ListTenantActiveGrantsParams struct {
 type ListTenantActiveGrantsRow struct {
 	Grant           Grant
 	ApprovalRequest ApprovalRequest
+	Enrolled        bool
 }
 
 // The Tenant's active Grants with the requests that issued them, by
@@ -458,6 +588,8 @@ func (q *Queries) ListTenantActiveGrants(ctx context.Context, arg ListTenantActi
 			&i.ApprovalRequest.SuggestedShape,
 			&i.ApprovalRequest.CancelReason,
 			&i.ApprovalRequest.OriginatingSession,
+			&i.ApprovalRequest.PermissionSource,
+			&i.Enrolled,
 		); err != nil {
 			return nil, err
 		}
@@ -470,10 +602,14 @@ func (q *Queries) ListTenantActiveGrants(ctx context.Context, arg ListTenantActi
 }
 
 const listTenantUnsettled = `-- name: ListTenantUnsettled :many
-SELECT a.id, a.tenant, a.integration, a.runtime_id, a.grant_id, a.action_id, a.permission, a.digest_version, a.digest, a.authorized_at, a.outcome_due_by, a.outcome, a.outcome_at, a.settled_outcome, a.settled_at, a.settled_by_kind, a.settled_by, a.replay_blocked, g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, g.runtime_revision, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason, r.originating_session
+SELECT a.id, a.tenant, a.integration, a.runtime_id, a.grant_id, a.action_id, a.permission, a.digest_version, a.digest, a.authorized_at, a.outcome_due_by, a.outcome, a.outcome_at, a.settled_outcome, a.settled_at, a.settled_by_kind, a.settled_by, a.replay_blocked, a.source, a.policy_version, a.runtime_revision, a.matched_rule_ids, a.policy_rule_ids, a.operation_key_hash, a.principal, a.represented_user, a.person_id, a.credential_id, a.binding_id, a.assignment_revision, a.origin, a.gate_id, a.gateway, a.gateway_route, a.delegation_id, a.originating_session, a.direct_consent_id, a.connection_id, a.connection_label, a.account_id, a.account_verified, a.resource, a.declared_permission, a.permission_source, a.authority_hash, a.dispatch_by, a.dispatched_at, a.claimant_hash, a.runtime_generation, coalesce(r.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS request_id,
+    coalesce(r.action_title,a.action_id)::text AS title,
+    coalesce(a.connection_label,r.connection_label,'')::text AS label,
+    coalesce(a.represented_user,g.represented_user,'')::text AS person,
+    coalesce(a.connection_id,g.connection_id,'')::text AS connection
 FROM authorizations a
-JOIN grants g ON g.id = a.grant_id
-JOIN approval_requests r ON r.id = g.approval_request_id
+LEFT JOIN grants g ON g.id = a.grant_id
+LEFT JOIN approval_requests r ON r.id = g.approval_request_id
 WHERE a.tenant = $1 AND a.outcome_due_by IS NOT NULL AND a.settled_at IS NULL
   AND (a.outcome = 'unknown' OR (a.outcome IS NULL AND a.outcome_due_by <= $2::timestamptz))
   AND ($3::uuid IS NULL OR r.id = $3::uuid)
@@ -487,13 +623,16 @@ type ListTenantUnsettledParams struct {
 }
 
 type ListTenantUnsettledRow struct {
-	Authorization   Authorization
-	Grant           Grant
-	ApprovalRequest ApprovalRequest
+	Authorization Authorization
+	RequestID     uuid.UUID
+	Title         string
+	Label         string
+	Person        string
+	Connection    string
 }
 
-// The Tenant's unsettled claims, with their Grants and the requests that
-// issued them, oldest first; only one request's when request_id is set.
+// The request and Grant may be absent. Only legacy records need to
+// reconstruct the original actor and connection from a Grant.
 func (q *Queries) ListTenantUnsettled(ctx context.Context, arg ListTenantUnsettledParams) ([]ListTenantUnsettledRow, error) {
 	rows, err := q.db.Query(ctx, listTenantUnsettled, arg.Tenant, arg.Now, arg.RequestID)
 	if err != nil {
@@ -522,58 +661,42 @@ func (q *Queries) ListTenantUnsettled(ctx context.Context, arg ListTenantUnsettl
 			&i.Authorization.SettledByKind,
 			&i.Authorization.SettledBy,
 			&i.Authorization.ReplayBlocked,
-			&i.Grant.ID,
-			&i.Grant.Tenant,
-			&i.Grant.Integration,
-			&i.Grant.RuntimeID,
-			&i.Grant.RepresentedUser,
-			&i.Grant.ApprovalRequestID,
-			&i.Grant.Shape,
-			&i.Grant.ConnectionID,
-			&i.Grant.AccountID,
-			&i.Grant.ActionPattern,
-			&i.Grant.Resource,
-			&i.Grant.Ceiling,
-			&i.Grant.DigestVersion,
-			&i.Grant.Digest,
-			&i.Grant.OneTime,
-			&i.Grant.State,
-			&i.Grant.IssuedAt,
-			&i.Grant.ExpiresAt,
-			&i.Grant.ConsumedAt,
-			&i.Grant.PolicyVersion,
-			&i.Grant.ConnectionLabel,
-			&i.Grant.AccountVerified,
-			&i.Grant.RevokedAt,
-			&i.Grant.RuntimeRevision,
-			&i.ApprovalRequest.ID,
-			&i.ApprovalRequest.Tenant,
-			&i.ApprovalRequest.Integration,
-			&i.ApprovalRequest.RuntimeID,
-			&i.ApprovalRequest.RepresentedUser,
-			&i.ApprovalRequest.ConnectionID,
-			&i.ApprovalRequest.ConnectionLabel,
-			&i.ApprovalRequest.AccountID,
-			&i.ApprovalRequest.AccountVerified,
-			&i.ApprovalRequest.ActionID,
-			&i.ApprovalRequest.ActionTitle,
-			&i.ApprovalRequest.ActionDescription,
-			&i.ApprovalRequest.DeclaredPermission,
-			&i.ApprovalRequest.DeclaredScopes,
-			&i.ApprovalRequest.EffectivePermission,
-			&i.ApprovalRequest.Resource,
-			&i.ApprovalRequest.DigestVersion,
-			&i.ApprovalRequest.Digest,
-			&i.ApprovalRequest.Preview,
-			&i.ApprovalRequest.RequirementCount,
-			&i.ApprovalRequest.State,
-			&i.ApprovalRequest.CreatedAt,
-			&i.ApprovalRequest.ExpiresAt,
-			&i.ApprovalRequest.DecidedAt,
-			&i.ApprovalRequest.PolicyVersion,
-			&i.ApprovalRequest.SuggestedShape,
-			&i.ApprovalRequest.CancelReason,
-			&i.ApprovalRequest.OriginatingSession,
+			&i.Authorization.Source,
+			&i.Authorization.PolicyVersion,
+			&i.Authorization.RuntimeRevision,
+			&i.Authorization.MatchedRuleIds,
+			&i.Authorization.PolicyRuleIds,
+			&i.Authorization.OperationKeyHash,
+			&i.Authorization.Principal,
+			&i.Authorization.RepresentedUser,
+			&i.Authorization.PersonID,
+			&i.Authorization.CredentialID,
+			&i.Authorization.BindingID,
+			&i.Authorization.AssignmentRevision,
+			&i.Authorization.Origin,
+			&i.Authorization.GateID,
+			&i.Authorization.Gateway,
+			&i.Authorization.GatewayRoute,
+			&i.Authorization.DelegationID,
+			&i.Authorization.OriginatingSession,
+			&i.Authorization.DirectConsentID,
+			&i.Authorization.ConnectionID,
+			&i.Authorization.ConnectionLabel,
+			&i.Authorization.AccountID,
+			&i.Authorization.AccountVerified,
+			&i.Authorization.Resource,
+			&i.Authorization.DeclaredPermission,
+			&i.Authorization.PermissionSource,
+			&i.Authorization.AuthorityHash,
+			&i.Authorization.DispatchBy,
+			&i.Authorization.DispatchedAt,
+			&i.Authorization.ClaimantHash,
+			&i.Authorization.RuntimeGeneration,
+			&i.RequestID,
+			&i.Title,
+			&i.Label,
+			&i.Person,
+			&i.Connection,
 		); err != nil {
 			return nil, err
 		}
@@ -586,7 +709,7 @@ func (q *Queries) ListTenantUnsettled(ctx context.Context, arg ListTenantUnsettl
 }
 
 const lockClaim = `-- name: LockClaim :one
-SELECT id, tenant, integration, runtime_id, grant_id, action_id, permission, digest_version, digest, authorized_at, outcome_due_by, outcome, outcome_at, settled_outcome, settled_at, settled_by_kind, settled_by, replay_blocked FROM authorizations
+SELECT id, tenant, integration, runtime_id, grant_id, action_id, permission, digest_version, digest, authorized_at, outcome_due_by, outcome, outcome_at, settled_outcome, settled_at, settled_by_kind, settled_by, replay_blocked, source, policy_version, runtime_revision, matched_rule_ids, policy_rule_ids, operation_key_hash, principal, represented_user, person_id, credential_id, binding_id, assignment_revision, origin, gate_id, gateway, gateway_route, delegation_id, originating_session, direct_consent_id, connection_id, connection_label, account_id, account_verified, resource, declared_permission, permission_source, authority_hash, dispatch_by, dispatched_at, claimant_hash, runtime_generation FROM authorizations
 WHERE id = $1 AND integration = $2 AND outcome_due_by IS NOT NULL
 FOR UPDATE
 `
@@ -620,17 +743,45 @@ func (q *Queries) LockClaim(ctx context.Context, arg LockClaimParams) (Authoriza
 		&i.SettledByKind,
 		&i.SettledBy,
 		&i.ReplayBlocked,
+		&i.Source,
+		&i.PolicyVersion,
+		&i.RuntimeRevision,
+		&i.MatchedRuleIds,
+		&i.PolicyRuleIds,
+		&i.OperationKeyHash,
+		&i.Principal,
+		&i.RepresentedUser,
+		&i.PersonID,
+		&i.CredentialID,
+		&i.BindingID,
+		&i.AssignmentRevision,
+		&i.Origin,
+		&i.GateID,
+		&i.Gateway,
+		&i.GatewayRoute,
+		&i.DelegationID,
+		&i.OriginatingSession,
+		&i.DirectConsentID,
+		&i.ConnectionID,
+		&i.ConnectionLabel,
+		&i.AccountID,
+		&i.AccountVerified,
+		&i.Resource,
+		&i.DeclaredPermission,
+		&i.PermissionSource,
+		&i.AuthorityHash,
+		&i.DispatchBy,
+		&i.DispatchedAt,
+		&i.ClaimantHash,
+		&i.RuntimeGeneration,
 	)
 	return i, err
 }
 
 const lockTenantClaim = `-- name: LockTenantClaim :one
-SELECT a.id, a.tenant, a.integration, a.runtime_id, a.grant_id, a.action_id, a.permission, a.digest_version, a.digest, a.authorized_at, a.outcome_due_by, a.outcome, a.outcome_at, a.settled_outcome, a.settled_at, a.settled_by_kind, a.settled_by, a.replay_blocked, g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, g.runtime_revision, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason, r.originating_session
-FROM authorizations a
-JOIN grants g ON g.id = a.grant_id
-JOIN approval_requests r ON r.id = g.approval_request_id
-WHERE a.id = $1 AND a.tenant = $2 AND a.outcome_due_by IS NOT NULL
-FOR UPDATE OF a
+SELECT id, tenant, integration, runtime_id, grant_id, action_id, permission, digest_version, digest, authorized_at, outcome_due_by, outcome, outcome_at, settled_outcome, settled_at, settled_by_kind, settled_by, replay_blocked, source, policy_version, runtime_revision, matched_rule_ids, policy_rule_ids, operation_key_hash, principal, represented_user, person_id, credential_id, binding_id, assignment_revision, origin, gate_id, gateway, gateway_route, delegation_id, originating_session, direct_consent_id, connection_id, connection_label, account_id, account_verified, resource, declared_permission, permission_source, authority_hash, dispatch_by, dispatched_at, claimant_hash, runtime_generation FROM authorizations
+WHERE id = $1 AND tenant = $2 AND outcome_due_by IS NOT NULL
+FOR UPDATE
 `
 
 type LockTenantClaimParams struct {
@@ -638,94 +789,65 @@ type LockTenantClaimParams struct {
 	Tenant string
 }
 
-type LockTenantClaimRow struct {
-	Authorization   Authorization
-	Grant           Grant
-	ApprovalRequest ApprovalRequest
-}
-
-// Locks one of the Tenant's claims for a person to settle, with its Grant
-// and the request that issued it.
-func (q *Queries) LockTenantClaim(ctx context.Context, arg LockTenantClaimParams) (LockTenantClaimRow, error) {
+func (q *Queries) LockTenantClaim(ctx context.Context, arg LockTenantClaimParams) (Authorization, error) {
 	row := q.db.QueryRow(ctx, lockTenantClaim, arg.ID, arg.Tenant)
-	var i LockTenantClaimRow
+	var i Authorization
 	err := row.Scan(
-		&i.Authorization.ID,
-		&i.Authorization.Tenant,
-		&i.Authorization.Integration,
-		&i.Authorization.RuntimeID,
-		&i.Authorization.GrantID,
-		&i.Authorization.ActionID,
-		&i.Authorization.Permission,
-		&i.Authorization.DigestVersion,
-		&i.Authorization.Digest,
-		&i.Authorization.AuthorizedAt,
-		&i.Authorization.OutcomeDueBy,
-		&i.Authorization.Outcome,
-		&i.Authorization.OutcomeAt,
-		&i.Authorization.SettledOutcome,
-		&i.Authorization.SettledAt,
-		&i.Authorization.SettledByKind,
-		&i.Authorization.SettledBy,
-		&i.Authorization.ReplayBlocked,
-		&i.Grant.ID,
-		&i.Grant.Tenant,
-		&i.Grant.Integration,
-		&i.Grant.RuntimeID,
-		&i.Grant.RepresentedUser,
-		&i.Grant.ApprovalRequestID,
-		&i.Grant.Shape,
-		&i.Grant.ConnectionID,
-		&i.Grant.AccountID,
-		&i.Grant.ActionPattern,
-		&i.Grant.Resource,
-		&i.Grant.Ceiling,
-		&i.Grant.DigestVersion,
-		&i.Grant.Digest,
-		&i.Grant.OneTime,
-		&i.Grant.State,
-		&i.Grant.IssuedAt,
-		&i.Grant.ExpiresAt,
-		&i.Grant.ConsumedAt,
-		&i.Grant.PolicyVersion,
-		&i.Grant.ConnectionLabel,
-		&i.Grant.AccountVerified,
-		&i.Grant.RevokedAt,
-		&i.Grant.RuntimeRevision,
-		&i.ApprovalRequest.ID,
-		&i.ApprovalRequest.Tenant,
-		&i.ApprovalRequest.Integration,
-		&i.ApprovalRequest.RuntimeID,
-		&i.ApprovalRequest.RepresentedUser,
-		&i.ApprovalRequest.ConnectionID,
-		&i.ApprovalRequest.ConnectionLabel,
-		&i.ApprovalRequest.AccountID,
-		&i.ApprovalRequest.AccountVerified,
-		&i.ApprovalRequest.ActionID,
-		&i.ApprovalRequest.ActionTitle,
-		&i.ApprovalRequest.ActionDescription,
-		&i.ApprovalRequest.DeclaredPermission,
-		&i.ApprovalRequest.DeclaredScopes,
-		&i.ApprovalRequest.EffectivePermission,
-		&i.ApprovalRequest.Resource,
-		&i.ApprovalRequest.DigestVersion,
-		&i.ApprovalRequest.Digest,
-		&i.ApprovalRequest.Preview,
-		&i.ApprovalRequest.RequirementCount,
-		&i.ApprovalRequest.State,
-		&i.ApprovalRequest.CreatedAt,
-		&i.ApprovalRequest.ExpiresAt,
-		&i.ApprovalRequest.DecidedAt,
-		&i.ApprovalRequest.PolicyVersion,
-		&i.ApprovalRequest.SuggestedShape,
-		&i.ApprovalRequest.CancelReason,
-		&i.ApprovalRequest.OriginatingSession,
+		&i.ID,
+		&i.Tenant,
+		&i.Integration,
+		&i.RuntimeID,
+		&i.GrantID,
+		&i.ActionID,
+		&i.Permission,
+		&i.DigestVersion,
+		&i.Digest,
+		&i.AuthorizedAt,
+		&i.OutcomeDueBy,
+		&i.Outcome,
+		&i.OutcomeAt,
+		&i.SettledOutcome,
+		&i.SettledAt,
+		&i.SettledByKind,
+		&i.SettledBy,
+		&i.ReplayBlocked,
+		&i.Source,
+		&i.PolicyVersion,
+		&i.RuntimeRevision,
+		&i.MatchedRuleIds,
+		&i.PolicyRuleIds,
+		&i.OperationKeyHash,
+		&i.Principal,
+		&i.RepresentedUser,
+		&i.PersonID,
+		&i.CredentialID,
+		&i.BindingID,
+		&i.AssignmentRevision,
+		&i.Origin,
+		&i.GateID,
+		&i.Gateway,
+		&i.GatewayRoute,
+		&i.DelegationID,
+		&i.OriginatingSession,
+		&i.DirectConsentID,
+		&i.ConnectionID,
+		&i.ConnectionLabel,
+		&i.AccountID,
+		&i.AccountVerified,
+		&i.Resource,
+		&i.DeclaredPermission,
+		&i.PermissionSource,
+		&i.AuthorityHash,
+		&i.DispatchBy,
+		&i.DispatchedAt,
+		&i.ClaimantHash,
+		&i.RuntimeGeneration,
 	)
 	return i, err
 }
 
 const lockTenantGrant = `-- name: LockTenantGrant :one
-SELECT g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, g.runtime_revision, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason, r.originating_session
+SELECT g.id, g.tenant, g.integration, g.runtime_id, g.represented_user, g.approval_request_id, g.shape, g.connection_id, g.account_id, g.action_pattern, g.resource, g.ceiling, g.digest_version, g.digest, g.one_time, g.state, g.issued_at, g.expires_at, g.consumed_at, g.policy_version, g.connection_label, g.account_verified, g.revoked_at, g.runtime_revision, r.id, r.tenant, r.integration, r.runtime_id, r.represented_user, r.connection_id, r.connection_label, r.account_id, r.account_verified, r.action_id, r.action_title, r.action_description, r.declared_permission, r.declared_scopes, r.effective_permission, r.resource, r.digest_version, r.digest, r.preview, r.requirement_count, r.state, r.created_at, r.expires_at, r.decided_at, r.policy_version, r.suggested_shape, r.cancel_reason, r.originating_session, r.permission_source
 FROM grants g JOIN approval_requests r ON r.id = g.approval_request_id
 WHERE g.id = $1 AND g.tenant = $2
 FOR UPDATE OF g
@@ -799,6 +921,7 @@ func (q *Queries) LockTenantGrant(ctx context.Context, arg LockTenantGrantParams
 		&i.ApprovalRequest.SuggestedShape,
 		&i.ApprovalRequest.CancelReason,
 		&i.ApprovalRequest.OriginatingSession,
+		&i.ApprovalRequest.PermissionSource,
 	)
 	return i, err
 }
@@ -888,9 +1011,20 @@ func (q *Queries) RecordOutcome(ctx context.Context, arg RecordOutcomeParams) er
 	return err
 }
 
-const revokeGrant = `-- name: RevokeGrant :exec
-UPDATE grants SET state = 'revoked', revoked_at = $1::timestamptz
-WHERE id = $2 AND state = 'active'
+const revokeGrant = `-- name: RevokeGrant :many
+WITH revoked AS (
+    UPDATE grants SET state = 'revoked', revoked_at = $1::timestamptz
+    WHERE grants.id = $2 AND state = 'active' RETURNING id
+), blocked AS (
+    UPDATE authorizations SET replay_blocked=true,
+        outcome=CASE WHEN dispatched_at IS NULL AND permission<>'read' THEN 'not-executed' ELSE outcome END,
+        outcome_at=CASE WHEN dispatched_at IS NULL AND permission<>'read' THEN $1::timestamptz ELSE outcome_at END
+    WHERE operation_key_hash IS NOT NULL AND NOT replay_blocked AND grant_id IN (SELECT id FROM revoked)
+    RETURNING id, operation_key_hash, dispatched_at, permission
+)
+SELECT a.id, a.tenant, a.integration, a.runtime_id, a.grant_id, a.action_id, a.permission, a.digest_version, a.digest, a.authorized_at, a.outcome_due_by, a.outcome, a.outcome_at, a.settled_outcome, a.settled_at, a.settled_by_kind, a.settled_by, a.replay_blocked, a.source, a.policy_version, a.runtime_revision, a.matched_rule_ids, a.policy_rule_ids, a.operation_key_hash, a.principal, a.represented_user, a.person_id, a.credential_id, a.binding_id, a.assignment_revision, a.origin, a.gate_id, a.gateway, a.gateway_route, a.delegation_id, a.originating_session, a.direct_consent_id, a.connection_id, a.connection_label, a.account_id, a.account_verified, a.resource, a.declared_permission, a.permission_source, a.authority_hash, a.dispatch_by, a.dispatched_at, a.claimant_hash, a.runtime_generation FROM authorizations a JOIN blocked b ON a.id=b.id
+WHERE b.operation_key_hash IS NOT NULL AND b.dispatched_at IS NULL AND b.permission<>'read'
+ORDER BY a.id
 `
 
 type RevokeGrantParams struct {
@@ -898,9 +1032,74 @@ type RevokeGrantParams struct {
 	ID  uuid.UUID
 }
 
-func (q *Queries) RevokeGrant(ctx context.Context, arg RevokeGrantParams) error {
-	_, err := q.db.Exec(ctx, revokeGrant, arg.Now, arg.ID)
-	return err
+func (q *Queries) RevokeGrant(ctx context.Context, arg RevokeGrantParams) ([]Authorization, error) {
+	rows, err := q.db.Query(ctx, revokeGrant, arg.Now, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Authorization
+	for rows.Next() {
+		var i Authorization
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tenant,
+			&i.Integration,
+			&i.RuntimeID,
+			&i.GrantID,
+			&i.ActionID,
+			&i.Permission,
+			&i.DigestVersion,
+			&i.Digest,
+			&i.AuthorizedAt,
+			&i.OutcomeDueBy,
+			&i.Outcome,
+			&i.OutcomeAt,
+			&i.SettledOutcome,
+			&i.SettledAt,
+			&i.SettledByKind,
+			&i.SettledBy,
+			&i.ReplayBlocked,
+			&i.Source,
+			&i.PolicyVersion,
+			&i.RuntimeRevision,
+			&i.MatchedRuleIds,
+			&i.PolicyRuleIds,
+			&i.OperationKeyHash,
+			&i.Principal,
+			&i.RepresentedUser,
+			&i.PersonID,
+			&i.CredentialID,
+			&i.BindingID,
+			&i.AssignmentRevision,
+			&i.Origin,
+			&i.GateID,
+			&i.Gateway,
+			&i.GatewayRoute,
+			&i.DelegationID,
+			&i.OriginatingSession,
+			&i.DirectConsentID,
+			&i.ConnectionID,
+			&i.ConnectionLabel,
+			&i.AccountID,
+			&i.AccountVerified,
+			&i.Resource,
+			&i.DeclaredPermission,
+			&i.PermissionSource,
+			&i.AuthorityHash,
+			&i.DispatchBy,
+			&i.DispatchedAt,
+			&i.ClaimantHash,
+			&i.RuntimeGeneration,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const revokeRuntimeGrants = `-- name: RevokeRuntimeGrants :many
@@ -1015,7 +1214,7 @@ func (q *Queries) TenantGrantRuntime(ctx context.Context, arg TenantGrantRuntime
 const timeOutClaim = `-- name: TimeOutClaim :one
 UPDATE authorizations SET outcome = 'unknown', outcome_at = $1::timestamptz
 WHERE id = $2 AND outcome IS NULL AND outcome_due_by <= $1::timestamptz
-RETURNING id, tenant, integration, runtime_id, grant_id, action_id, permission, digest_version, digest, authorized_at, outcome_due_by, outcome, outcome_at, settled_outcome, settled_at, settled_by_kind, settled_by, replay_blocked
+RETURNING id, tenant, integration, runtime_id, grant_id, action_id, permission, digest_version, digest, authorized_at, outcome_due_by, outcome, outcome_at, settled_outcome, settled_at, settled_by_kind, settled_by, replay_blocked, source, policy_version, runtime_revision, matched_rule_ids, policy_rule_ids, operation_key_hash, principal, represented_user, person_id, credential_id, binding_id, assignment_revision, origin, gate_id, gateway, gateway_route, delegation_id, originating_session, direct_consent_id, connection_id, connection_label, account_id, account_verified, resource, declared_permission, permission_source, authority_hash, dispatch_by, dispatched_at, claimant_hash, runtime_generation
 `
 
 type TimeOutClaimParams struct {
@@ -1046,6 +1245,37 @@ func (q *Queries) TimeOutClaim(ctx context.Context, arg TimeOutClaimParams) (Aut
 		&i.SettledByKind,
 		&i.SettledBy,
 		&i.ReplayBlocked,
+		&i.Source,
+		&i.PolicyVersion,
+		&i.RuntimeRevision,
+		&i.MatchedRuleIds,
+		&i.PolicyRuleIds,
+		&i.OperationKeyHash,
+		&i.Principal,
+		&i.RepresentedUser,
+		&i.PersonID,
+		&i.CredentialID,
+		&i.BindingID,
+		&i.AssignmentRevision,
+		&i.Origin,
+		&i.GateID,
+		&i.Gateway,
+		&i.GatewayRoute,
+		&i.DelegationID,
+		&i.OriginatingSession,
+		&i.DirectConsentID,
+		&i.ConnectionID,
+		&i.ConnectionLabel,
+		&i.AccountID,
+		&i.AccountVerified,
+		&i.Resource,
+		&i.DeclaredPermission,
+		&i.PermissionSource,
+		&i.AuthorityHash,
+		&i.DispatchBy,
+		&i.DispatchedAt,
+		&i.ClaimantHash,
+		&i.RuntimeGeneration,
 	)
 	return i, err
 }

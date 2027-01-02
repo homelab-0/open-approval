@@ -57,6 +57,10 @@ spec:
             {{- end }}
             - name: OA_AUTO_MIGRATE
               value: "false"
+            {{- if .Values.policyDispatch }}
+            - name: OA_POLICY_DISPATCH
+              value: "true"
+            {{- end }}
             - name: OA_DATABASE_URL_FILE
               value: /credentials/database-url
             - name: OA_OIDC_CLIENT_SECRET_FILE

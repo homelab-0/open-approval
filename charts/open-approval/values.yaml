@@ -10,6 +10,9 @@ image:
 
 # -- Service replicas. More than one enables a PodDisruptionBudget.
 replicaCount: 1
+
+# -- Prepare the service for explicit, one-way Runtime activation. Keep enabled after the first activation.
+policyDispatch: false
 # -- HTTPS origin of the approval inbox.
 publicUrl: https://approval.example.invalid
 oidc:

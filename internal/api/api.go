@@ -1,9 +1,8 @@
-// Package api serves the versioned Integration API (/v1).
+// Package api serves the v1 Integration API and the separate, opt-in
+// credential operations.
 //
-// Each request passes, in order: bearer authentication (resolving the
-// Integration), route matching against the OpenAPI document, the
-// Idempotency-Key check on POSTs, validation against the document, and the
-// generated router.
+// Both use bearer authentication and OpenAPI validation. Only v1
+// reserves Idempotency-Key headers and caches replies.
 package api
 
 import (
@@ -44,6 +43,9 @@ type Deps struct {
 	Clock     clock.Clock
 	PublicURL *url.URL
 	Log       *slog.Logger
+	// CredentialOperations mounts the opt-in writer on the credential
+	// listener. It cannot activate the database or enroll a Runtime.
+	CredentialOperations bool
 }
 
 // NewHandler returns the Integration API's handler.
@@ -72,6 +74,20 @@ func NewHandler(d Deps) (http.Handler, error) {
 	h = validate(h)
 	h = s.idempotent(h)
 	h = matchRoute(router, h)
+	if d.CredentialOperations {
+		operations, err := s.credentialHandler()
+		if err != nil {
+			return nil, err
+		}
+		v1 := h
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/credential/v2/") {
+				operations.ServeHTTP(w, r)
+				return
+			}
+			v1.ServeHTTP(w, r)
+		})
+	}
 	h = s.authenticate(h)
 	return h, nil
 }

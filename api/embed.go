@@ -8,3 +8,8 @@ import _ "embed"
 //
 //go:embed openapi.yaml
 var OpenAPI []byte
+
+// CredentialV2 is the separate, opt-in credential contract.
+//
+//go:embed credential-v2.yaml
+var CredentialV2 []byte

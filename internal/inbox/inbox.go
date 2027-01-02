@@ -38,14 +38,15 @@ var staticFS embed.FS
 
 // Deps are what the inbox needs.
 type Deps struct {
-	Policies  *policy.Live
-	Service   *approval.Service
-	Pool      *pgxpool.Pool
-	Clock     clock.Clock
-	PublicURL *url.URL
-	OIDC      config.OIDC
-	Sessions  config.Sessions
-	Log       *slog.Logger
+	Policies    *policy.Live
+	Service     *approval.Service
+	Pool        *pgxpool.Pool
+	Clock       clock.Clock
+	PublicURL   *url.URL
+	OIDC        config.OIDC
+	Sessions    config.Sessions
+	Log         *slog.Logger
+	AuditStdout bool
 	// Channels are the Channels a Person may link an account on.
 	Channels []channel.Channel
 	Linking  *linking.Service
@@ -118,6 +119,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /agents", s.signedIn(s.agentsPage))
 	mux.HandleFunc("GET /agents/{integration}/{runtime}", s.signedIn(s.agentsPage))
 	mux.HandleFunc("POST /agents/{integration}/{runtime}/{operation}", s.signedIn(s.changeAssignment))
+	mux.HandleFunc("POST /agents/{integration}/{runtime}/controls/{operation}", s.signedIn(s.changeControl))
 	mux.HandleFunc("GET /grants", s.signedIn(s.grantsPage))
 	mux.HandleFunc("POST /grants/{id}/revoke", s.signedIn(s.revoke))
 	mux.HandleFunc("POST /runtimes/{integration}/{runtime}/kill-switch", s.signedIn(s.killSwitch))

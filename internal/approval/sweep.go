@@ -44,6 +44,23 @@ func (s *Service) Sweep(ctx context.Context, policies *policy.Set) error {
 		return err
 	}
 	var errs []error
+	due, err := q.ExpiredDispatches(ctx, now)
+	if err != nil {
+		return err
+	}
+	for _, d := range due {
+		errs = append(errs, s.inTx(ctx, func(q *db.Queries) error {
+			rows, err := q.CloseUnclaimed(ctx, db.CloseUnclaimedParams{ID: &d.ID, Now: now})
+			if err != nil || len(rows) == 0 {
+				return err
+			}
+			ev, err := unclaimedEvent(ctx, q, rows[0], now)
+			if err != nil {
+				return err
+			}
+			return audit.Append(ctx, q, ev)
+		}))
+	}
 	for _, id := range requests {
 		errs = append(errs, s.inTx(ctx, func(q *db.Queries) error { return expireRequest(ctx, q, policies, id, now) }))
 	}
@@ -59,6 +76,18 @@ func (s *Service) Sweep(ctx context.Context, policies *policy.Set) error {
 	}
 	errs = append(errs, s.sweepSessions(ctx, policies, now))
 	return errors.Join(errs...)
+}
+
+func unclaimedEvent(ctx context.Context, q *db.Queries, a db.Authorization, now time.Time) (audit.Event, error) {
+	g, err := historicalGrant(ctx, q, a)
+	if err != nil {
+		return audit.Event{}, err
+	}
+	ev := outcomeEvent(a, g, audit.DispatchExpired, now, expirer, nil, NotExecuted)
+	if a.Permission == "read" {
+		delete(ev.Data, "outcome")
+	}
+	return ev, nil
 }
 
 // expireRequest expires a pending request past its expiry, unless it was

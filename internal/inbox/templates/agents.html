@@ -3,10 +3,15 @@
 <input type="hidden" name="generation" value="{{.Generation}}">
 {{end}}
 
+{{define "control"}}
+<input type="hidden" name="revision" value="{{.RuntimeRevision}}">
+<input type="hidden" name="generation" value="{{.Generation}}">
+{{end}}
+
 {{define "content"}}
 {{if .Single}}<a class="crumb" href="/agents">{{icon "back"}}All agents</a>{{end}}
 <div class="page-h"><div><h1>Agents</h1>
-<p>{{if .Viewer.Admin}}Manage protected Runtimes for {{.Viewer.Tenant}}.{{else}}Review which Runtimes can request actions for you.{{end}} Each action still follows the review rules in Policy.</p>
+<p>{{if .Viewer.Admin}}Manage registered Runtimes for {{.Viewer.Tenant}}.{{else}}Review which Runtimes can act for you.{{end}} Policy checks each call.</p>
 </div></div>
 {{if and (not .Single) (or (gt .Total 1) .Query)}}
 <form class="card filters" role="search" method="get" action="/agents">
@@ -20,15 +25,19 @@
 {{$a := .}}{{$id := print .Integration "-" .ID}}{{$path := print "/agents/" .Integration "/" .ID}}
 <section class="card agent" aria-labelledby="agent-{{$id}}">
   <div class="card-h">
-    <h2 id="agent-{{$id}}">{{icon "agents"}} {{if .Name}}{{.Name}}{{else}}{{.ID}}{{end}}</h2>
+    <h2 id="agent-{{$id}}">{{icon "agents"}} {{if $.Single}}{{if .Name}}{{.Name}}{{else}}{{.ID}}{{end}}{{else}}<a href="{{$path}}">{{if .Name}}{{.Name}}{{else}}{{.ID}}{{end}}</a>{{end}}</h2>
     {{if not .Available}}<span class="badge b-neutral">{{if .Suspended}}Suspended{{else}}Disabled{{end}}</span>
+    {{else if and .Control .Control.Paused}}<span class="badge b-pending">Paused</span>
     {{else if not .Person}}<span class="badge b-brand">Automation</span>
+    {{else if not .Workload}}<span class="badge b-neutral">Personal</span>
     {{else if .Proposal}}<span class="badge b-pending">Awaiting consent</span>
     {{else if .Active}}<span class="badge b-approved">Active</span>
     {{else}}<span class="badge b-neutral">No consent</span>{{end}}
   </div>
   <dl class="kv" id="registration-{{$id}}">
     <dt>Runtime</dt><dd id="assignment-{{$id}}"><code>{{.Integration}} / {{.ID}}</code> {{if .Person}}for <b dir="auto">{{$.Viewer.PersonLabel .Person}}</b>{{else}}No represented user{{end}}</dd>
+    {{if .Workload}}
+    <dt>Trust</dt><dd>SPIFFE workload identity</dd>
     <dt>Registration</dt><dd>{{$.Source}} · {{.Workload.ID}} · revision {{.Workload.Revision}}</dd>
     <dt>Expected workload</dt><dd class="mono">{{.Workload.Origin}}</dd>
     <dt>Expected MCP Gate</dt><dd class="mono">{{.GateID}}</dd>
@@ -38,14 +47,96 @@
     <dt>Connection</dt><dd>{{.Workload.Route}} · {{.Workload.Account}} <span class="small muted">(configured label · unverified)</span>{{with .Workload.Resource}} · {{.}}{{end}}</dd>
     <dt>Registered limits</dt><dd>{{range .Workload.Actions}}<code>{{.}}</code> {{end}}{{template "permission" .Workload.Ceiling}}</dd>
     <dt>Review due</dt><dd>{{template "when" .ReviewDue}}</dd>
+    {{else}}
+    <dt>Trust</dt><dd>Credential only · No independent workload verification</dd>
+    <dt>Registration</dt><dd>{{$.Source}} · revision {{$.RuntimeRevision}} · {{len .CredentialIDs}} registered credential{{if ne (len .CredentialIDs) 1}}s{{end}}</dd>
+    {{end}}
+    <dt>Direct actions</dt><dd id="direct-{{$id}}">{{with .Control}}
+      {{range .Options}}<div><code>{{.Connection}}</code> · <code>{{.Action}}</code> {{template "permission" .Permission}}</div>{{else}}None available{{end}}
+      {{if and .Person .Options}}<span class="small muted">Each action also needs personal consent for the exact account.</span>{{end}}
+    {{else}}Review only{{end}}</dd>
+    <dt>Review rules</dt><dd id="review-scope-{{$id}}">{{range .ReviewRules}}
+      <div>{{if .Deny}}Denied{{else if .Unlisted}}Review unlisted actions{{else}}Review{{end}} · {{range .Connections}}<code>{{.}}</code> {{else}}Any connection{{end}}
+        {{if not .Unlisted}} · {{range .Actions}}<code>{{.}}</code> {{else}}Any action{{end}}{{end}}
+        {{range .Permissions}}{{template "permission" .}}{{end}}</div>
+    {{else}}No matching review rules{{end}}</dd>
     <dt>Work</dt><dd id="work-{{$id}}">{{.Pending}} pending request{{if ne .Pending 1}}s{{end}} · {{.Grants}} active Grant{{if ne .Grants 1}}s{{end}}</dd>
+    <dt>Last authorization</dt><dd id="last-{{$id}}">{{with .LastAuthorization}}
+      {{template "authority" .Source}} · <code>{{.Action}}</code> {{template "permission" .Permission}} · {{template "when" .At}}
+      {{with .Outcome}}<div>Outcome · {{.}}</div>{{end}}
+      <div class="mono small muted">{{.ID}}</div>
+    {{else}}None recorded{{end}}</dd>
     {{with .History}}
     <dt>Last activity</dt><dd><details id="history-{{$id}}"><summary>{{template "when" (index . 0).At}} · Recent events</summary>
        {{range .}}<div class="small">{{template "when" .At}} · <span class="mono">{{.Type}}</span></div>{{end}}
        <a href="/activity{{if $a.Admin}}?runtime={{$a.ID}}{{end}}">View Activity</a>
     </details></dd>{{end}}
   </dl>
-  {{if .Available}}
+  {{with .Control}}
+  {{$c := .}}{{$controls := print $path "/controls"}}
+  {{$offers := .Offers}}
+  {{if and .Person (or .Direct $offers)}}
+  <div class="card-b stack" id="agreements-{{$id}}">
+    <h3>Personal consent for direct access</h3>
+    {{range $i, $d := .Direct}}
+    <div class="agent-actions">
+      <div><code>{{.ConnectionID}}</code> · {{.AccountID}} · <code>{{.ActionID}}</code> {{template "permission" .Permission}}
+        <div class="small muted">Expires {{template "when" .ExpiresAt}} · Policy version {{.PolicyVersion}}</div>
+      </div>
+      {{if $c.Owner}}<form id="withdraw-direct-{{$id}}-{{$i}}" method="post" action="{{$controls}}/withdraw">
+        {{template "control" $c}}<input type="hidden" name="consent_revision" value="{{$c.ConsentRevision}}">
+        <input type="hidden" name="reference" value="{{.ID}}">
+        <button class="btn btn-sm btn-danger">Withdraw consent</button>
+      </form>{{end}}
+    </div>
+    {{end}}
+    {{if $offers}}
+    <details><summary>Allow direct actions</summary>
+      <p class="small">These actions can run repeatedly without asking you while Policy and your consent allow them. Select only the permissions you need. {{if .Workload}}Access ends no later than the delegation expiry or registration review deadline.{{else}}Anyone using this Runtime’s credential could act for you.{{end}}</p>
+      {{if $.Recent}}
+      <form id="direct-consent-{{$id}}" method="post" action="{{$controls}}/consent" class="scope">
+        {{template "control" .}}<input type="hidden" name="consent_revision" value="{{.ConsentRevision}}">
+        <input type="hidden" name="policy_version" value="{{$.PolicyVersion}}">
+        {{with .Request}}<input type="hidden" name="reference" value="{{.ID}}">{{end}}
+        <fieldset><legend>Direct permissions · Policy version {{$.PolicyVersion}}</legend>
+          {{range $offers}}<label><input type="checkbox" name="term" value="{{.Permission}}/{{.Action}}/{{.Connection}}"> {{.Connection}} · <code>{{.Action}}</code> {{template "permission" .Permission}}</label>{{end}}
+        </fieldset>
+        {{with .Workload}}<input type="hidden" name="account" value="{{.Account}}">
+          <div>Account · {{.Account}}{{with .Resource}} · {{.}}{{end}}</div>
+        {{else}}<label>Provider account ID <input type="text" name="account" maxlength="256" autocomplete="off" required></label>{{end}}
+        <label>Days <input type="number" name="days" min="1" max="{{$.Limits.MaxStandingDays}}" value="{{$.Limits.StandingDays}}" required></label>
+        <button class="btn btn-primary">Allow selected actions</button>
+      </form>
+      {{else}}
+      <form id="reauth-{{$id}}" method="post" action="{{$controls}}/reauth" class="scope">
+        {{template "control" .}}<button class="btn">Sign in again to give consent</button>
+      </form>
+      {{end}}
+    </details>
+    {{end}}
+  </div>
+  {{end}}
+  {{if $a.Available}}
+  <div class="card-b stack">
+    {{if .Paused}}
+      <p>Paused · New calls are blocked. Only an administrator can resume this Runtime. Existing consent keeps its original expiry.</p>
+      {{if .Admin}}<form id="resume-{{$id}}" method="post" action="{{$controls}}/resume">{{template "control" .}}<button class="btn btn-sm">Resume Runtime</button></form>{{end}}
+    {{else}}
+      <p class="small">Pausing blocks new calls, cancels pending requests and revokes Grants for this Runtime. Calls already sent may still finish.</p>
+      <form id="pause-{{$id}}" method="post" action="{{$controls}}/pause">{{template "control" .}}<button class="btn btn-sm">Pause Runtime</button></form>
+    {{end}}
+    {{if not .Workload}}
+    <details class="withdraw"><summary>Disable Runtime</summary>
+      <p class="small">Disabling also ends personal consent. Re-enabling requires an administrator.</p>
+      <form id="disable-{{$id}}" method="post" action="{{$controls}}/disable">{{template "control" .}}<button class="btn btn-sm btn-danger">Confirm disable</button></form>
+    </details>
+    {{end}}
+  </div>
+  {{else if and (not .Workload) .Disabled .Admin .Enabled (not .Suspended)}}
+    <form class="card-b" id="enable-{{$id}}" method="post" action="{{$controls}}/enable">{{template "control" .}}<button class="btn">Re-enable Runtime</button></form>
+  {{end}}
+  {{end}}
+  {{if and .Workload .Available}}
   {{with .Active}}
   <div class="card-b stack" id="consent-{{$id}}">
     <h3>{{if .Interactive}}Interactive{{else}}Standing{{end}} Delegation</h3>
@@ -109,12 +200,12 @@
     {{if .Admin}}<form id="review-{{$id}}" method="post" action="{{$path}}/review">{{template "assignment" .}}<button class="btn btn-sm">Mark registration reviewed</button></form>{{end}}
     <form id="disable-{{$id}}" method="post" action="{{$path}}/disable">{{template "assignment" .}}<button class="btn btn-sm btn-danger">Disable Runtime</button></form>
   </div>
-  {{else if and .Disabled .Admin .Enabled (not .Suspended)}}
+  {{else if and .Workload .Disabled .Admin .Enabled (not .Suspended)}}
     <form class="card-b" id="enable-{{$id}}" method="post" action="{{$path}}/enable">{{template "assignment" .}}<button class="btn">Re-enable Runtime</button></form>
   {{end}}
 </section>
 {{else}}
-{{if .Query}}<div class="empty">No matching Runtimes</div>{{else}}<div class="empty" id="no-agents"><div class="ring">{{icon "agents"}}</div><div class="title">No protected Runtimes</div><div class="small">Assignments will appear here when registered in Policy.</div></div>{{end}}
+{{if .Query}}<div class="empty">No matching Runtimes</div>{{else}}<div class="empty" id="no-agents"><div class="ring">{{icon "agents"}}</div><div class="title">No registered Runtimes</div><div class="small">Assignments will appear here when registered in Policy.</div></div>{{end}}
 {{end}}
 </div>
 {{end}}

@@ -208,6 +208,10 @@ func main() {
 	require(len(result.Content) == 1 && result.Content[0].Type == "text", "missing tool response")
 	meta := result.Meta["open-approval/refusal"]
 	switch {
+	case result.Error && mode == "write" && meta.Code == "outcome_unsettled":
+		require(strings.Contains(result.Content[0].Text, "may already have run") &&
+			strings.Contains(result.Content[0].Text, "Don't retry"), "unsettled write missing warning")
+		fmt.Println("unsettled")
 	case result.Error && meta.Code == "not_permitted":
 		// Check the complete error object, including any extra metadata or
 		// fields that might disclose the existing Request or provider result.
@@ -220,7 +224,9 @@ func main() {
 	case result.Error && meta.Code == "approval_pending":
 		require(strings.HasPrefix(meta.URL, "https://inbox.test/requests/") && !strings.Contains(body, "synthetic-contact"), "bad pending response")
 		fmt.Println(strings.TrimPrefix(meta.URL, "https://inbox.test"))
-	case !result.Error && result.Content[0].Text == "synthetic-contact-42":
+	case !result.Error && tool == "contacts.update" && result.Content[0].Text == "recorded":
+		fmt.Println("written")
+	case !result.Error && tool == "contacts.read" && result.Content[0].Text == "synthetic-contact-42":
 		fmt.Println("executed")
 	default:
 		require(false, "unexpected tool response")

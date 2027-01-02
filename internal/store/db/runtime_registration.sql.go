@@ -12,6 +12,24 @@ import (
 	"github.com/google/uuid"
 )
 
+const activeRuntimeGeneration = `-- name: ActiveRuntimeGeneration :one
+SELECT coalesce(active_runtime_generation($1::text, $2::text), 0)::bigint
+`
+
+type ActiveRuntimeGenerationParams struct {
+	Integration string
+	RuntimeID   string
+}
+
+// Pin at the start of an Attempt, including a shared challenge. Zero means
+// unavailable. A confirmation must carry the original value through dispatch.
+func (q *Queries) ActiveRuntimeGeneration(ctx context.Context, arg ActiveRuntimeGenerationParams) (int64, error) {
+	row := q.db.QueryRow(ctx, activeRuntimeGeneration, arg.Integration, arg.RuntimeID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const allowsCredentials = `-- name: AllowsCredentials :one
 SELECT (NOT EXISTS (SELECT FROM protected_integrations WHERE integration = $1))::boolean
 `
@@ -42,11 +60,112 @@ func (q *Queries) BlockProtectedAuthorizations(ctx context.Context, arg BlockPro
 	return err
 }
 
+const blockRuntimeWork = `-- name: BlockRuntimeWork :many
+WITH blocked AS (
+    UPDATE authorizations SET replay_blocked=true,
+        outcome=CASE WHEN operation_key_hash IS NOT NULL AND dispatched_at IS NULL AND permission<>'read' THEN 'not-executed' ELSE outcome END,
+        outcome_at=CASE WHEN operation_key_hash IS NOT NULL AND dispatched_at IS NULL AND permission<>'read' THEN $1::timestamptz ELSE outcome_at END
+    WHERE authorizations.integration = $2 AND authorizations.runtime_id = $3 AND NOT replay_blocked
+        AND NOT(action_id=ANY($4::text[]) AND permission=ANY($5::text[]))
+        AND ($6::uuid IS NULL OR direct_consent_id=$6::uuid)
+    RETURNING id, operation_key_hash, dispatched_at, permission
+)
+SELECT a.id, a.tenant, a.integration, a.runtime_id, a.grant_id, a.action_id, a.permission, a.digest_version, a.digest, a.authorized_at, a.outcome_due_by, a.outcome, a.outcome_at, a.settled_outcome, a.settled_at, a.settled_by_kind, a.settled_by, a.replay_blocked, a.source, a.policy_version, a.runtime_revision, a.matched_rule_ids, a.policy_rule_ids, a.operation_key_hash, a.principal, a.represented_user, a.person_id, a.credential_id, a.binding_id, a.assignment_revision, a.origin, a.gate_id, a.gateway, a.gateway_route, a.delegation_id, a.originating_session, a.direct_consent_id, a.connection_id, a.connection_label, a.account_id, a.account_verified, a.resource, a.declared_permission, a.permission_source, a.authority_hash, a.dispatch_by, a.dispatched_at, a.claimant_hash, a.runtime_generation FROM authorizations a JOIN blocked b ON a.id=b.id
+WHERE b.operation_key_hash IS NOT NULL AND b.dispatched_at IS NULL AND b.permission<>'read'
+ORDER BY a.id
+`
+
+type BlockRuntimeWorkParams struct {
+	Now         time.Time
+	Integration string
+	RuntimeID   string
+	KeepActions []string
+	KeepLevels  []string
+	ConsentID   *uuid.UUID
+}
+
+func (q *Queries) BlockRuntimeWork(ctx context.Context, arg BlockRuntimeWorkParams) ([]Authorization, error) {
+	rows, err := q.db.Query(ctx, blockRuntimeWork,
+		arg.Now,
+		arg.Integration,
+		arg.RuntimeID,
+		arg.KeepActions,
+		arg.KeepLevels,
+		arg.ConsentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Authorization
+	for rows.Next() {
+		var i Authorization
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tenant,
+			&i.Integration,
+			&i.RuntimeID,
+			&i.GrantID,
+			&i.ActionID,
+			&i.Permission,
+			&i.DigestVersion,
+			&i.Digest,
+			&i.AuthorizedAt,
+			&i.OutcomeDueBy,
+			&i.Outcome,
+			&i.OutcomeAt,
+			&i.SettledOutcome,
+			&i.SettledAt,
+			&i.SettledByKind,
+			&i.SettledBy,
+			&i.ReplayBlocked,
+			&i.Source,
+			&i.PolicyVersion,
+			&i.RuntimeRevision,
+			&i.MatchedRuleIds,
+			&i.PolicyRuleIds,
+			&i.OperationKeyHash,
+			&i.Principal,
+			&i.RepresentedUser,
+			&i.PersonID,
+			&i.CredentialID,
+			&i.BindingID,
+			&i.AssignmentRevision,
+			&i.Origin,
+			&i.GateID,
+			&i.Gateway,
+			&i.GatewayRoute,
+			&i.DelegationID,
+			&i.OriginatingSession,
+			&i.DirectConsentID,
+			&i.ConnectionID,
+			&i.ConnectionLabel,
+			&i.AccountID,
+			&i.AccountVerified,
+			&i.Resource,
+			&i.DeclaredPermission,
+			&i.PermissionSource,
+			&i.AuthorityHash,
+			&i.DispatchBy,
+			&i.DispatchedAt,
+			&i.ClaimantHash,
+			&i.RuntimeGeneration,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const cancelRuntimeRequests = `-- name: CancelRuntimeRequests :many
 UPDATE approval_requests SET state='cancelled', cancel_reason = $1::text, decided_at = $2::timestamptz
 WHERE integration = $3 AND runtime_id = $4 AND state='pending'
   AND NOT (action_id=ANY($5::text[]) AND effective_permission=ANY($6::text[]))
-RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session
+RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source
 `
 
 type CancelRuntimeRequestsParams struct {
@@ -103,6 +222,7 @@ func (q *Queries) CancelRuntimeRequests(ctx context.Context, arg CancelRuntimeRe
 			&i.SuggestedShape,
 			&i.CancelReason,
 			&i.OriginatingSession,
+			&i.PermissionSource,
 		); err != nil {
 			return nil, err
 		}
@@ -121,6 +241,7 @@ SELECT EXISTS (
       AND c.credential_id = $3 AND NOT c.retired AND NOT c.compromised
       AND (c.expires_at IS NULL OR c.expires_at > $4::timestamptz)
       AND NOT b.retired AND NOT b.suspended
+      AND NOT EXISTS (SELECT FROM runtime_controls x WHERE x.integration=b.integration AND x.runtime_id=b.runtime_id)
 )::boolean
 `
 
@@ -131,6 +252,8 @@ type CredentialActiveParams struct {
 	Now          time.Time
 }
 
+// The compatibility API cannot supply a Runtime generation. Never accept
+// an unversioned Attempt, including replay, on an enrolled route.
 func (q *Queries) CredentialActive(ctx context.Context, arg CredentialActiveParams) (bool, error) {
 	row := q.db.QueryRow(ctx, credentialActive,
 		arg.Integration,
@@ -277,6 +400,54 @@ func (q *Queries) ReplayAllowed(ctx context.Context, arg ReplayAllowedParams) (b
 		arg.ID,
 		arg.Now,
 	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const requiresOperations = `-- name: RequiresOperations :one
+SELECT (EXISTS (SELECT FROM runtime_controls c WHERE c.integration = $1 AND c.runtime_id = $2)
+ OR EXISTS (SELECT FROM approval_requests r JOIN runtime_controls c USING(integration,runtime_id)
+            WHERE r.integration = $1 AND r.id = $3::uuid)
+ OR EXISTS (SELECT FROM authorizations a WHERE a.integration = $1 AND a.id = $4::uuid
+            AND a.operation_key_hash IS NOT NULL))::boolean
+`
+
+type RequiresOperationsParams struct {
+	Integration     string
+	RuntimeID       string
+	RequestID       *uuid.UUID
+	AuthorizationID *uuid.UUID
+}
+
+// Reject unversioned clients before a wait, key reservation or cached
+// reply. Leave the route for reporting historical v1 writes available.
+func (q *Queries) RequiresOperations(ctx context.Context, arg RequiresOperationsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, requiresOperations,
+		arg.Integration,
+		arg.RuntimeID,
+		arg.RequestID,
+		arg.AuthorizationID,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const runtimeBlocked = `-- name: RuntimeBlocked :one
+SELECT EXISTS (
+    SELECT FROM runtime_controls WHERE integration = $1 AND runtime_id = $2
+      AND (paused OR disabled)
+)::boolean
+`
+
+type RuntimeBlockedParams struct {
+	Integration string
+	RuntimeID   string
+}
+
+func (q *Queries) RuntimeBlocked(ctx context.Context, arg RuntimeBlockedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, runtimeBlocked, arg.Integration, arg.RuntimeID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

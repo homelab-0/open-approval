@@ -61,6 +61,11 @@ func TestPermission_AMissingOrUnrecognizedLevelIsDestructive(t *testing.T) {
 		if got := b.Get(requestPath(pendingRef(t, res))).Text("permission"); got != "destructive" {
 			t.Errorf("declared %q: effective Permission %q, want destructive", declared, got)
 		}
+		approveAs(t, oa, pendingRef(t, res), map[string]string{"shape": "exact"})
+		auth := allowed(t, authorizeAs(gw, "seed-"+declared, "fakecrm.contacts.update", declared, "execute-"+declared))
+		if auth.OutcomeDueBy == nil || reportOutcome(gw, auth, "executed", "report-"+declared).Status != http.StatusOK {
+			t.Fatalf("declared %q: missing claim or outcome", declared)
+		}
 	}
 }
 

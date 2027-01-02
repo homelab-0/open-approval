@@ -37,12 +37,13 @@ class Provider(BaseHTTPRequestHandler):
         elif msg["method"] == "tools/call" and params["name"] == "contacts.read":
             if set(params["arguments"]) != {"id"}:
                 return self.send_error(400)
-            value = "synthetic-contact-" + params["arguments"]["id"]
+            prefix = "synthetic-catalog-contact-" if os.environ.get("CATALOG") == "1" else "synthetic-contact-"
+            value = prefix + params["arguments"]["id"]
             result = {"content": [{"type": "text", "text": value}]}
         elif msg["method"] == "tools/call" and params["name"] == "contacts.update":
             with open("/tmp/writes", "a") as log:
                 print(params["arguments"]["id"], file=log)
-            if os.environ.get("UNCERTAIN_WRITE") == "1":
+            if os.environ.get("UNCERTAIN_WRITE") == "1" and params["arguments"]["id"] == "42":
                 # The provider committed the write but cannot confirm it.
                 return self.send_error(503)
             result = {"content": [{"type": "text", "text": "recorded"}]}

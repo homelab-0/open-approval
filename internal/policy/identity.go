@@ -127,10 +127,25 @@ func (t *Tenant) CurrentPerson(ctx context.Context, q *db.Queries, handle string
 	return id, err == nil, err
 }
 
+// CurrentViewer checks membership and registration in a read-only snapshot.
+func (t *Tenant) CurrentViewer(ctx context.Context, q *db.Queries, handle string) (bool, error) {
+	p, ok := t.people[handle]
+	if !ok {
+		return false, nil
+	}
+	return q.CurrentViewer(ctx, db.CurrentViewerParams{Tenant: t.Slug, Handle: handle, Binding: p.binding(), Revision: t.RuntimeRevision, Version: t.version.Number})
+}
+
 func (t *Tenant) RuntimeAvailable(ctx context.Context, q *db.Queries, integration, id string) (bool, error) {
 	rt, ok := t.Runtime(integration, id)
-	if !ok || rt.Person == "" {
-		return ok, nil
+	if !ok {
+		return false, nil
+	}
+	if blocked, err := q.RuntimeBlocked(ctx, db.RuntimeBlockedParams{Integration: integration, RuntimeID: id}); err != nil || blocked {
+		return false, err
+	}
+	if rt.Person == "" {
+		return true, nil
 	}
 	_, active, err := t.CurrentPerson(ctx, q, rt.Person)
 	return active, err

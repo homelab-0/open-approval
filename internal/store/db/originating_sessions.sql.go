@@ -12,21 +12,100 @@ import (
 	"github.com/google/uuid"
 )
 
-const blockSessionReplay = `-- name: BlockSessionReplay :exec
-UPDATE authorizations a SET replay_blocked=true
-FROM grants g JOIN approval_requests r ON r.id=g.approval_request_id
-WHERE g.id=a.grant_id AND r.originating_session = $1::uuid AND NOT a.replay_blocked
+const blockSessionReplay = `-- name: BlockSessionReplay :many
+WITH blocked AS (
+    UPDATE authorizations a SET replay_blocked=true,
+        outcome=CASE WHEN operation_key_hash IS NOT NULL AND dispatched_at IS NULL AND permission<>'read' THEN 'not-executed' ELSE outcome END,
+        outcome_at=CASE WHEN operation_key_hash IS NOT NULL AND dispatched_at IS NULL AND permission<>'read' THEN $1::timestamptz ELSE outcome_at END
+    WHERE NOT a.replay_blocked AND (a.originating_session = $2::uuid OR a.grant_id IN (
+        SELECT g.id FROM grants g JOIN approval_requests r ON r.id=g.approval_request_id
+        WHERE r.originating_session = $2::uuid))
+    RETURNING id, operation_key_hash, dispatched_at, permission
+)
+SELECT a.id, a.tenant, a.integration, a.runtime_id, a.grant_id, a.action_id, a.permission, a.digest_version, a.digest, a.authorized_at, a.outcome_due_by, a.outcome, a.outcome_at, a.settled_outcome, a.settled_at, a.settled_by_kind, a.settled_by, a.replay_blocked, a.source, a.policy_version, a.runtime_revision, a.matched_rule_ids, a.policy_rule_ids, a.operation_key_hash, a.principal, a.represented_user, a.person_id, a.credential_id, a.binding_id, a.assignment_revision, a.origin, a.gate_id, a.gateway, a.gateway_route, a.delegation_id, a.originating_session, a.direct_consent_id, a.connection_id, a.connection_label, a.account_id, a.account_verified, a.resource, a.declared_permission, a.permission_source, a.authority_hash, a.dispatch_by, a.dispatched_at, a.claimant_hash, a.runtime_generation FROM authorizations a JOIN blocked b ON a.id=b.id
+WHERE b.operation_key_hash IS NOT NULL AND b.dispatched_at IS NULL AND b.permission<>'read'
+ORDER BY a.id
 `
 
-func (q *Queries) BlockSessionReplay(ctx context.Context, sessionID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, blockSessionReplay, sessionID)
-	return err
+type BlockSessionReplayParams struct {
+	Now       time.Time
+	SessionID uuid.UUID
+}
+
+func (q *Queries) BlockSessionReplay(ctx context.Context, arg BlockSessionReplayParams) ([]Authorization, error) {
+	rows, err := q.db.Query(ctx, blockSessionReplay, arg.Now, arg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Authorization
+	for rows.Next() {
+		var i Authorization
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tenant,
+			&i.Integration,
+			&i.RuntimeID,
+			&i.GrantID,
+			&i.ActionID,
+			&i.Permission,
+			&i.DigestVersion,
+			&i.Digest,
+			&i.AuthorizedAt,
+			&i.OutcomeDueBy,
+			&i.Outcome,
+			&i.OutcomeAt,
+			&i.SettledOutcome,
+			&i.SettledAt,
+			&i.SettledByKind,
+			&i.SettledBy,
+			&i.ReplayBlocked,
+			&i.Source,
+			&i.PolicyVersion,
+			&i.RuntimeRevision,
+			&i.MatchedRuleIds,
+			&i.PolicyRuleIds,
+			&i.OperationKeyHash,
+			&i.Principal,
+			&i.RepresentedUser,
+			&i.PersonID,
+			&i.CredentialID,
+			&i.BindingID,
+			&i.AssignmentRevision,
+			&i.Origin,
+			&i.GateID,
+			&i.Gateway,
+			&i.GatewayRoute,
+			&i.DelegationID,
+			&i.OriginatingSession,
+			&i.DirectConsentID,
+			&i.ConnectionID,
+			&i.ConnectionLabel,
+			&i.AccountID,
+			&i.AccountVerified,
+			&i.Resource,
+			&i.DeclaredPermission,
+			&i.PermissionSource,
+			&i.AuthorityHash,
+			&i.DispatchBy,
+			&i.DispatchedAt,
+			&i.ClaimantHash,
+			&i.RuntimeGeneration,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const cancelSessionRequests = `-- name: CancelSessionRequests :many
 UPDATE approval_requests SET state='cancelled', cancel_reason='Originating Session ended', decided_at = $1::timestamptz
 WHERE originating_session = $2::uuid AND state='pending'
-RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session
+RETURNING id, tenant, integration, runtime_id, represented_user, connection_id, connection_label, account_id, account_verified, action_id, action_title, action_description, declared_permission, declared_scopes, effective_permission, resource, digest_version, digest, preview, requirement_count, state, created_at, expires_at, decided_at, policy_version, suggested_shape, cancel_reason, originating_session, permission_source
 `
 
 type CancelSessionRequestsParams struct {
@@ -72,6 +151,7 @@ func (q *Queries) CancelSessionRequests(ctx context.Context, arg CancelSessionRe
 			&i.SuggestedShape,
 			&i.CancelReason,
 			&i.OriginatingSession,
+			&i.PermissionSource,
 		); err != nil {
 			return nil, err
 		}
@@ -145,7 +225,13 @@ SELECT DISTINCT s.id,s.tenant,s.binding,r.integration,r.runtime_id
 FROM originating_sessions s JOIN approval_requests r ON r.originating_session=s.id
 LEFT JOIN grants g ON g.approval_request_id=r.id
 WHERE s.ended_at IS NULL AND (r.state='pending' OR (g.state IN ('active','consumed') AND g.expires_at > $1::timestamptz))
-ORDER BY s.id,r.integration,r.runtime_id
+UNION
+SELECT s.id,s.tenant,s.binding,a.integration,a.runtime_id
+FROM originating_sessions s JOIN authorizations a ON a.originating_session=s.id
+JOIN standing_delegations d ON d.id=a.delegation_id
+WHERE s.ended_at IS NULL AND NOT a.replay_blocked AND a.source='policy'
+  AND d.state='active' AND d.expires_at > $1::timestamptz
+ORDER BY 1,4,5
 `
 
 type SessionsToCheckRow struct {

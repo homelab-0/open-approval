@@ -34,7 +34,7 @@ func OperateIdentity(ctx context.Context, conn *pgx.Conn, args []string, dir, is
 		case len(args) == 3 && args[0] == "status":
 			return identityStatus(ctx, tx, args[1], args[2], out)
 		case len(args) == 3 && args[0] == "adopt":
-			t, err := reviewedTenant(dir, issuer, args[1])
+			t, err := reviewedTenant(ctx, tx, dir, issuer, args[1])
 			if err != nil || t.version.Hash != args[2] {
 				return errors.New("expected the exact reviewed Tenant Policy and issuer")
 			}
@@ -52,12 +52,23 @@ func OperateIdentity(ctx context.Context, conn *pgx.Conn, args []string, dir, is
 	})
 }
 
-func reviewedTenant(dir, issuer, slug string) (*Tenant, error) {
+func reviewedTenant(ctx context.Context, tx pgx.Tx, dir, issuer, slug string) (*Tenant, error) {
 	if issuer != "" && dir != "" {
-		set, err := Load(dir, issuer)
+		// Read the service's deployed grammar from the registration. An
+		// identity replacement cannot prepare a writer or enroll a Runtime.
+		load := Load
+		var prepared bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM runtime_sets
+ WHERE tenant=$1 AND operation_policy IS NOT NULL)`, slug).Scan(&prepared); err != nil {
+			return nil, err
+		}
+		if prepared {
+			load = LoadDispatch
+		}
+		set, err := load(dir, issuer)
 		if err == nil {
 			if t, ok := set.Tenant(slug); ok {
-				return t, nil
+				return t, t.checkEnrollment(ctx, tx)
 			}
 		}
 	}
@@ -174,7 +185,7 @@ func (r recovery) run(ctx context.Context, tx pgx.Tx, login, action, dir, issuer
 // apply requires the operator to read the rendered Policy that the service
 // will load. Keep Runtime and membership edits out of this transaction.
 func (r recovery) apply(ctx context.Context, tx pgx.Tx, login, dir, issuer string) error {
-	t, err := reviewedTenant(dir, issuer, r.Tenant)
+	t, err := reviewedTenant(ctx, tx, dir, issuer, r.Tenant)
 	if err != nil {
 		return err
 	}

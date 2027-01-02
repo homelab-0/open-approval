@@ -27,6 +27,7 @@ type Config struct {
 	APIAddr              string
 	MetricsAddr          string
 	AutoMigrate          bool
+	PolicyDispatch       bool
 	MaxPendingPerRuntime int
 	// ClaimWindow is how long an Integration has to report an authorized
 	// write's Outcome before it becomes unknown.
@@ -121,6 +122,7 @@ func Load(getenv func(string) string) (Config, error) {
 		APIAddr:              r.str("OA_API_ADDR", DefaultAPIAddr),
 		MetricsAddr:          r.str("OA_METRICS_ADDR", DefaultMetricsAddr),
 		AutoMigrate:          r.boolean("OA_AUTO_MIGRATE", true),
+		PolicyDispatch:       r.boolean("OA_POLICY_DISPATCH", false),
 		MaxPendingPerRuntime: r.positiveInt("OA_MAX_PENDING_PER_RUNTIME", DefaultMaxPendingPerRuntime),
 		ClaimWindow:          r.duration("OA_CLAIM_WINDOW", DefaultClaimWindow),
 		PolicyReloadInterval: r.duration("OA_POLICY_RELOAD_INTERVAL", DefaultPolicyReloadInterval),

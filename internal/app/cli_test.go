@@ -281,6 +281,14 @@ func TestServe_RefusesInvalidConfigurationOrPolicy(t *testing.T) {
 			func(t *testing.T, env map[string]string) {
 				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": strings.Replace(household, "    requirements:\n      - [represented_user]\n", "", 1)})
 			}, "requirements are required"},
+		"allow with empty requirements": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - effect: allow\n    requirements: []\n")})
+			}, "requirements are required"},
+		"allow with null requirements": {
+			func(t *testing.T, env map[string]string) {
+				env["OA_POLICY_DIR"] = withPolicy(t, map[string]string{"t.yaml": replaceRules("  - effect: allow\n    requirements: null\n")})
+			}, "requirements are required"},
 		"integration in two Tenants": {
 			func(t *testing.T, env map[string]string) {
 				clash := strings.ReplaceAll(neighbours, "other-gateway", "gateway")
@@ -385,6 +393,9 @@ func TestMetrics_CountRequestsByRoute(t *testing.T) {
 	want := `open_approval_http_requests_total{listener="api",route="POST /v1/authorizations",status="403"} 2`
 	if !strings.Contains(string(body), want) {
 		t.Fatalf("metrics lack %s", want)
+	}
+	if !strings.Contains(string(body), "open_approval_evidence_scrape_success 1\n") || strings.Contains(string(body), "alice-assistant") {
+		t.Fatal("evidence metrics unavailable or disclosed a Runtime")
 	}
 }
 

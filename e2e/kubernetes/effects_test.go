@@ -11,7 +11,8 @@ import (
 // Snapshots cover the entire isolated installation. Keep these steps serial
 // so an unexpected call under a different Runtime is counted too.
 type effects struct {
-	requests, consumed, calls int
+	requests, consumed, calls                                    int
+	decisions, issued, policy, grant, claims, writes, credential int
 }
 
 func observe(t *testing.T) effects {
@@ -19,26 +20,50 @@ func observe(t *testing.T) effects {
 	// JSON null must never be interpreted as evidence of zero activity.
 	var counts []*int
 	check(t, json.Unmarshal([]byte(cluster(t, "effects")), &counts))
-	if len(counts) != 3 || counts[0] == nil || counts[1] == nil || counts[2] == nil {
+	width := 3
+	if os.Getenv("OA_SUITE") == "activation" {
+		width = 10
+	}
+	if len(counts) != width {
 		t.Fatal("incomplete effect counts")
 	}
-	return effects{*counts[0], *counts[1], *counts[2]}
+	for _, n := range counts {
+		if n == nil || *n < 0 {
+			t.Fatal("invalid effect count")
+		}
+	}
+	result := effects{requests: *counts[0], consumed: *counts[1], calls: *counts[2]}
+	if width == 10 {
+		result.decisions, result.issued, result.policy = *counts[3], *counts[4], *counts[5]
+		result.grant, result.claims, result.writes = *counts[6], *counts[7], *counts[8]
+		result.credential = *counts[9]
+	}
+	return result
 }
 
 func (before effects) expect(t *testing.T, step string, want effects) effects {
 	t.Helper()
 	after := observe(t)
-	got := effects{after.requests - before.requests, after.consumed - before.consumed, after.calls - before.calls}
+	got := effects{
+		requests: after.requests - before.requests, consumed: after.consumed - before.consumed, calls: after.calls - before.calls,
+		decisions: after.decisions - before.decisions, issued: after.issued - before.issued, policy: after.policy - before.policy,
+		grant: after.grant - before.grant, claims: after.claims - before.claims, writes: after.writes - before.writes,
+		credential: after.credential - before.credential,
+	}
 	if got != want {
 		t.Fatalf("%s: got %+v, want %+v", step, got, want)
 	}
 	// Persist measured deltas only. Logs and provider responses never enter the report.
 	f, err := os.OpenFile(filepath.Join(os.Getenv("WORK"), "effects.jsonl"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
 	check(t, err)
-	err = json.NewEncoder(f).Encode([]any{step, got.requests, got.consumed, got.calls})
+	row := []any{step, got.requests, got.consumed, got.calls}
+	if os.Getenv("OA_SUITE") == "activation" {
+		row = append(row, got.decisions, got.issued, got.policy, got.grant, got.claims, got.writes, got.credential)
+	}
+	err = json.NewEncoder(f).Encode(row)
 	check(t, f.Close())
 	check(t, err)
-	t.Logf("%s requests=%d consumed=%d calls=%d", step, got.requests, got.consumed, got.calls)
+	t.Logf("%s %+v", step, got)
 	return after
 }
 

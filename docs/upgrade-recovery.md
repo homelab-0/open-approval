@@ -1,6 +1,6 @@
-# Upgrade and recover a protected installation
+# Upgrade and recover Open Approval
 
-Use this procedure when moving a credential Integration to workload identity or recovering from a failed rollout. Activation records a permanent minimum for that Integration in PostgreSQL. A Helm rollback can restore an older chart and binary while the database still requires workload trust and API v2. Plan to **roll forward** if the previous binary cannot enforce the stored minimum.
+Check both compatibility requirements before choosing a Helm revision. [Workload identity](#upgrade-from-v020) sets a minimum for an Integration. [Policy dispatch](#activate-policy-dispatch) sets a minimum for the whole database and enrolls individual Runtimes. A Helm rollback leaves both requirements in PostgreSQL. Plan to **roll forward** if the previous binary cannot enforce either one.
 
 ## Before activation
 
@@ -8,6 +8,44 @@ Use this procedure when moving a credential Integration to workload identity or 
 2. Rehearse with the [disposable verification suite](#reproduce-the-rehearsal). Keep compatibility traffic on its own Integration, Runtime credentials, Gate, provider credentials and routes. Remove alternate access to the protected provider. Keep provider network controls in place independently of chart resources that a rollback could remove.
 3. Pause new requests, reconcile outstanding writes and stop dispatch on the affected routes. Keep the original Gate able to report late Outcomes. Drain incompatible replicas and withdraw their access to the database and providers before activation. The test intentionally retains isolated v1 controls to exercise this failure case.
 4. Use separate migration and service roles. The service must be a non-owner subject to row security. Never supply version markers on behalf of a binary. Upgrade the service before directing Gates to it.
+
+## Activate Policy dispatch
+
+Use this sequence for an upgrade from v0.3.1. A reviewed installation can stay on the default settings. The first successful `runtime activate` **permanently excludes v0.3.1 services from this database**, including services for other Tenants. The boundary takes effect before any direct calls. Removing the rules or restoring a Helm revision cannot undo it.
+
+### Prepare and check rollback
+
+1. Take the [precautions above](#before-activation). Save a backup you can restore in isolation. Record a pending request, an approved call, a cached response and any unresolved writes. Keep affected traffic isolated throughout the change.
+2. Install the compatible service and both configured Gates with matching image registrations. Set `policyDispatch: true` in the [chart](../charts/open-approval/README.md) or `OA_POLICY_DISPATCH=true` on a standalone service. Keep the current Policy, Gate configuration and Runtime revisions unchanged. The migration Job applies the schema. Preparing the service leaves enrollment and the database minimum unchanged.
+3. Check the operator status below. Before the first activation expect `minimum=0 enrolled=false`. Exercise both reviewed paths with synthetic calls. Check request identities, prior Decisions, provider effects and work still awaiting settlement. In a rehearsal, roll back to the saved v0.3.1 revision, confirm actual calls and data, then return to the prepared build. A successful Helm status alone cannot establish compatibility.
+4. Confirm all services use the compatible build and restricted database login. Check every Gate and client supports the new contract. Drain older processes, including long polls and background workers. Keep tools isolated until the new routes and consent are verified.
+
+### Enroll one Runtime
+
+Run the matching CLI in a restricted operator environment. Use `OA_DATABASE_URL_FILE` for the service connection and `OA_MIGRATION_DATABASE_URL_FILE` for the owner connection. The owner can check the stored state even if the service cannot start. Never mount its credential into the service or a Gate.
+
+```sh
+open-approval runtime status lab tools alice-personal
+```
+
+Compare `revision` with the reviewed `runtime_revision`. The following example assumes revision 1. Stop on a mismatch. Run the next command only when ready to give up rollback to v0.3.1.
+
+```sh
+open-approval runtime activate lab tools alice-personal 1
+open-approval runtime status lab tools alice-personal
+```
+
+Verify `minimum=2 enrolled=true` and the `runtime.activated` event before sending work. Activation commits the minimum, enrollment and audit entry together. Repeating the command at the same revision preserves pause and consent. Other Runtimes keep their reviewed routes until enrolled individually. Keep `policyDispatch: true` on every service sharing this database from now on.
+
+1. Set `authorization_contract: policy-dispatch-v1` on the matching `runtimes` entry in `gate.yaml` or `bindings` entry in `routes.yaml`. Roll out the new Secret and verify the running Gate. [Credential calls](../api/credential-v2.md) require a stable UUID request ID or UUID `Idempotency-Key`. [Protected calls](../api/protected-v2.md#enrolled-operations) use a UUID request ID. Preserve the ID for a retry of the same delivery. An old cached result or operation key cannot grant fresh access.
+2. Exercise reviewed calls first. Stage a [narrow direct rule](adr/0016-policy-backed-authorization.md#rule-evaluation) for the enrolled Runtime while ingress remains closed. Advance `runtime_revision` when the protected registration fingerprint changes. Declare the tool's Permission in the Gate. Each personal action stays blocked until the owner signs in recently and accepts its exact terms under **Agents**. A prior Standing Delegation alone cannot enable direct access.
+3. Verify a permitted call produces one provider effect, **Allowed by Policy**, a dispatch claim and, for a write, an Outcome. Expect no new request, Decision or Grant. Pause the Runtime even if it has zero Grants. Check a fresh call is blocked. Resume as an administrator and test with a new delivery ID. Withdraw one action and confirm only the remaining consent still works.
+
+### Recover after activation
+
+Isolate affected routes. Pause under **Agents** if available. If the service is down, keep ingress and provider access closed while you [roll forward](#roll-forward-and-verify) with the compatible contract and matching SPIRE registrations. Remove direct rules if needed and retain explicit reviewed rules for work that should still be allowed. Verify the minimum and enrollment again, including after rule removal. A released Gate can remain Ready while its service is refusing registration. Verify both routes, the audit chain and provider counters before reopening.
+
+Keep uncertain writes blocked. Compare each one with the provider's own records before settling it. Treat a restore as disaster recovery. Reconcile external effects, spent Grants, withdrawals and audit history, and restore the required activation state before resuming traffic. Never clear the minimum to repair an upgrade.
 
 ## Upgrade from v0.2.0
 
@@ -94,9 +132,12 @@ export PATH="$(go env GOPATH)/bin:$PATH"
 go test -race -count=1 -run '^TestConcurrentSharedRecoveryAfterLostAuthorization$' ./internal/app
 scripts/build-local.sh
 OA_RECOVERY_REPORT="$PWD/dist/recovery.txt" e2e/kubernetes/verify local recovery
+e2e/kubernetes/verify local activation
 ```
 
-For the complete sequence run `e2e/kubernetes/verify local`. It runs the dedicated proof on SPIRE 1.16.1 and 1.17.0, then the shared, recovery and compatibility suites, each in a fresh cluster. Check the exit status for the current run. Require `--- PASS: TestRecovery` and `PASS recovery baseline=0.2.0 minimum_api=2 trust=workload`.
+The [activation fixture](../e2e/kubernetes/activation.py) pins the v0.3.1 image and chart by digest and checks the chart package checksum. It restores a backup into a separate database, runs a real Helm rollback before activation and repeats it after activation and after rule removal. It verifies the database refusal, calls both Gates and checks both providers. Require `--- PASS: TestActivation` alongside `--- PASS: TestRecovery` and `PASS recovery baseline=0.2.0 minimum_api=2 trust=workload`.
+
+For the complete sequence run `e2e/kubernetes/verify local`. It runs the dedicated proof on SPIRE 1.16.1 and 1.17.0, then the shared, recovery, activation and compatibility suites, each in a fresh cluster. Check the exit status for the current run.
 
 | Check | Required observation |
 | --- | --- |

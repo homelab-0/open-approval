@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -19,6 +20,16 @@ var errUnsupportedInput = errors.New("unsupported_input")
 
 // Check refuses arguments whose digest wouldn't pin what the server receives.
 func Check(raw []byte) error {
+	return check(raw, false)
+}
+
+// CheckOperation also refuses provider approval fields at any depth,
+// including escaped names, before an enrolled call reaches the ledger.
+func CheckOperation(raw []byte) error {
+	return check(raw, true)
+}
+
+func check(raw []byte, operation bool) error {
 	if !utf8.Valid(raw) {
 		return fmt.Errorf("%w: text that isn't UTF-8", errUnsupportedInput)
 	}
@@ -28,7 +39,7 @@ func Check(raw []byte) error {
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	if err := checkValue(dec); err != nil {
+	if err := checkValue(dec, operation); err != nil {
 		return err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -37,7 +48,7 @@ func Check(raw []byte) error {
 	return nil
 }
 
-func checkValue(dec *json.Decoder) error {
+func checkValue(dec *json.Decoder, operation bool) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return fmt.Errorf("%w: %w", errUnsupportedInput, err)
@@ -53,17 +64,20 @@ func checkValue(dec *json.Decoder) error {
 					return fmt.Errorf("%w: %w", errUnsupportedInput, err)
 				}
 				k, _ := key.(string)
+				if operation && strings.EqualFold(k, "approval_token") {
+					return errUnsupportedInput
+				}
 				if seen[k] {
 					return fmt.Errorf("%w: the key %q twice", errUnsupportedInput, k)
 				}
 				seen[k] = true
-				if err := checkValue(dec); err != nil {
+				if err := checkValue(dec, operation); err != nil {
 					return err
 				}
 			}
 		case '[':
 			for dec.More() {
-				if err := checkValue(dec); err != nil {
+				if err := checkValue(dec, operation); err != nil {
 					return err
 				}
 			}

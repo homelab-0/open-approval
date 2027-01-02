@@ -460,11 +460,13 @@ servers:
 	if len(id) != 2 {
 		t.Fatal("missing request", body)
 	}
+	oa.CheckReviews(oatest.ReviewCounts{Requests: 1})
 	decide(t, oa, "sam-subject", &gen.ApprovalRequestRef{Id: uuid.MustParse(id[1])}, "approve")
 	client = newClient()
 	if _, body = call(second["gate"], key, "abc"); strings.Contains(body, "verified-value") || calls.Load() != 0 {
 		t.Fatal("pending retry dispatched")
 	}
+	oa.CheckReviews(oatest.ReviewCounts{Requests: 1, Decisions: 1, Grants: 1})
 	key = uuid.NewString()
 	if status, body = call(second["gate"], key, "abc"); status != 200 || !strings.Contains(body, "verified-value") || calls.Load() != 1 {
 		t.Fatalf("dispatch %d %s calls %d", status, body, calls.Load())
@@ -483,9 +485,7 @@ servers:
 			t.Fatal("revoked workload admitted")
 		}
 	}
-	if len(eventsOfType(oa.AuditEvents(), "grant.consumed")) != 1 {
-		t.Fatal("wrong consumption count")
-	}
+	oa.CheckReviews(oatest.ReviewCounts{Requests: 1, Decisions: 1, Grants: 1, Consumed: 1, Authorizations: 1})
 }
 
 func TestProtectedEvidenceAndPolicyMustAgreeBeforeAdmission(t *testing.T) {

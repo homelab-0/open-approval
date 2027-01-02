@@ -11,6 +11,7 @@ import (
 
 	"github.com/homelab-0/open-approval/internal/audit"
 	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/store"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
@@ -26,8 +27,9 @@ type RuntimeGrants struct {
 	// RepresentedUser is who the Runtime acts for; empty for no one.
 	RepresentedUser string
 	// CanKill is whether the Person may use the Runtime's Kill Switch.
-	CanKill bool
-	Grants  []ActiveGrant
+	CanKill  bool
+	Enrolled bool
+	Grants   []ActiveGrant
 }
 
 // ActiveGrant is one active Grant as the Grants page shows it.
@@ -63,7 +65,7 @@ func (s *Service) Grants(ctx context.Context, tenant *policy.Tenant, handle stri
 			continue
 		}
 		if n := len(out); n == 0 || out[n-1].Integration != g.Integration || out[n-1].RuntimeID != g.RuntimeID {
-			rg := RuntimeGrants{Integration: g.Integration, RuntimeID: g.RuntimeID, CanKill: mayKill(tenant, g.Integration, g.RuntimeID, handle)}
+			rg := RuntimeGrants{Integration: g.Integration, RuntimeID: g.RuntimeID, CanKill: mayKill(tenant, g.Integration, g.RuntimeID, handle), Enrolled: row.Enrolled}
 			if rt, ok := tenant.Runtime(g.Integration, g.RuntimeID); ok {
 				rg.RepresentedUser = rt.Person
 				rg.RuntimeName = rt.Name
@@ -148,10 +150,17 @@ func (s *Service) Revoke(ctx context.Context, tenant *policy.Tenant, handle stri
 		if toGrant(g, now).State != GrantActive {
 			return ErrGrantNotActive
 		}
-		if err := q.RevokeGrant(ctx, db.RevokeGrantParams{ID: id, Now: now}); err != nil {
+		ev := revokedEvent(g, now, handle, tenant, false)
+		closed, err := q.RevokeGrant(ctx, db.RevokeGrantParams{ID: id, Now: now})
+		if err != nil {
 			return err
 		}
-		return audit.Append(ctx, q, revokedEvent(g, now, handle, tenant, false))
+		for _, cancelled := range audit.CancelledDispatches(closed, ev) {
+			if err := audit.Append(ctx, q, cancelled); err != nil {
+				return err
+			}
+		}
+		return audit.Append(ctx, q, ev)
 	})
 }
 
@@ -185,11 +194,13 @@ func (s *Service) RevokeDecidedFrom(ctx context.Context, q *db.Queries, tenant *
 		if toGrant(row.Grant, now).State != GrantActive {
 			continue
 		}
-		if err := q.RevokeGrant(ctx, db.RevokeGrantParams{ID: g.ID, Now: now}); err != nil {
+		closed, err := q.RevokeGrant(ctx, db.RevokeGrantParams{ID: g.ID, Now: now})
+		if err != nil {
 			return err
 		}
 		ev := revokedEvent(row.Grant, now, handle, tenant, false)
 		ev.Data["linked_account_id"] = linkedAccountID.String()
+		events = append(events, audit.CancelledDispatches(closed, ev)...)
 		events = append(events, ev)
 	}
 	for _, ev := range events {
@@ -200,9 +211,9 @@ func (s *Service) RevokeDecidedFrom(ctx context.Context, q *db.Queries, tenant *
 	return nil
 }
 
-// KillSwitch uses the Kill Switch of one of the Tenant's Runtimes: it
-// revokes every active Grant of the Runtime for the Person, who must be its
-// Represented User or an admin, else ErrNotPermitted. A Runtime the Policy
+// KillSwitch pauses enrolled Runtimes and revokes every active Grant.
+// Unchanged registrations keep the existing Grant revocation behavior.
+// Only the Represented User or an admin may use it. A Runtime the Policy
 // doesn't register is ErrNotPermitted too, so the answer reveals none, but
 // ErrNotFound for an admin.
 func (s *Service) KillSwitch(ctx context.Context, tenant *policy.Tenant, handle, integration, runtime string) error {
@@ -216,8 +227,9 @@ func (s *Service) KillSwitch(ctx context.Context, tenant *policy.Tenant, handle,
 	if err := tenant.ExpireDelegations(ctx, s.pool, s.clock.Now()); err != nil {
 		return err
 	}
-	return s.inTx(ctx, func(q *db.Queries) error {
-		current, err := tenant.CurrentRegistration(ctx, q)
+	return store.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		current, err := tenant.LockRegistration(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -241,6 +253,9 @@ func (s *Service) KillSwitch(ctx context.Context, tenant *policy.Tenant, handle,
 		}
 		if !mayKill(tenant, integration, runtime, handle) {
 			return ErrNotPermitted
+		}
+		if enrolled, err := tenant.PauseIfEnrolled(ctx, tx, handle, integration, runtime, now); err != nil || enrolled {
+			return err
 		}
 		if rt.Workload != nil {
 			if err := q.BlockProtectedAuthorizations(ctx, db.BlockProtectedAuthorizationsParams{Integration: integration, RuntimeID: runtime}); err != nil {

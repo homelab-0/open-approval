@@ -9,7 +9,7 @@
 <div class="stack">
   {{if .Unsettled}}<div class="callout" id="unknown-{{.AuthorizationID}}">{{icon "clock"}}<div class="body">
     <span class="t">Check the provider, then say what happened</span>
-    <span class="small">Until someone settles it, the same Invocation from this Runtime is refused. Settling never restores its Grant.</span>
+    <span class="small">Until someone settles it, the same Invocation from this Runtime is refused. {{if eq .Source "grant"}}Settling never restores its Grant.{{else}}Settling records the outcome without repeating the call.{{end}}</span>
     {{template "settle-form" .}}
   </div></div>
   {{else}}<section class="card" aria-labelledby="settlement-h">
@@ -20,15 +20,24 @@
   <section class="card" aria-labelledby="invocation-h">
     <div class="card-h"><h2 id="invocation-h">Invocation</h2></div>
     <dl class="kv" id="invocation">
-      <dt>Asked by</dt><dd>{{.RuntimeID}}</dd>
+      <dt>Authority</dt><dd>{{template "authority" .Source}}{{with .PolicyVersion}} · Policy version {{.}}{{end}}{{range .Rules}} <code>{{.}}</code>{{end}}</dd>
+      <dt>Asked by</dt><dd>{{.Integration}} / {{.RuntimeID}}</dd>
+      {{if .Origin}}<dt>Workload</dt><dd class="mono">{{.Origin}}</dd>
+      <dt>MCP Gate</dt><dd class="mono">{{.Gate}}</dd>
+      {{if .Gateway}}<dt>Shared Tool Gateway</dt><dd class="mono">{{.Gateway}} · {{.GatewayRoute}}</dd>{{end}}
+      {{else if .Credential}}<dt>Trust</dt><dd>Credential only</dd>{{end}}
       <dt>On behalf of</dt><dd>{{if .RepresentedUser}}{{$.Viewer.PersonLabel .RepresentedUser}}{{else}}<span class="muted">No one</span>{{end}}</dd>
+      {{with .DelegationID}}<dt>Delegation</dt><dd class="mono small">{{.}}</dd>{{end}}
+      {{with .ConsentID}}<dt>Direct consent</dt><dd class="mono small">{{.}}</dd>{{end}}
       <dt>Action</dt><dd><code>{{.ActionID}}</code></dd>
       <dt>Permission</dt><dd>{{template "permission" .Permission}}</dd>
-      <dt>Connection</dt><dd>{{.ConnectionLabel}}</dd>
+      <dt>Connection</dt><dd>{{.ConnectionLabel}}{{with .ConnectionID}} · <code>{{.}}</code>{{end}}</dd>
+      {{if .Account}}<dt>Account</dt><dd>{{.Account}}{{if not .AccountVerified}} <span class="badge b-pending">unverified</span>{{end}}</dd>{{end}}
+      {{with .Resource}}<dt>Resource</dt><dd>{{.}}</dd>{{end}}
       <dt>Authorized</dt><dd>{{template "when" .AuthorizedAt}}</dd>
       <dt>Authorization</dt><dd><span class="mono small">{{.AuthorizationID}}</span></dd>
       <dt>Input</dt><dd><span class="mono small">{{.Digest.Value}}</span></dd>
-      <dt>Grant from</dt><dd>{{if .CanSeeRequest}}<a id="request-link" href="/requests/{{.RequestID}}">{{.Title}}</a>{{else}}<span class="muted">a request you can't see</span>{{end}}</dd>
+      {{if eq .Source "grant"}}<dt>Grant from</dt><dd>{{if .CanSeeRequest}}<a id="request-link" href="/requests/{{.RequestID}}">{{.Title}}</a>{{else}}<span class="muted">a request you can't see</span>{{end}}</dd>{{end}}
     </dl>
   </section>
 </div>

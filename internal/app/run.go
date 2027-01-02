@@ -30,6 +30,9 @@ Commands:
   identity suspend   Read a verified recovery intent from stdin.
   identity apply     Resume the same intent against deployed Policy.
   runtime adopt TENANT POLICY_SHA256
+  runtime status TENANT INTEGRATION RUNTIME
+  runtime activate TENANT INTEGRATION RUNTIME REVISION
+                   Permanently require compatible writers and enroll this Runtime.
   runtime disable TENANT INTEGRATION RUNTIME
   runtime resume TENANT INTEGRATION RUNTIME REVISION
   runtime revoke TENANT INTEGRATION RUNTIME CREDENTIAL_ID
@@ -194,6 +197,9 @@ func operate(ctx context.Context, args []string, getenv func(string) string, std
 	defer conn.Close(ctx)
 	if args[0] == "identity" {
 		return policy.OperateIdentity(ctx, conn, args[1:], getenv("OA_POLICY_DIR"), getenv("OA_OIDC_ISSUER"), stdin, stdout)
+	}
+	if len(args) == 5 && args[1] == "status" {
+		return policy.RuntimeStatus(ctx, conn, args[2], args[3], args[4], stdout)
 	}
 	return policy.OperateRuntime(ctx, conn, args[1:])
 }

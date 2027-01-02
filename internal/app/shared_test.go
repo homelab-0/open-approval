@@ -41,11 +41,13 @@ func newSharedLab(t *testing.T) *sharedLab {
 	return newSharedLabWithProviderHook(t, nil)
 }
 
+func sharedPolicy(doc string) string {
+	return strings.Replace(doc, "        interactive:", "        gateway_spiffe_id: "+connectorID+"\n        gateway_route: research\n        interactive:", 1)
+}
+
 func newSharedLabWithProviderHook(t *testing.T, onCall func(*chatLab)) *sharedLab {
 	t.Helper()
-	l := &sharedLab{calls: new(atomic.Int32), chatLab: newChatLab(t, func(doc string) string {
-		return strings.Replace(doc, "        interactive:", "        gateway_spiffe_id: "+connectorID+"\n        gateway_route: research\n        interactive:", 1)
-	})}
+	l := &sharedLab{calls: new(atomic.Int32), chatLab: newChatLab(t, sharedPolicy)}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		l.calls.Add(1)
 		var m struct {
@@ -196,10 +198,15 @@ func TestSharedConcurrentConfirmation(t *testing.T) {
 	if err != nil || len(id) != 2 || l.calls.Load() != 0 {
 		t.Fatal("missing review", err)
 	}
+	l.oa.CheckReviews(oatest.ReviewCounts{Requests: 1})
 	l.approve(t, string(id[1]))
+	l.oa.CheckReviews(oatest.ReviewCounts{Requests: 1, Decisions: 1, Grants: 1})
 	key := uuid.New()
 	p := l.prepare(t, s, key)
 	ch := l.challenge(t, string(p.Arguments()))
+	if l.calls.Load() != 0 {
+		t.Fatal("provider called before the approved Attempt was confirmed")
+	}
 	var winners atomic.Int32
 	t.Run("race", func(t *testing.T) {
 		for range 5 {
@@ -222,6 +229,7 @@ func TestSharedConcurrentConfirmation(t *testing.T) {
 	if strings.Contains(string(raw), "private-answer") || l.calls.Load() != 1 {
 		t.Fatal("duplicate delivery")
 	}
+	l.oa.CheckReviews(oatest.ReviewCounts{Requests: 1, Decisions: 1, Grants: 1, Consumed: 1, Authorizations: 1})
 }
 
 func TestSharedSubstitution(t *testing.T) {

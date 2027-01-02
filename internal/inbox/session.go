@@ -33,7 +33,7 @@ const (
 	signInWindow = 10 * time.Minute
 	// recentAuth is how recently a Person must have authenticated at the
 	// issuer to link an account.
-	recentAuth = 15 * time.Minute
+	recentAuth = policy.RecentAuthentication
 	// issuerTimeout bounds each call to the issuer: discovery, the code
 	// exchange and fetching its keys.
 	issuerTimeout = 10 * time.Second

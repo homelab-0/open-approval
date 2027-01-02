@@ -23,10 +23,38 @@ type operation struct {
 	dispatched    *time.Time
 }
 
+// Enrollment changes the writer, never the namespace of an operation
+// key. Serialize both contracts, including calls for different Runtimes.
+// Keep the older ledger authoritative even after its history is pruned.
+func lockOperationKey(ctx context.Context, tx pgx.Tx, integration, key string, enrolled bool) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,1))`, integration+"|"+key); err != nil {
+		return err
+	}
+	var used bool
+	var err error
+	if enrolled {
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM protected_operations WHERE integration=$1 AND key_hash=$2)`, integration, key).Scan(&used)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM authorization_operations WHERE integration=$1 AND operation_key_hash=$2)
+ OR EXISTS(SELECT FROM review_operations WHERE integration=$1 AND operation_key_hash=$2)`, integration, key).Scan(&used)
+	}
+	if err != nil {
+		return err
+	}
+	if used {
+		return ErrOperationConflict
+	}
+	return nil
+}
+
 // claim runs under both the registration and Runtime locks. The unique key
 // also serializes substitutions from a different Runtime on another replica.
 func (p *protectedAttempt) claim(ctx context.Context, op string) (operation, error) {
 	c := p.call
+	key := protected.Hash(c.Key)
+	if err := lockOperationKey(ctx, p.tx, p.integ.ID, key, false); err != nil {
+		return operation{}, err
+	}
 	if err := p.recordAttempt(ctx, op); err != nil {
 		return operation{}, err
 	}
@@ -35,7 +63,6 @@ func (p *protectedAttempt) claim(ctx context.Context, op string) (operation, err
 	if op == "dispatch" || op == "result" {
 		action = "authorizations"
 	}
-	key := protected.Hash(c.Key)
 	signature := protected.Hash([]string{action, p.authority, p.invocation, c.RequestID.String()})
 	if action == op {
 		_, err := p.tx.Exec(ctx, `INSERT INTO protected_operations(integration,key_hash,signature) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, p.integ.ID, key, signature)
@@ -112,20 +139,26 @@ func (s *Service) runProtected(ctx context.Context, p *protectedAttempt, op stri
 	if p.refusal != nil {
 		return protected.Reply{}, ErrNotPermitted
 	}
-	if p.created {
-		b := p.rt.Workload
-		if _, err := p.tx.Exec(ctx, `INSERT INTO protected_requests
- (request_id,authority,invocation,delegation_id,runtime_name,origin,gate_id,binding_id,assignment_revision,gateway,gateway_route)
- VALUES($1,$2,$3,NULLIF($4,'')::uuid,$5,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,''))`,
-			p.req.ID, p.authority, p.invocation, p.inv.delegationID, p.rt.Name, b.Origin, p.integ.GateID, b.ID, b.Revision, b.Gateway, b.GatewayRoute); err != nil {
-			return protected.Reply{}, err
-		}
+	if err := p.saveRequest(ctx); err != nil {
+		return protected.Reply{}, err
 	}
 	_, err = p.tx.Exec(ctx, `UPDATE protected_operations SET request_id=$3 WHERE integration=$1 AND key_hash=$2`, p.integ.ID, o.key, p.req.ID)
 	if err != nil {
 		return protected.Reply{}, err
 	}
 	return p.status(ctx, p.req.ID)
+}
+
+func (p *protectedAttempt) saveRequest(ctx context.Context) error {
+	if !p.created {
+		return nil
+	}
+	b := p.rt.Workload
+	_, err := p.tx.Exec(ctx, `INSERT INTO protected_requests
+ (request_id,authority,invocation,delegation_id,runtime_name,origin,gate_id,binding_id,assignment_revision,gateway,gateway_route)
+ VALUES($1,$2,$3,NULLIF($4,'')::uuid,$5,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,''))`,
+		p.req.ID, p.authority, p.invocation, p.inv.delegationID, p.rt.Name, b.Origin, p.integ.GateID, b.ID, b.Revision, b.Gateway, b.GatewayRoute)
+	return err
 }
 
 // Recovery never returns a dispatch permit. It must still be the original

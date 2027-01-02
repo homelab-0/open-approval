@@ -10,6 +10,7 @@ import (
 
 	"github.com/homelab-0/open-approval/internal/audit"
 	"github.com/homelab-0/open-approval/internal/policy"
+	"github.com/homelab-0/open-approval/internal/protected"
 	"github.com/homelab-0/open-approval/internal/store/db"
 )
 
@@ -39,6 +40,22 @@ var claimWindow = audit.Actor{Kind: audit.ActorSystem, ID: "claim-window"}
 // settled, it is ErrOutcomeReported. Reporting never restores the Grant the
 // Invocation used.
 func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, id uuid.UUID, outcome Outcome) error {
+	return s.report(ctx, integ, id, uuid.Nil, outcome)
+}
+
+// ReportOperationOutcome accepts provider evidence from the authenticated
+// Integration and original claimant even after the Runtime loses access.
+func (s *Service) ReportOperationOutcome(ctx context.Context, integ *policy.Integration, id, claimant uuid.UUID, outcome Outcome) error {
+	if claimant == uuid.Nil {
+		return ErrNotPermitted
+	}
+	return s.report(ctx, integ, id, claimant, outcome)
+}
+
+func (s *Service) report(ctx context.Context, integ *policy.Integration, id, claimant uuid.UUID, outcome Outcome) error {
+	if outcome != Executed && outcome != NotExecuted && outcome != Unknown {
+		return ErrNotPermitted
+	}
 	return s.inTx(ctx, func(q *db.Queries) error {
 		if integ.GateID == "" {
 			if _, err := q.ShareRuntimeSet(ctx, integ.Tenant.Slug); err != nil {
@@ -59,7 +76,11 @@ func (s *Service) ReportOutcome(ctx context.Context, integ *policy.Integration, 
 		if err != nil {
 			return err
 		}
-		g, err := q.GetGrant(ctx, claim.GrantID)
+		if claim.Tenant != integ.Tenant.Slug || (claim.OperationKeyHash != nil) != (claimant != uuid.Nil) ||
+			claimant != uuid.Nil && (deref(claim.GateID) != integ.GateID || deref(claim.ClaimantHash) != protected.Hash(claimant)) {
+			return ErrNotPermitted
+		}
+		g, err := historicalGrant(ctx, q, claim)
 		if err != nil {
 			return err
 		}
@@ -113,11 +134,18 @@ func timeOut(ctx context.Context, q *db.Queries, id uuid.UUID, now time.Time, te
 	if err != nil {
 		return claim, false, err
 	}
-	g, err := q.GetGrant(ctx, claim.GrantID)
+	g, err := historicalGrant(ctx, q, claim)
 	if err != nil {
 		return claim, false, err
 	}
 	return claim, true, audit.Append(ctx, q, outcomeEvent(claim, g, audit.OutcomeTimedOut, now, claimWindow, tenant, Unknown))
+}
+
+func historicalGrant(ctx context.Context, q *db.Queries, a db.Authorization) (db.Grant, error) {
+	if a.GrantID == nil {
+		return db.Grant{}, nil
+	}
+	return q.GetGrant(ctx, *a.GrantID)
 }
 
 // settle records what happened in the locked claim whose Outcome is
@@ -133,10 +161,10 @@ func settle(ctx context.Context, q *db.Queries, claim db.Authorization, g db.Gra
 
 // outcomeEvent is an event of type typ about a claim's Outcome.
 func outcomeEvent(claim db.Authorization, g db.Grant, typ audit.EventType, now time.Time, actor audit.Actor, tenant *policy.Tenant, outcome Outcome) audit.Event {
-	return audit.Event{
+	ev := audit.Event{
 		Tenant: claim.Tenant, Type: typ, OccurredAt: now, Actor: actor,
 		Requester: claim.RuntimeID, RepresentedUser: deref(g.RepresentedUser), Integration: claim.Integration,
-		ApprovalRequestID: &g.ApprovalRequestID, GrantID: &claim.GrantID, AuthorizationID: &claim.ID,
+		ApprovalRequestID: &g.ApprovalRequestID, GrantID: claim.GrantID, AuthorizationID: &claim.ID,
 		Scope: &audit.Scope{
 			Connection: g.ConnectionID, Account: g.AccountID, Resource: deref(g.Resource),
 			Action: claim.ActionID, Permission: claim.Permission,
@@ -145,4 +173,14 @@ func outcomeEvent(claim db.Authorization, g db.Grant, typ audit.EventType, now t
 		PolicyVersion: policyVersion(tenant),
 		Data:          map[string]string{"outcome": string(outcome)},
 	}
+	if claim.GrantID == nil {
+		ev.ApprovalRequestID = nil
+	}
+	if claim.OperationKeyHash != nil {
+		ev.RepresentedUser = deref(claim.RepresentedUser)
+		ev.Scope.Connection, ev.Scope.Account, ev.Scope.Resource = deref(claim.ConnectionID), deref(claim.AccountID), deref(claim.Resource)
+		ev.PolicyVersion = claim.PolicyVersion
+		ev.Data["source"] = claim.Source
+	}
+	return ev
 }

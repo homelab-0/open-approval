@@ -20,15 +20,17 @@ def credential(token):
     return digest("open-approval/gate-credential/v1:" + digest(token))
 
 
-def gate_secret(keys, account, token, runtime):
+def gate_secret(keys, account, token, runtime, **contract):
     config = {"service": {"url": "http://oa-approval-api:8081", "token_file": "integration", "wait": 0},
               "servers": {"fakecrm": {"url": "http://catalog:8000/mcp", "credential_file": "provider",
                                       "account": "synthetic", "tools": {"contacts.read": {"permission": "read"}}}},
-              "runtimes": {runtime: {"token_sha256": [digest(keys[account])]}}}
-    secret(account + "-gate", **{"gate.yaml": json.dumps(config)}, integration=keys[token], provider=keys["catalog"])
+              "runtimes": {runtime: {"token_sha256": [digest(keys[account])], **contract}}}
+    name = account + ("-dispatch" if contract else "") + "-gate"
+    secret(name, **{"gate.yaml": json.dumps(config)}, integration=keys[token], provider=keys["catalog"])
+    return name
 
 
-def configuration(keys, phase):
+def configuration(keys, phase, revision=None, rules=None):
     # The Policy is unchanged while testing both new binaries and transport.
     # Switching the Policy Secret commits the minimum before routes exist.
     active = phase in ("activate", "operations")
@@ -48,6 +50,11 @@ def configuration(keys, phase):
                         "compat": {"public": {"type": "automation", "credential_ids": [credential(keys["compat"])]}}},
            "rules": [{"match": {"action": action}, "max_shape": "exact", "allow_reusable": False,
                       "requirements": [["sam"]]} for action in (read, write)]}
+    if revision:
+        name = "activation-" + str(revision)
+        doc["runtime_revision"] = revision
+    if rules:
+        doc["rules"] = rules
     secret(name + "-policy", **{"lab.yaml": json.dumps(doc)})
     values = chart_values()
     values["policy"]["existingSecret"] = name + "-policy"
@@ -77,7 +84,7 @@ def stage(action, path, values, expected):
             raise RuntimeError("wrong image after " + action)
 
 
-def install():
+def fixtures(chart, package):
     directory = work / "baseline"
     directory.mkdir()
     run("helm", "pull", chart, "--destination", directory)
@@ -94,9 +101,14 @@ def install():
         "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": "provider-floor"},
         "spec": {"podSelector": {"matchLabels": {"run": "crm"}}, "policyTypes": ["Ingress"], "ingress": []}}))
     pod("catalog", kube("get", "pod/crm", "-o", "jsonpath={.spec.containers[0].image}"),
-        8000, ["python", "/fixture/crm.py"], {"crm.py": Path("crm.py").read_text()}, {"BEARER": keys["catalog"]})
+        8000, ["python", "/fixture/crm.py"], {"crm.py": Path("crm.py").read_text()}, {"BEARER": keys["catalog"], "CATALOG": "1"})
     kube("wait", "--for=condition=Ready", "pod/catalog", "--timeout=60s")
     gate_secret(keys, "compat", "compat-api", "public")
+    return keys, path
+
+
+def install():
+    keys, path = fixtures(chart, package)
     gate_secret(keys, "legacy", "integration", "alice-personal")
     stage("install", path, configuration(keys, "baseline"), baseline)
     # No Service or Deployment selects these pre-upgrade replicas.
@@ -160,15 +172,21 @@ def floor():
         raise RuntimeError("protected minimum or registration changed")
 
 
-def routes(reference, scope):
+def protected_secret(reference, scope, **contract):
     tools = {"contacts.read": {"permission": "read"}}
     if scope == "both":
         tools["contacts.update"] = {"permission": "write"}
-    config = {"bindings": {"alice-personal": dict(binding, delegation_id=str(uuid.UUID(reference)))},
+    config = {"bindings": {"alice-personal": dict(binding, delegation_id=str(uuid.UUID(reference)), **contract)},
               "servers": {"fakecrm": {"url": "http://crm:8000/mcp", "credential_file": "provider",
                                       "account": "synthetic", "tools": tools}}}
-    secret("protected-routes", **{"routes.yaml": json.dumps(config)},
+    name = "dispatch-routes" if contract else "protected-routes"
+    secret(name, **{"routes.yaml": json.dumps(config)},
            provider=json.loads((work / "keys").read_text())["provider"])
+    return name
+
+
+def routes(reference, scope):
+    protected_secret(reference, scope)
     if scope == "both":
         upgrade("operations")
     else:
@@ -261,11 +279,15 @@ def settlement(authorization):
     floor()
 
 
-def main(action, *args):
+def disposable():
     cluster = (work / "name").read_text().strip()
     if (not cluster.startswith("oa-") or os.environ["KUBECONFIG"] != str(work / "kubeconfig")
             or run("kubectl", "config", "current-context") != "kind-" + cluster):
         raise RuntimeError("expected a disposable kind cluster")
+
+
+def main(action, *args):
+    disposable()
     if action == "install":
         install()
     elif action in ("credential", "identity", "activate", "operations"):

@@ -6,7 +6,7 @@
   <div class="card-h">
     <h2 id="runtime-{{.Integration}}-{{.RuntimeID}}-h">{{with .RuntimeName}}{{.}} · {{end}}{{.RuntimeID}}{{with .RepresentedUser}} <span class="faint">for</span> {{$.Viewer.PersonLabel .}}{{end}}</h2>
     {{if .CanKill}}<form id="kill-{{.Integration}}-{{.RuntimeID}}" method="post" action="/runtimes/{{.Integration}}/{{.RuntimeID}}/kill-switch">
-      <button class="btn btn-sm btn-danger" type="submit">{{icon "x"}}Revoke all</button>
+      <button class="btn btn-sm btn-danger" type="submit">{{icon "x"}}{{if .Enrolled}}Pause and revoke all{{else}}Revoke all{{end}}</button>
     </form>{{end}}
   </div>
   {{if .Grants}}<table class="table">
@@ -21,7 +21,7 @@
         <button class="btn btn-sm btn-danger" type="submit">Revoke</button>
       </form></td>
     </tr>{{end}}</tbody>
-  </table>{{else}}<div class="empty small" id="none-alone-{{.Integration}}-{{.RuntimeID}}">Its active Grants were approved for someone else, so you can't revoke them one by one. Revoke all still revokes them.</div>{{end}}
+  </table>{{else}}<div class="empty small" id="none-alone-{{.Integration}}-{{.RuntimeID}}">Its active Grants were approved for someone else, so you can't revoke them one by one. {{if .Enrolled}}Pausing also cancels pending requests and blocks new calls.{{else}}Revoke all still revokes them.{{end}}</div>{{end}}
 </section>
 {{else}}
 <div class="empty" id="no-grants"><div class="ring">{{icon "check"}}</div><div class="title">Nothing to revoke</div><div class="small">No active Grant is yours to revoke.</div></div>

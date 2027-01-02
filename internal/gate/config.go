@@ -39,7 +39,8 @@ type (
 		Preview    []string `yaml:"preview"`
 	}
 	runtimeFile struct {
-		TokenSHA256 []string `yaml:"token_sha256"`
+		TokenSHA256           []string  `yaml:"token_sha256"`
+		AuthorizationContract yaml.Node `yaml:"authorization_contract"`
 	}
 )
 
@@ -107,7 +108,12 @@ func Load(path string) (Config, error) {
 			}
 			owner[h] = id
 		}
-		cfg.Runtimes[id] = Runtime{TokenSHA256: hashes}
+		contract := f.Runtimes[id].AuthorizationContract
+		rt := Runtime{TokenSHA256: hashes, AuthorizationContract: contract.Value}
+		if !rt.validContract() || contract.Kind != 0 && (contract.ShortTag() != "!!str" || contract.Value == "") {
+			fail("%s.authorization_contract is unsupported", key)
+		}
+		cfg.Runtimes[id] = rt
 	}
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", filepath.Base(path), err)

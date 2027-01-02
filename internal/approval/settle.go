@@ -17,8 +17,10 @@ import (
 // run, until someone settles it.
 type UnknownOutcome struct {
 	AuthorizationID uuid.UUID
-	// RequestID and Title are the request whose Grant authorized it.
+	// RequestID is zero for a Policy-backed Authorization.
 	RequestID       uuid.UUID
+	Source          string
+	Integration     string
 	Title           string
 	RuntimeID       string
 	RepresentedUser string
@@ -30,9 +32,16 @@ type UnknownOutcome struct {
 	AuthorizedAt time.Time
 }
 
-// toUnknownOutcome presents a claim, with its Grant's request.
+// Only older claims need to reconstruct identity from a linked request.
 func toUnknownOutcome(a db.Authorization, r db.ApprovalRequest) UnknownOutcome {
+	if a.OperationKeyHash != nil {
+		r.RepresentedUser, r.ConnectionLabel = a.RepresentedUser, deref(a.ConnectionLabel)
+		if r.ID == uuid.Nil {
+			r.ActionTitle = a.ActionID
+		}
+	}
 	return UnknownOutcome{
+		Source: a.Source, Integration: a.Integration,
 		AuthorizationID: a.ID, RequestID: r.ID, Title: r.ActionTitle,
 		RuntimeID: a.RuntimeID, RepresentedUser: deref(r.RepresentedUser), ActionID: a.ActionID,
 		Permission: Permission(a.Permission), ConnectionLabel: r.ConnectionLabel,
@@ -44,6 +53,15 @@ func toUnknownOutcome(a db.Authorization, r db.ApprovalRequest) UnknownOutcome {
 // page shows it to someone who may settle it.
 type OutcomePage struct {
 	UnknownOutcome
+	// Evidence from authorization time. Do not infer a current binding,
+	// account, or rule when an older record lacks one.
+	PolicyVersion                       *int64
+	Rules                               []string
+	ConnectionID, Account, Resource     string
+	AccountVerified                     bool
+	Origin, Gate, Gateway, GatewayRoute string
+	ConsentID, DelegationID             *uuid.UUID
+	Credential                          bool
 	// Unsettled is whether it still awaits settling.
 	Unsettled bool
 	// Outcome is what happened, once known.
@@ -66,20 +84,44 @@ func (s *Service) Outcome(ctx context.Context, tenant *policy.Tenant, handle str
 // OutcomeIn is Outcome read through q, so that a caller in a transaction
 // needs no second connection.
 func (s *Service) OutcomeIn(ctx context.Context, q *db.Queries, tenant *policy.Tenant, handle string, id uuid.UUID) (OutcomePage, error) {
-	row, err := q.GetTenantClaim(ctx, db.GetTenantClaimParams{ID: id, Tenant: tenant.Slug})
+	a, err := q.GetTenantClaim(ctx, db.GetTenantClaimParams{ID: id, Tenant: tenant.Slug})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutcomePage{}, ErrNotFound
 	}
 	if err != nil {
 		return OutcomePage{}, err
 	}
-	a := row.Authorization
-	if !maySettle(tenant, a, row.Grant, handle) {
+	if active, err := tenant.CurrentViewer(ctx, q, handle); err != nil {
+		return OutcomePage{}, err
+	} else if !active {
 		return OutcomePage{}, ErrNotFound
 	}
+	g, err := historicalGrant(ctx, q, a)
+	if err != nil {
+		return OutcomePage{}, err
+	}
+	tenant, err = tenant.ResolveRoles(ctx, q)
+	if err != nil {
+		return OutcomePage{}, err
+	}
+	if !maySettle(tenant, a, deref(g.RepresentedUser), g.ConnectionID, handle) {
+		return OutcomePage{}, ErrNotFound
+	}
+	var request db.ApprovalRequest
+	if a.GrantID != nil {
+		request, err = q.GetApprovalRequest(ctx, db.GetApprovalRequestParams{ID: g.ApprovalRequestID, Integration: a.Integration})
+		if err != nil {
+			return OutcomePage{}, err
+		}
+	}
 	p := OutcomePage{
-		UnknownOutcome: toUnknownOutcome(a, row.ApprovalRequest),
-		CanSeeRequest:  mayRevoke(tenant, row.ApprovalRequest, handle),
+		UnknownOutcome: toUnknownOutcome(a, request),
+		CanSeeRequest:  a.GrantID != nil && mayRevoke(tenant, request, handle),
+		PolicyVersion:  a.PolicyVersion, Rules: a.MatchedRuleIds,
+		ConnectionID: deref(a.ConnectionID), Account: deref(a.AccountID), Resource: deref(a.Resource),
+		AccountVerified: a.AccountVerified != nil && *a.AccountVerified,
+		Origin:          deref(a.Origin), Gate: deref(a.GateID), Gateway: deref(a.Gateway), GatewayRoute: deref(a.GatewayRoute),
+		ConsentID: a.DirectConsentID, DelegationID: a.DelegationID, Credential: a.CredentialID != nil,
 	}
 	switch {
 	case a.SettledAt != nil:
@@ -101,12 +143,22 @@ func unknownOutcomes(ctx context.Context, q *db.Queries, tenant *policy.Tenant, 
 		return nil, err
 	}
 	var out []UnknownOutcome
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	if active, err := tenant.CurrentViewer(ctx, q, handle); err != nil || !active {
+		return nil, err
+	}
+	tenant, err = tenant.ResolveRoles(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	for _, row := range rows {
-		a, r := row.Authorization, row.ApprovalRequest
-		if !maySettle(tenant, a, row.Grant, handle) {
+		a := row.Authorization
+		if !maySettle(tenant, a, row.Person, row.Connection, handle) {
 			continue
 		}
-		out = append(out, toUnknownOutcome(a, r))
+		out = append(out, toUnknownOutcome(a, db.ApprovalRequest{ID: row.RequestID, RepresentedUser: &row.Person, ActionTitle: row.Title, ConnectionLabel: row.Label}))
 	}
 	return out, nil
 }
@@ -115,10 +167,14 @@ func unknownOutcomes(ctx context.Context, q *db.Queries, tenant *policy.Tenant, 
 // Outcome: as the Represented User, a Reviewer eligible for the Invocation
 // it authorized under the current Policy, or a Tenant admin. That
 // Invocation may not be the one the Grant was approved for.
-func maySettle(tenant *policy.Tenant, claim db.Authorization, g db.Grant, handle string) bool {
+func maySettle(tenant *policy.Tenant, claim db.Authorization, person, connection, handle string) bool {
+	if claim.OperationKeyHash != nil {
+		person, connection = deref(claim.RepresentedUser), deref(claim.ConnectionID)
+	}
 	return tenant.CanSee(policy.Invocation{
-		Integration: claim.Integration, Runtime: claim.RuntimeID, RepresentedUser: deref(g.RepresentedUser),
-		Connection: g.ConnectionID, Action: claim.ActionID, Permission: Permission(claim.Permission),
+		Source:      policy.DeclarationSource(deref(claim.PermissionSource)),
+		Integration: claim.Integration, Runtime: claim.RuntimeID, RepresentedUser: person,
+		Connection: connection, Action: claim.ActionID, Permission: Permission(claim.Permission),
 	}, handle)
 }
 
@@ -131,6 +187,11 @@ func (s *Service) Settle(ctx context.Context, tenant *policy.Tenant, handle stri
 		return errors.New("an Outcome is settled as executed or not executed")
 	}
 	return s.inTx(ctx, func(q *db.Queries) error {
+		if current, err := tenant.CurrentRegistration(ctx, q); err != nil {
+			return err
+		} else if !current {
+			return ErrNotFound
+		}
 		if _, active, err := tenant.CurrentPerson(ctx, q, handle); err != nil {
 			return err
 		} else if !active {
@@ -147,17 +208,21 @@ func (s *Service) Settle(ctx context.Context, tenant *policy.Tenant, handle stri
 		if err != nil {
 			return err
 		}
-		if !maySettle(tenant, row.Authorization, row.Grant, handle) {
+		g, err := historicalGrant(ctx, q, row)
+		if err != nil {
+			return err
+		}
+		if !maySettle(tenant, row, deref(g.RepresentedUser), g.ConnectionID, handle) {
 			return ErrNotFound
 		}
 		now := s.clock.Now()
-		claim, err := timeOutIfDue(ctx, q, row.Authorization, now, tenant)
+		claim, err := timeOutIfDue(ctx, q, row, now, tenant)
 		if err != nil {
 			return err
 		}
 		if !unsettled(claim) {
 			return ErrOutcomeReported
 		}
-		return settle(ctx, q, claim, row.Grant, now, audit.Actor{Kind: audit.ActorPerson, ID: handle}, tenant, outcome)
+		return settle(ctx, q, claim, g, now, audit.Actor{Kind: audit.ActorPerson, ID: handle}, tenant, outcome)
 	})
 }

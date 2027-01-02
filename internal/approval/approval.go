@@ -153,6 +153,9 @@ type Request struct {
 
 // Options tune the Service.
 type Options struct {
+	// ProtectedOperations opts the protected listener and its readiness
+	// probe into enrolled v2. It cannot activate or enroll a Runtime.
+	ProtectedOperations  bool
 	Sessions             *SessionAuthority
 	MaxPendingPerRuntime int
 	// ClaimWindow is how long an Integration has to report an authorized
@@ -362,15 +365,16 @@ func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth
 		}
 		row := db.InsertAuthorizationParams{
 			ID: uuid.Must(uuid.NewV7()), Tenant: a.integ.Tenant.Slug, Integration: a.integ.ID,
-			RuntimeID: a.rt.ID, GrantID: g.ID, ActionID: a.inv.Action.ID, Permission: string(perm),
+			RuntimeID: a.rt.ID, GrantID: &g.ID, ActionID: a.inv.Action.ID, Permission: string(perm),
 			DigestVersion: int32(a.inv.Digest.Version), Digest: a.inv.Digest.Value, //nolint:gosec // the contract allows only version 1
-			AuthorizedAt: a.now,
+			AuthorizedAt: a.now, Source: "grant",
 		}
+		a.snapshot(&row)
 		if perm != Read {
 			due := a.now.Add(s.opts.ClaimWindow)
 			row.OutcomeDueBy = &due
 		}
-		if _, err := q.InsertAuthorization(ctx, row); err != nil {
+		if err := q.InsertAuthorization(ctx, row); err != nil {
 			return auth, false, err
 		}
 		types := []audit.EventType{audit.AuthorizationAllowed}
@@ -381,6 +385,12 @@ func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth
 			ev := a.event(typ)
 			ev.ApprovalRequestID, ev.GrantID, ev.AuthorizationID = &g.ApprovalRequestID, &g.ID, &row.ID
 			ev.Scope.Permission = row.Permission
+			if len(row.MatchedRuleIds) > 0 {
+				if ev.Data == nil {
+					ev.Data = map[string]string{}
+				}
+				ev.Data["source"], ev.Data["rule_ids"] = row.Source, strings.Join(row.MatchedRuleIds, ",")
+			}
 			if err := a.append(ctx, q, ev); err != nil {
 				return auth, false, err
 			}
@@ -388,6 +398,30 @@ func (s *Service) useGrant(ctx context.Context, q *db.Queries, a *attempt) (auth
 		return Authorization{ID: row.ID, Grant: *toGrant(g, a.now), OutcomeDueBy: row.OutcomeDueBy}, true, nil
 	}
 	return auth, false, nil
+}
+
+// snapshot records the authority observed under the registration lock.
+// Neither released contract carries a separate declaration source. Keep
+// the actual Permission without inferring provenance from the transport.
+func (a *attempt) snapshot(row *db.InsertAuthorizationParams) {
+	row.PolicyVersion = a.integ.Tenant.Version().Number
+	row.RuntimeRevision = a.integ.Tenant.RuntimeRevision
+	row.MatchedRuleIds = append([]string{}, a.ruleIDs...)
+	row.RepresentedUser = a.rt.Person
+	row.ConnectionID, row.ConnectionLabel = a.inv.Connection.ID, a.inv.Connection.Label
+	row.AccountID, row.AccountVerified = a.inv.Connection.Account.ID, a.inv.Connection.Account.Verified
+	row.Resource = a.inv.Resource
+	row.DeclaredPermission = (*string)(a.inv.Action.DeclaredPermission)
+	row.PermissionSource = "legacy"
+	if b := a.rt.Workload; b != nil {
+		row.Origin, row.GateID = b.Origin, a.integ.GateID
+		row.BindingID, row.AssignmentRevision = b.ID, &b.Revision
+		row.Gateway, row.GatewayRoute = b.Gateway, b.GatewayRoute
+		row.DelegationID, row.OriginatingSession = a.inv.delegationID, a.inv.session
+		row.AuthorityHash = &a.inv.authority
+	} else {
+		row.CredentialID = a.inv.CredentialID
+	}
 }
 
 // matches reports whether a Grant's patterns match the Invocation: its
@@ -419,7 +453,7 @@ func (a *attempt) invalidation(g db.Grant) string {
 		return causeAccount
 	case a.perm.Rank() > Permission(g.Ceiling).Rank():
 		return causeCeiling
-	case !fits(g, a.bound):
+	case !a.bound.AllowsGrant(Shape(g.Shape), !g.OneTime, Permission(g.Ceiling)):
 		return causeShape
 	}
 	return ""
@@ -438,16 +472,6 @@ func accountOf(verified bool, id, label string) string {
 
 // account is the connection's provider account, told apart as accountOf does.
 func (c Connection) account() string { return accountOf(c.Account.Verified, c.Account.ID, c.Label) }
-
-// fits reports whether a Grant is within the bound the current Policy sets
-// for an Invocation: no wider a shape, reusable only where allowed, and a
-// lease's ceiling no higher. A Grant issued under a wider bound, for another
-// action or an earlier Policy, doesn't cover an Invocation a rule narrows.
-func fits(g db.Grant, b policy.Bound) bool {
-	return Shape(g.Shape).Rank() <= b.MaxShape.Rank() &&
-		(g.OneTime || b.AllowReusable) &&
-		(Shape(g.Shape) != ShapeLease || Permission(g.Ceiling).Rank() <= b.MaxCeiling.Rank())
-}
 
 // actionMatches reports whether an action id matches a Grant's action
 // pattern: an exact id, or "<service>.*".
@@ -490,8 +514,9 @@ func (s *Service) OpenRequest(ctx context.Context, integ *policy.Integration, in
 // attempt is one Invocation's way through open: what it asked, and what
 // came of it.
 type attempt struct {
-	integ *policy.Integration
-	inv   Invocation
+	declaration *string
+	integ       *policy.Integration
+	inv         Invocation
 	// perm is the Invocation's effective Permission under the Tenant's Policy.
 	perm Permission
 	// rt is nil when the Runtime is not registered to the Integration.
@@ -499,6 +524,7 @@ type attempt struct {
 	now time.Time
 	// requirements counts the Review Requirements the Policy sets.
 	requirements int
+	ruleIDs      []string
 	// bound is the widest Grant the Policy allows for the Invocation.
 	bound policy.Bound
 	// cause is why no Grant authorizes the Invocation, when one matches it.
@@ -566,17 +592,19 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	if !rt.Enabled {
 		return refuse(CodeRuntimeDisabled, reasonDisabled)
 	}
-	ev := tenant.Evaluate(policy.Invocation{
+	ev := tenant.EvaluateRules(policy.Invocation{
 		Integration: integ.ID, Runtime: rt.ID, RepresentedUser: rt.Person,
 		Connection: inv.Connection.ID, Action: inv.Action.ID, Permission: a.perm,
 	})
 	switch ev.Admission {
-	case policy.NoMatchingRule:
-		return refuse(CodeNoMatchingRule, "No Policy rule allows this action.")
+	case policy.Allowed:
+		// Only the reviewed path is active.
 	case policy.DeniedByRule:
 		return refuse(CodeDeniedByRule, "A Policy rule denies this action.")
 	case policy.NoEligibleReviewer:
 		return refuse(CodeNoEligibleReviewer, "No eligible Reviewers can meet every Review Requirement.")
+	default:
+		return refuse(CodeNoMatchingRule, "No Policy rule allows this action.")
 	}
 	// An identical call may already have run: a person must settle that
 	// first.
@@ -593,7 +621,7 @@ func (s *Service) admit(ctx context.Context, q *db.Queries, integ *policy.Integr
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, err
 	}
-	a.requirements, a.bound = len(ev.Requirements), ev.Bound
+	a.requirements, a.bound, a.ruleIDs = len(ev.Requirements), ev.Bound, ev.RuleIDs
 	return a, nil
 }
 
@@ -860,6 +888,7 @@ func insertParams(a *attempt) db.InsertApprovalRequestParams {
 		scopes = []string{}
 	}
 	return db.InsertApprovalRequestParams{
+		PermissionSource:    a.declaration,
 		OriginatingSession:  inv.session,
 		ID:                  uuid.Must(uuid.NewV7()),
 		Tenant:              integ.Tenant.Slug,
@@ -907,6 +936,7 @@ func toRequest(row db.ApprovalRequest, now time.Time) Request {
 // Invocation by, at the effective Permission it was raised at.
 func policyInvocation(row db.ApprovalRequest) policy.Invocation {
 	return policy.Invocation{
+		Source:      policy.DeclarationSource(deref(row.PermissionSource)),
 		Integration: row.Integration, Runtime: row.RuntimeID, RepresentedUser: deref(row.RepresentedUser),
 		Connection: row.ConnectionID, Action: row.ActionID, Permission: Permission(row.EffectivePermission),
 	}

@@ -54,11 +54,31 @@ class Reports(unittest.TestCase):
 
     def test_requires_two_fresh_native_runs_in_both_phases(self):
         report = a.aggregate(self.files)
+        self.assertEqual(report["schema"], 2)
         self.assertEqual(len(report["proofs"]), 4)
-        self.assertEqual(len({s["cluster"] for p in report["proofs"] for s in p["suites"]}), 20)
+        self.assertEqual(len({s["cluster"] for p in report["proofs"] for s in p["suites"]}), 24)
+        self.assertEqual(report["dependencies"]["upgrade_from"], ["0.2.0", "0.3.1"])
+        self.assertIn("activation_image", report["dependencies"]["fixture_images"])
         self.proof.unlink()
         with self.assertRaises(ValueError):
             a.aggregate(self.files)
+
+    def test_source_evidence_is_mandatory_and_step_specific(self):
+        path = self.work / "activation" / "effects.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        index = next(i for i, row in enumerate(rows) if row[0] == "activation-personal")
+        good = rows[index]
+        # Two Policy calls, two claims, one executed write. Substitution
+        # with a Grant must fail even when the provider count is unchanged.
+        self.assertEqual(good[1:], [0, 0, 2, 0, 0, 2, 0, 2, 1, 0])
+        for bad in (good[:4], good + [0], good[:6] + [1, 1, 2, 1, 0],
+                    good[:-3] + [1, 1, 0], good[:-3] + [3, 1, 0], good[:-2] + [0, 0],
+                    good[:-1] + [1],  # Same total, wrong provider.
+                    good[:4] + [False] + good[5:]):
+            rows[index] = bad
+            path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+            with self.assertRaises(ValueError):
+                a.observations(self.work)
 
     def test_no_extra_data_including_in_keys_counts_or_labels(self):
         clean = self.proof.read_text()
@@ -75,6 +95,9 @@ class Reports(unittest.TestCase):
             lambda p: p["suites"][0]["cases"][0].update(name="synthetic private data"),
             lambda p: p["suites"][0]["cases"][0].update(calls=False),
             lambda p: p["suites"][2]["cases"][0].update(requests=1),
+            lambda p: p["suites"].pop(4),
+            lambda p: next(c for c in p["suites"][4]["cases"] if c["name"] == "activation-paused").update(calls=1),
+            lambda p: next(c for c in p["suites"][4]["cases"] if c["name"] == "activation-personal").update(requests=1),
             lambda p: p["checks"].pop(),
         ):
             proof = json.loads(clean)

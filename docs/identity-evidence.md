@@ -37,13 +37,17 @@ A Person can inspect their own assignments. A Tenant administrator can inspect a
 | **Revoke this Grant** on a request | Represented User, currently eligible Reviewer or Tenant administrator | Stops future use of this Grant. Other Grants and personal consent remain in place. |
 | **Narrow access** on Agents | Represented User or Tenant administrator | Removes actions or lowers the ceiling and ends work outside the remaining Scope. |
 | **Revoke consent** on Agents or a matching request | Represented User or Tenant administrator | Cancels pending work, revokes Grants across the assignment's sessions and withdraws open renewal proposals. |
+| **Withdraw consent** for a direct action | Represented User | Stops that exact direct permission. Other consent and the underlying Delegation can remain valid. |
+| **Pause Runtime** | Represented User or Tenant administrator | Blocks an enrolled Runtime even when it has no Grants. Only an administrator can resume it. |
 | **Disable Runtime** on Agents | Represented User or Tenant administrator | Stops the registration. Only an administrator can re-enable it. Personal access requires fresh consent. |
 
 Revocation cannot undo a call already dispatched to a provider. If the registration changed while the page was open, reload it and check the new revision before acting.
 
 ## Trace the result
 
-In **Activity**, expand **Record IDs**. Follow the binding, revision and Delegation from administrative authorization through personal consent. Then match the request, Reviewer Decision, Grant and execution Authorization. A Grant may never be used. Check the Outcome before concluding that a provider action ran.
+In **Activity**, expand **Record IDs**. Follow the binding, revision and Delegation from administrative authorization through personal consent. Then match the request, Reviewer Decision, Grant and execution Authorization. On an [enrolled Runtime](runtime-registration.md#direct-access-and-pause), **Allowed by Grant** identifies the Grant used. **Allowed by Policy** identifies the Policy version and rule IDs that allowed the call without a request, Decision or Grant.
+
+Match the Authorization ID to the dispatch claim. A control that stops a write before its claim records `dispatch.cancelled` with `not-executed`. After a claim, a missing result or an unknown Outcome requires a provider check before another attempt. A Grant may never be used. Check the Outcome before concluding that a provider action ran.
 
 People see events involving them. Administrators can filter and export their Tenant's Audit Trail. The short session reference is for comparison only. The evidence view and audit records exclude reusable session proof, credentials and raw tool arguments.
 
