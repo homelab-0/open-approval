@@ -95,7 +95,7 @@ SELECT (SELECT revision FROM runtime_sets WHERE tenant='lab'),
        (SELECT fingerprint FROM runtime_sets WHERE tenant='lab'),
        (SELECT assignment_revision FROM workload_bindings WHERE integration='tools'),
        (SELECT id FROM standing_delegations WHERE state='active'),
-       (SELECT id FROM approval_requests WHERE state='pending'),
+       (SELECT string_agg(id::text, ',' ORDER BY id) FROM approval_requests WHERE state='pending'),
        (SELECT id FROM grants WHERE state='active'),
        (SELECT id FROM authorizations WHERE outcome='unknown' AND settled_outcome IS NULL),
        (SELECT encode(sha256(body),'hex') FROM idempotency_keys WHERE retry_key='old-execution' AND status=200)
@@ -115,10 +115,10 @@ def backup():
     (work / "baseline-state").write_text(original)
 
 
-def unchanged(spent=False):
+def unchanged(spent=False, pending=()):
     expected = (work / "baseline-state").read_text().split("|")
     if spent:
-        expected[4:6] = ["", ""]
+        expected[4:6] = [",".join(sorted(pending)), ""]
     if sql(evidence).split("|") != expected or sql("SELECT count(*) FROM authorization_minimum") != "0":
         raise RuntimeError("reviewed evidence changed or premature activation")
 
@@ -142,8 +142,9 @@ def operator(*args):
     return result
 
 
-def activate():
-    unchanged(spent=True)
+def activate(credential, workload):
+    pending = [str(uuid.UUID(path.removeprefix("/requests/"))) for path in (credential, workload)]
+    unchanged(spent=True, pending=pending)
     for integration, runtime in [("tools", "alice-personal"), ("compat", "public")]:
         operator("runtime", "activate", "lab", integration, runtime, "1")
         if "revision=1 minimum=2 enrolled=true paused=false" not in operator("runtime", "status", "lab", integration, runtime):
@@ -220,7 +221,7 @@ def main(action, *args):
     if action == "backup":
         backup()
     elif action == "activate":
-        activate()
+        activate(*args)
     elif action == "rollback":
         rollback(*args)
     elif action == "ip":

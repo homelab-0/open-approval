@@ -128,7 +128,7 @@ func TestActivation(t *testing.T) {
 		t.Fatal("missing pending reviews before enrollment")
 	}
 	step("pending", effects{requests: 2})
-	oldIP := activation(t, "activate")
+	oldIP := activation(t, "activate", legacyCredential, legacyWorkload)
 	denied := func() {
 		t.Helper()
 		candidate := current()
