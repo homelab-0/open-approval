@@ -24,7 +24,7 @@ rules:
     match:
       integration: tools
       runtime: case-assistant
-      connection: sandbox
+      connection: fakecrm
       action: fakecrm.contacts.read
       permission: read
     approval: none
@@ -32,7 +32,7 @@ rules:
     match:
       integration: tools
       runtime: case-assistant
-      connection: sandbox
+      connection: fakecrm
     approval: review_unlisted
     requirements: [[represented_user]]
 ```

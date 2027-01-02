@@ -4,6 +4,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -751,6 +754,73 @@ func TestOperationRevocation(t *testing.T) {
 	}
 	l.checkCancellation(t, a.AuthorizationID)
 	l.pending(t, operation("crm.edit"))
+}
+
+func TestOperationReviewerRecovery(t *testing.T) {
+	doc := credentialDoc(`  - id: reviewed
+    match: {action: crm.edit}
+    requirements: [[sam]]
+`)
+	const issuer = "https://issuer.example.org"
+	replacement := strings.Replace(doc, "sam-subject", "new-subject", 1)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "example.yaml"), []byte(replacement), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		choice  approval.Choice
+		claimed bool
+	}{
+		{"spent", approval.Choice{Card: approval.CardExact}, false},
+		{"active", approval.Choice{Card: approval.CardLease, Ceiling: policy.Write}, false},
+		{"claimed", approval.Choice{Card: approval.CardExact}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			l := lab(t, doc)
+			id := l.pending(t, operation("crm.edit"))
+			if err := l.Decide(ctx, l.integration.Tenant, "sam", id, approval.Approve, tc.choice); err != nil {
+				t.Fatal(err)
+			}
+			op := operation("crm.edit")
+			a := l.authorize(t, op)
+			owner := uuid.New()
+			if tc.claimed {
+				if _, err := l.ClaimDispatch(ctx, l.integration, op, a.AuthorizationID, owner); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var person uuid.UUID
+			if err := l.admin.QueryRow(ctx, `SELECT person_id FROM people WHERE tenant='example' AND handle='sam'`).Scan(&person); err != nil {
+				t.Fatal(err)
+			}
+			intent := fmt.Sprintf(`{"operation":"%s","tenant":"example","handle":"sam","person_id":"%s","revision":1,
+				"current":{"issuer":"%s","subject":"sam-subject"},"replacement":{"issuer":"%s","subject":"new-subject"},
+				"compromise":true,"reason":"suspected-compromise","change":"OPS-42"}`, uuid.New(), person, issuer, issuer)
+			for _, action := range []string{"suspend", "apply", "apply"} {
+				if err := policy.OperateIdentity(ctx, l.admin, []string{action}, dir, issuer, strings.NewReader(intent), io.Discard); err != nil {
+					t.Fatal(action, err)
+				}
+			}
+			l.load(t, replacement)
+			if tc.claimed {
+				if err := l.ReportOperationOutcome(ctx, l.integration, a.AuthorizationID, owner, approval.Executed); err != nil {
+					t.Fatal("lost a claimed write", err)
+				}
+				var n int
+				if err := l.db.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE type='dispatch.cancelled'`).Scan(&n); err != nil || n != 0 {
+					t.Fatal("cancelled an already claimed write", n, err)
+				}
+			} else {
+				l.checkCancellation(t, a.AuthorizationID)
+				if _, err := l.ClaimDispatch(ctx, l.integration, op, a.AuthorizationID, owner); err == nil {
+					t.Fatal("cancelled write dispatched")
+				}
+			}
+			l.pending(t, operation("crm.edit"))
+		})
+	}
 }
 
 func TestOperationPauseBeforeDispatch(t *testing.T) {

@@ -33,7 +33,8 @@ func TestPolicyDispatchExample(t *testing.T) {
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			call := readCall()
-			call.Action = "fakecrm.contacts." + tc.action
+			call.Connection = "fakecrm"
+			call.Action = call.Connection + ".contacts." + tc.action
 			call.Declared = tc.permission
 			got := tenant.EvaluateCall(call)
 			if got.Admission != tc.admission || !slices.Equal(got.RuleIDs, []string{tc.rule}) ||

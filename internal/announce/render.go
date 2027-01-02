@@ -95,9 +95,9 @@ func decisionMessage(a approval.Announcement, verdict approval.Verdict, publicUR
 func outcomeMessage(o approval.OutcomePage, publicURL *url.URL) channel.Message {
 	var b strings.Builder
 	if o.Unsettled {
-		fmt.Fprintf(&b, "**No one knows whether this ran · %s**\n", o.Title)
+		fmt.Fprintf(&b, "**No one knows whether this ran · %s**\n", o.ActionID)
 	} else {
-		fmt.Fprintf(&b, "**Outcome settled · %s**\n", o.Title)
+		fmt.Fprintf(&b, "**Outcome settled · %s**\n", o.ActionID)
 	}
 	source := "Grant"
 	if o.Source == "policy" {

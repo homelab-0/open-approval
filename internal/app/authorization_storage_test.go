@@ -113,6 +113,31 @@ func TestAuthorizationStorageSnapshotsActualCall(t *testing.T) {
 	}
 }
 
+func TestCompatibilityOutcomeKeepsActualLeaseCall(t *testing.T) {
+	oa := oatest.Start(t, household)
+	post := func(account, seed string) *oatest.Response {
+		inv := invocation("alice-assistant", seed)
+		inv["connection"].(map[string]any)["account"] = map[string]any{"id": account, "verified": false}
+		return oa.Integration(gatewayToken).Post("/v1/authorizations", map[string]any{"invocation": inv}, seed)
+	}
+	req := pendingRef(t, post("original", "review"))
+	approveAs(t, oa, req, map[string]string{"shape": "lease", "ceiling": "write"})
+	oa = oa.Restart(household + "# execution version\n")
+	claim := allowed(t, post("actual", "call"))
+	oa = oa.Restart(household + "# reporting version\n")
+	for _, result := range []string{"unknown", "executed"} {
+		if r := reportOutcome(oa.Integration(gatewayToken), claim, result, result); r.Status != 200 {
+			t.Fatal(r.Status, r.Body)
+		}
+	}
+	for _, kind := range []string{"outcome.reported", "outcome.settled"} {
+		events := eventsOfType(oa.AuditEvents(), kind)
+		if len(events) != 1 || events[0]["scope"].(map[string]any)["account"] != "actual" || events[0]["policy_version"] != float64(2) {
+			t.Errorf("lost execution evidence: %s", mustJSON(events))
+		}
+	}
+}
+
 func sqlFailure(t *testing.T, err error, codes ...string) {
 	t.Helper()
 	var pg *pgconn.PgError
@@ -415,6 +440,8 @@ func TestAuthorizationStorageWriteExclusionAcrossSources(t *testing.T) {
 	direct.OperationKeyHash = new(oatest.Hash("fresh"))
 	sqlFailure(t, q.InsertAuthorization(ctx, direct), "23505")
 	// A cancelled, never-claimed write has no report deadline.
+	_, err = c.Exec(ctx, "UPDATE authorizations SET replay_blocked=true WHERE id=$1", reviewed.ID)
+	sqlFailure(t, err, "23514")
 	execStorage(t, c, `UPDATE authorizations SET outcome='not-executed',outcome_at=dispatch_by,replay_blocked=true WHERE id=$1`, reviewed.ID)
 	_, err = c.Exec(ctx, claim, reviewed.ID)
 	sqlFailure(t, err, "23514")

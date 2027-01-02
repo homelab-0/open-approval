@@ -34,7 +34,7 @@ type UnknownOutcome struct {
 
 // Only older claims need to reconstruct identity from a linked request.
 func toUnknownOutcome(a db.Authorization, r db.ApprovalRequest) UnknownOutcome {
-	if a.OperationKeyHash != nil {
+	if a.PolicyVersion != nil {
 		r.RepresentedUser, r.ConnectionLabel = a.RepresentedUser, deref(a.ConnectionLabel)
 		if r.ID == uuid.Nil {
 			r.ActionTitle = a.ActionID
@@ -168,7 +168,7 @@ func unknownOutcomes(ctx context.Context, q *db.Queries, tenant *policy.Tenant, 
 // it authorized under the current Policy, or a Tenant admin. That
 // Invocation may not be the one the Grant was approved for.
 func maySettle(tenant *policy.Tenant, claim db.Authorization, person, connection, handle string) bool {
-	if claim.OperationKeyHash != nil {
+	if claim.PolicyVersion != nil {
 		person, connection = deref(claim.RepresentedUser), deref(claim.ConnectionID)
 	}
 	return tenant.CanSee(policy.Invocation{

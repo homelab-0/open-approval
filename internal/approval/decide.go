@@ -170,7 +170,13 @@ func lockForDecision(ctx context.Context, q *db.Queries, tenant string, id uuid.
 	if err != nil {
 		return row, err
 	}
-	if row.PermissionSource != nil {
+	// Requests can predate their Runtime's enrollment and have no recorded
+	// declaration source. Serialize their Decisions with new dispatches too.
+	enrolled, err := q.RequiresOperations(ctx, db.RequiresOperationsParams{Integration: row.Integration, RuntimeID: row.RuntimeID})
+	if err != nil {
+		return row, err
+	}
+	if enrolled {
 		if err := q.LockRuntime(ctx, db.LockRuntimeParams{Integration: row.Integration, RuntimeID: row.RuntimeID}); err != nil {
 			return row, err
 		}

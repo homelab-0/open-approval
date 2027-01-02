@@ -71,7 +71,7 @@ Authority a **Represented User** gives a particular personal **Runtime** to requ
 _Avoid_: Approval, assignment of a role
 
 **Direct Consent**:
-Under the [proposed direct access model](docs/adr/0017-direct-consent.md), a **Represented User**’s separate, time-limited agreement that a particular personal **Runtime** may execute specified actions at stated **Permission** levels without review where **Policy** allows.
+Under the [direct access model](docs/adr/0017-direct-consent.md), a **Represented User**’s separate, time-limited agreement that a particular personal **Runtime** may execute specified actions at stated **Permission** levels without review where **Policy** allows.
 _Avoid_: Blanket approval, **Grant**, pairing
 
 **Originating Session**:
@@ -141,7 +141,7 @@ A **Grant** additionally bound to the input digest of exactly one **Invocation**
 _Avoid_: Pinned grant, argument-bound approval
 
 **Kill Switch**:
-The control a **Runtime**’s **Represented User** or a **Tenant** admin can use to revoke all its active **Grants**. Under the [proposed pause](docs/adr/0018-runtime-pause.md), an opted-in **Runtime** also stays paused until an admin resumes it, even if it held no **Grants**.
+The control a **Runtime**’s **Represented User** or a **Tenant** admin can use to revoke all its active **Grants**. Under the [Runtime pause](docs/adr/0018-runtime-pause.md), an opted-in **Runtime** also stays paused until an admin resumes it, even if it held no **Grants**.
 _Avoid_: Panic button, emergency stop
 
 **Emergency Disable**:
@@ -153,7 +153,7 @@ An **Integration**’s confirmation immediately before dispatch that the **Runti
 _Avoid_: Execution check, verify, redeem
 
 **Policy-backed Authorization**:
-The [proposed form of **Authorization**](docs/adr/0016-policy-backed-authorization.md) for an **Invocation** explicitly allowed by **Policy** without an **Approval Request**, **Decision** or **Grant**.
+The [form of **Authorization**](docs/adr/0016-policy-backed-authorization.md) for an **Invocation** explicitly allowed by **Policy** without an **Approval Request**, **Decision** or **Grant**.
 _Avoid_: Automatic approval, automatic **Grant**
 
 **Outcome**:

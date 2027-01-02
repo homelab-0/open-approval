@@ -747,6 +747,43 @@ func TestCredentialEnrollmentBlocksCachedSuccess(t *testing.T) {
 	}
 }
 
+func TestCredentialEnrollmentPreservesPendingReview(t *testing.T) {
+	l := newCredentialLab(t)
+	ctx := t.Context()
+	inv := wireInvocation("legacy", bobToken)
+	initial := postCredential(t, l.handler, "/v1/authorizations", gateToken, uuid.NewString(), map[string]any{"invocation": inv})
+	inbox, err := l.service.Inbox(ctx, l.tenant, "sam")
+	if err != nil || len(inbox.NeedsYou) != 1 || initial.Code != 403 {
+		t.Fatal(err, initial.Body)
+	}
+	id := inbox.NeedsYou[0].ID
+	if _, err = l.owner.Exec(ctx, "INSERT INTO runtime_controls(integration,runtime_id) VALUES ('gate','legacy')"); err != nil {
+		t.Fatal(err)
+	}
+	post := func(key string, call map[string]any, want int) {
+		t.Helper()
+		op := map[string]any{"invocation": call, "key": key, "generation": 1, "capability": "policy-dispatch-v1", "declaration_source": "operator"}
+		got := postCredential(t, l.handler, "/credential/v2/authorizations", gateToken, "", op)
+		if got.Code != want || want == 202 && !strings.Contains(got.Body.String(), id.String()) {
+			t.Fatalf("want %d for original review, got %d %s", want, got.Code, got.Body)
+		}
+	}
+	changed := wireInvocation("legacy", bobToken)
+	changed["connection"].(map[string]any)["account"].(map[string]any)["id"] = "another"
+	post(uuid.NewString(), changed, 409)
+	key := uuid.NewString()
+	post(key, inv, 202)
+	var intact bool
+	if err := l.db.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(permission_source IS NULL) FROM approval_requests`).Scan(&intact); err != nil || !intact {
+		t.Fatal("duplicated or reclassified the original request", err)
+	}
+	if err = l.service.Decide(ctx, l.tenant, "sam", id, approval.Approve, approval.Choice{Card: approval.CardExact}); err != nil {
+		t.Fatal(err)
+	}
+	post(key, inv, 202)
+	post(uuid.NewString(), inv, 200)
+}
+
 func TestCredentialRetryOnlyReport(t *testing.T) {
 	l := newCredentialLab(t)
 	p := &observedProvider{}

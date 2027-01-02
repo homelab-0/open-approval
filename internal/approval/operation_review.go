@@ -172,9 +172,19 @@ func (s *Service) reviewOrIssue(ctx context.Context, x *execution) (OperationRes
 		if err != nil {
 			return OperationResult{}, err
 		}
+		// A pre-enrollment request has no declaration source. Allow this
+		// delivery to observe that exact review without changing the row
+		// or turning its key into permission to dispatch.
 		if r.ConnectionID != x.inv.Connection.ID || r.AccountID != x.inv.Connection.Account.ID || r.ActionID != x.inv.Action.ID ||
-			deref(r.PermissionSource) != string(x.op.DeclarationSource) || r.EffectivePermission != string(x.perm) || deref(r.Resource) != deref(x.inv.Resource) {
+			r.PermissionSource != nil && *r.PermissionSource != string(x.op.DeclarationSource) ||
+			deref(r.DeclaredPermission) != string(deref(x.inv.Action.DeclaredPermission)) ||
+			r.EffectivePermission != string(x.perm) || deref(r.Resource) != deref(x.inv.Resource) {
 			return OperationResult{}, ErrOperationConflict
+		}
+		if x.proof != nil {
+			if _, err := x.proof.status(ctx, r.ID); err != nil {
+				return OperationResult{}, err
+			}
 		}
 	}
 	_, err = x.tx.Exec(ctx, `INSERT INTO review_operations(integration,operation_key_hash,signature,request_id)

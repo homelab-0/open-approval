@@ -1,6 +1,6 @@
 # How many times will Jo need to approve?
 
-The [example Policy](tenant.yaml) gives an automation Runtime, `tools/case-assistant`, one direct read on the `sandbox` connection. Jo reviews changes. Assume the Gate declares the permissions below, the provider account stays the same and the agent starts without a Grant.
+The [example Policy](tenant.yaml) gives an automation Runtime, `tools/case-assistant`, one direct read on the `fakecrm` connection. Jo reviews changes. Assume the Gate declares the permissions below, the provider account stays the same and the agent starts without a Grant.
 
 | Call in order | What Jo sees | New requests |
 | --- | --- | ---: |
@@ -19,7 +19,7 @@ A service lease can cover other eligible actions on the same service within its 
 ## Try it in isolation
 
 1. Start with a reviewed registration. Replace the synthetic OIDC subject and both verifier strings with values for the test installation. Keep the Integration verifier distinct from the [Runtime credential ID](../../docs/runtime-registration.md#fresh-installation).
-2. Rehearse [preparation, enrollment and recovery](../../docs/upgrade-recovery.md#activate-policy-dispatch). Enrollment raises the minimum for the whole database. Configure the [credential Gate](../../api/credential-v2.md) for `policy-dispatch-v1`. Give each tool an explicit permission.
+2. Rehearse [preparation, enrollment and recovery](../../docs/upgrade-recovery.md#activate-policy-dispatch). Enrollment raises the minimum for the whole database. Configure the [credential Gate](../../api/credential-v2.md) for `policy-dispatch-v1`. Use `fakecrm` as the Gate server name. Its tool `contacts.read` becomes the action `fakecrm.contacts.read`. Give each tool an explicit permission.
 3. Install the example rules only after enrollment. Use the appropriate revision for the test registration. Automation represents nobody. Personal Runtimes also need [direct consent](../../docs/runtime-registration.md#direct-access-and-pause).
 4. Compare the requests, Decision IDs and provider effects with the table. Pause the Runtime and check that even the read stops.
 

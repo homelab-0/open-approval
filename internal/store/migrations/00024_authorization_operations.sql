@@ -55,7 +55,10 @@ ALTER TABLE authorizations DROP CONSTRAINT authorizations_check,
             (outcome IS NULL) = (outcome_at IS NULL)
             AND CASE WHEN dispatched_at IS NULL THEN
                 claimant_hash IS NULL AND outcome_due_by IS NULL
-                AND (outcome IS NULL OR (permission <> 'read' AND outcome = 'not-executed' AND replay_blocked))
+                AND CASE WHEN replay_blocked AND permission <> 'read'
+                    THEN outcome = 'not-executed'
+                    ELSE outcome IS NULL
+                END
             ELSE
                 dispatched_at >= authorized_at AND dispatched_at < dispatch_by
                 AND claimant_hash ~ '^[0-9a-f]{64}$'

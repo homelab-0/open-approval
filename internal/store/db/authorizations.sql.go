@@ -120,6 +120,100 @@ func (q *Queries) AuthorizationOperation(ctx context.Context, arg AuthorizationO
 	return i, err
 }
 
+const blockReviewerWork = `-- name: BlockReviewerWork :many
+WITH blocked AS (
+    UPDATE authorizations SET replay_blocked=true,
+        outcome=CASE WHEN operation_key_hash IS NOT NULL AND dispatched_at IS NULL AND permission<>'read' THEN 'not-executed' ELSE outcome END,
+        outcome_at=CASE WHEN operation_key_hash IS NOT NULL AND dispatched_at IS NULL AND permission<>'read' THEN $1::timestamptz ELSE outcome_at END
+    WHERE NOT replay_blocked AND grant_id IN (
+        SELECT g.id FROM grants g JOIN decisions d USING (approval_request_id)
+        WHERE d.tenant = $2 AND d.reviewer = $3 AND d.verdict='approve'
+    )
+    RETURNING id, operation_key_hash, dispatched_at, permission
+)
+SELECT a.id, a.tenant, a.integration, a.runtime_id, a.grant_id, a.action_id, a.permission, a.digest_version, a.digest, a.authorized_at, a.outcome_due_by, a.outcome, a.outcome_at, a.settled_outcome, a.settled_at, a.settled_by_kind, a.settled_by, a.replay_blocked, a.source, a.policy_version, a.runtime_revision, a.matched_rule_ids, a.policy_rule_ids, a.operation_key_hash, a.principal, a.represented_user, a.person_id, a.credential_id, a.binding_id, a.assignment_revision, a.origin, a.gate_id, a.gateway, a.gateway_route, a.delegation_id, a.originating_session, a.direct_consent_id, a.connection_id, a.connection_label, a.account_id, a.account_verified, a.resource, a.declared_permission, a.permission_source, a.authority_hash, a.dispatch_by, a.dispatched_at, a.claimant_hash, a.runtime_generation FROM authorizations a JOIN blocked b ON a.id=b.id
+WHERE b.operation_key_hash IS NOT NULL AND b.dispatched_at IS NULL AND b.permission<>'read'
+ORDER BY a.id
+`
+
+type BlockReviewerWorkParams struct {
+	Now      time.Time
+	Tenant   string
+	Reviewer string
+}
+
+// Include spent one-time Grants. Their writes can still be waiting for a
+// claim. Keep the report window intact for calls already dispatched.
+func (q *Queries) BlockReviewerWork(ctx context.Context, arg BlockReviewerWorkParams) ([]Authorization, error) {
+	rows, err := q.db.Query(ctx, blockReviewerWork, arg.Now, arg.Tenant, arg.Reviewer)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Authorization
+	for rows.Next() {
+		var i Authorization
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tenant,
+			&i.Integration,
+			&i.RuntimeID,
+			&i.GrantID,
+			&i.ActionID,
+			&i.Permission,
+			&i.DigestVersion,
+			&i.Digest,
+			&i.AuthorizedAt,
+			&i.OutcomeDueBy,
+			&i.Outcome,
+			&i.OutcomeAt,
+			&i.SettledOutcome,
+			&i.SettledAt,
+			&i.SettledByKind,
+			&i.SettledBy,
+			&i.ReplayBlocked,
+			&i.Source,
+			&i.PolicyVersion,
+			&i.RuntimeRevision,
+			&i.MatchedRuleIds,
+			&i.PolicyRuleIds,
+			&i.OperationKeyHash,
+			&i.Principal,
+			&i.RepresentedUser,
+			&i.PersonID,
+			&i.CredentialID,
+			&i.BindingID,
+			&i.AssignmentRevision,
+			&i.Origin,
+			&i.GateID,
+			&i.Gateway,
+			&i.GatewayRoute,
+			&i.DelegationID,
+			&i.OriginatingSession,
+			&i.DirectConsentID,
+			&i.ConnectionID,
+			&i.ConnectionLabel,
+			&i.AccountID,
+			&i.AccountVerified,
+			&i.Resource,
+			&i.DeclaredPermission,
+			&i.PermissionSource,
+			&i.AuthorityHash,
+			&i.DispatchBy,
+			&i.DispatchedAt,
+			&i.ClaimantHash,
+			&i.RuntimeGeneration,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const consumeGrant = `-- name: ConsumeGrant :one
 UPDATE grants
 SET state = 'consumed', consumed_at = $1::timestamptz

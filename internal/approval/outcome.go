@@ -176,10 +176,14 @@ func outcomeEvent(claim db.Authorization, g db.Grant, typ audit.EventType, now t
 	if claim.GrantID == nil {
 		ev.ApprovalRequestID = nil
 	}
-	if claim.OperationKeyHash != nil {
+	// Both contracts snapshot the call on current writers. A lease's
+	// original request and today's Policy may describe different work.
+	if claim.PolicyVersion != nil {
 		ev.RepresentedUser = deref(claim.RepresentedUser)
 		ev.Scope.Connection, ev.Scope.Account, ev.Scope.Resource = deref(claim.ConnectionID), deref(claim.AccountID), deref(claim.Resource)
 		ev.PolicyVersion = claim.PolicyVersion
+	}
+	if claim.OperationKeyHash != nil || len(claim.MatchedRuleIds) > 0 {
 		ev.Data["source"] = claim.Source
 	}
 	return ev

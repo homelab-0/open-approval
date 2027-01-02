@@ -111,6 +111,23 @@ SELECT a.* FROM authorizations a JOIN blocked b ON a.id=b.id
 WHERE b.operation_key_hash IS NOT NULL AND b.dispatched_at IS NULL AND b.permission<>'read'
 ORDER BY a.id;
 
+-- name: BlockReviewerWork :many
+-- Include spent one-time Grants. Their writes can still be waiting for a
+-- claim. Keep the report window intact for calls already dispatched.
+WITH blocked AS (
+    UPDATE authorizations SET replay_blocked=true,
+        outcome=CASE WHEN operation_key_hash IS NOT NULL AND dispatched_at IS NULL AND permission<>'read' THEN 'not-executed' ELSE outcome END,
+        outcome_at=CASE WHEN operation_key_hash IS NOT NULL AND dispatched_at IS NULL AND permission<>'read' THEN @now::timestamptz ELSE outcome_at END
+    WHERE NOT replay_blocked AND grant_id IN (
+        SELECT g.id FROM grants g JOIN decisions d USING (approval_request_id)
+        WHERE d.tenant = @tenant AND d.reviewer = @reviewer AND d.verdict='approve'
+    )
+    RETURNING id, operation_key_hash, dispatched_at, permission
+)
+SELECT a.* FROM authorizations a JOIN blocked b ON a.id=b.id
+WHERE b.operation_key_hash IS NOT NULL AND b.dispatched_at IS NULL AND b.permission<>'read'
+ORDER BY a.id;
+
 -- name: RevokeRuntimeGrants :many
 -- Revokes every active Grant of a Runtime: its Kill Switch.
 UPDATE grants SET state = 'revoked', revoked_at = @now::timestamptz

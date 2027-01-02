@@ -120,6 +120,14 @@ func TestActivation(t *testing.T) {
 	step("rollback-calls", effects{credential: 1, decisions: 1, issued: 1, consumed: 2, grant: 2, calls: 2})
 	activation(t, "return")
 	reconnect()
+	// Carry a pending review from each old contract through enrollment
+	// and the incompatible rollback. Neither call has reached a provider.
+	legacyCredential := pending(t, compat().read(t))
+	legacyWorkload := call("call")
+	if !requestPath.MatchString(legacyWorkload) || legacyWorkload == read || legacyCredential == waiting {
+		t.Fatal("missing pending reviews before enrollment")
+	}
+	step("pending", effects{requests: 2})
 	oldIP := activation(t, "activate")
 	denied := func() {
 		t.Helper()
@@ -156,7 +164,17 @@ func TestActivation(t *testing.T) {
 			if probe(t, "research", "call", key) != "refused" || probe(t, "research", "write", delivery) != "refused" {
 				t.Fatal("earlier operation key crossed the contract change")
 			}
+			review := compat().deliver(t, uuid.NewString())
+			if !strings.Contains(review, "approval_pending") || requestPath.FindString(review) != legacyCredential || call("call") != legacyWorkload {
+				t.Fatal("enrollment lost or replaced a pending review")
+			}
 			step("forward", effects{})
+			sam.decide(legacyCredential, "approve", 200)
+			sam.decide(legacyWorkload, "approve", 200)
+			if !strings.Contains(compat().deliver(t, uuid.NewString()), "synthetic-catalog-contact-42") || call("call") != "executed" {
+				t.Fatal("fresh deliveries failed after review")
+			}
+			step("approved", effects{credential: 1, decisions: 2, issued: 2, consumed: 2, grant: 2, claims: 2, calls: 2})
 			activation(t, "direct")
 			reconnect()
 			cluster(t, "running")
@@ -209,7 +227,7 @@ func TestActivation(t *testing.T) {
 	denied()
 	review := compat().deliver(t, uuid.NewString())
 	pendingPath := requestPath.FindString(review)
-	if pendingPath == "" || !strings.Contains(review, "approval_pending") || pendingPath == waiting {
+	if pendingPath == "" || !strings.Contains(review, "approval_pending") || pendingPath == waiting || pendingPath == legacyCredential {
 		t.Fatal("missing fresh credential review after recovery")
 	}
 	sam.decide(pendingPath, "approve", 200)
@@ -217,7 +235,7 @@ func TestActivation(t *testing.T) {
 		t.Fatal("credential recovery failed")
 	}
 	fresh := call("call")
-	if !requestPath.MatchString(fresh) || fresh == read {
+	if !requestPath.MatchString(fresh) || fresh == read || fresh == legacyWorkload {
 		t.Fatal("missing fresh review after recovery")
 	}
 	sam.decide(fresh, "approve", 200)

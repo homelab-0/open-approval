@@ -14,20 +14,20 @@ runtimes:
       credential_ids: ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
 rules:
   - id: read-contact
-    match: {integration: tools, runtime: case-assistant, connection: sandbox, action: fakecrm.contacts.read, permission: read}
+    match: {integration: tools, runtime: case-assistant, connection: fakecrm, action: fakecrm.contacts.read, permission: read}
     approval: none
   - id: edit-contact
     match:
       integration: tools
       runtime: case-assistant
-      connection: sandbox
+      connection: fakecrm
       action: [fakecrm.contacts.note, fakecrm.contacts.update]
       permission: write
     requirements: [[jo]]
   - id: block-export
-    match: {integration: tools, runtime: case-assistant, connection: sandbox, action: fakecrm.contacts.export}
+    match: {integration: tools, runtime: case-assistant, connection: fakecrm, action: fakecrm.contacts.export}
     effect: deny
   - id: review-other
-    match: {integration: tools, runtime: case-assistant, connection: sandbox}
+    match: {integration: tools, runtime: case-assistant, connection: fakecrm}
     approval: review_unlisted
     requirements: [[jo]]
